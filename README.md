@@ -1,0 +1,2 @@
+# galadriel
+Test project ignore
