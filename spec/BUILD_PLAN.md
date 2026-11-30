@@ -50,7 +50,7 @@ recording starts as soon as the feed works and runs every day while the rest is 
 | 0.6 | Fyers apps | **PROD**: primary IP = VPS IPv4, redirect `https://trade.blemai.app/fyers/callback`, no webhook. **DEV**: redirect `http://127.0.0.1:5000/fyers/callback` (or the Fyers hosted page), primary IP = VPS IPv4 (it never places orders). Note both App IDs and secrets (TELEGRAM_SPEC §0.1) |
 | 0.7 | xAI | API key; confirm grok-4.7 access, Batch API, and whether an embedding model is offered (M35) |
 | 0.8 | Telegram | @BotFather `/newbot`; `/setjoingroups` disable; `/setprivacy` enable; keep the token (TELEGRAM_SPEC §6) |
-| 0.9 | GitHub | Private repo `galadriel`; deploy key (read-only) for the VPS. Branch protection on `main` is **not enforceable** on a private repo of a personal account (GitHub requires a Team/Enterprise organisation), so `main` is guarded by CI and pre-commit instead |
+| 0.9 | GitHub | Repo `galadriel` (public for now, owner decision; no secrets in it); branch protection on `main` (no force push, no deletion — enforceable because the repo is public; a private personal repo would need a paid Team/Enterprise organisation); deploy key (read-only) for the VPS. CI and pre-commit guard every push |
 | 0.10 | Secrets | `/etc/galadriel/env` on the VPS, mode 600, owner `galadriel`: Fyers PROD id/secret, xAI key, Telegram token, Supabase DSN, dashboard login secret. Local `.env` for DEV, git-ignored |
 
 **Exit gate:** `https://trade.blemai.app` serves a Caddy placeholder over valid HTTPS; `chronyc tracking` shows sync; SSH by password is refused.
