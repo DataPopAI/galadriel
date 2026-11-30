@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Galadriel additions ---
+# Secrets never enter the repo: the VPS reads /etc/galadriel/env; DEV uses a local .env (ignored above).
+.env.*
+!.env.example
+# Web build
+web/node_modules/
+web/dist/
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/

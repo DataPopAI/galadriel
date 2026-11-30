@@ -1,0 +1,1183 @@
+# ============================================================================
+# COMPILED ORDER-FLOW KNOWLEDGE  —  v5  (adapted to the fund's system)
+# ============================================================================
+# Source: "Trading Order Flow" (Orderflows), 42 chapters, 32,820 words.
+#         Owner's licensed copy. PRIVATE USE ONLY — concepts and citations
+#         may be used; extended passages must never be reproduced.
+#
+# v5 changes over v4:
+#   1. Absolute US-futures thresholds replaced with SELF-CALIBRATING relative
+#      ones (percentiles, ATR multiples, ratios). See `calibration`.
+#   2. Every setup now carries an `options_translation` — the fund buys CE/PE,
+#      it does not trade futures ticks.
+#   3. Every primitive now carries `feeds` — the exact Execution Desk family
+#      score it reaches. A primitive that feeds nothing is computed and ignored.
+#   4. `status` now reports what is ACTUALLY BUILT, not what is aspirational.
+#
+# The book is never read at runtime. Code reads this; agents read `plain`.
+# ============================================================================
+
+meta:
+  version: 7
+  compiled_on: "2026-11-21"
+  v7_note: "Adds four footprint-persistence primitives. These need the STORED grid, not the live ladder, and run on 1-minute bars only."
+  source_chapters: 42
+  instrument: "NSE NIFTY futures order flow -> expressed as long CE/PE options"
+  session: "Read from exchange config at startup; NEVER hardcode. Was 09:15-15:30 IST. From 7 Dec 2026 NSE extends non-expiring index derivatives to 15:45, expiring index contracts stop at 15:30, and a Closing Auction Session runs 15:30-15:40. No overnight session, no F&O pre-open auction."
+
+# ----------------------------------------------------------------------------
+status_legend:
+  implemented: "Already specified in a desk prompt and buildable today."
+  to_build: "Defined here, NOT yet present in any desk prompt. Needs wiring."
+  context_only: "Informative. Weight 0 in entry scoring. Must never trigger a trade."
+  not_available: "Cannot be computed from the fund's data feed."
+
+# ============================================================================
+# CALIBRATION — how every number in this file gets its value
+# ============================================================================
+calibration:
+  principle: >
+    The book's numbers are US futures values (ES/CL/6E lot counts, 0.25-point
+    ticks). Copying them to Nifty guarantees miscalibration. Wherever possible
+    a threshold is expressed RELATIVE to the instrument's own distribution, so
+    it calibrates itself and survives a change in volatility regime.
+
+  methods:
+    percentile: >
+      Threshold is a percentile of that session's own distribution, recomputed
+      daily from the trailing CALIB_SESSIONS window. Self-calibrating.
+    atr_multiple: >
+      Threshold is a multiple of the current ATR, so it widens in volatile
+      sessions and tightens in quiet ones.
+    ratio: >
+      Unitless and therefore transfers across instruments, but must still be
+      VALIDATED on Nifty before use — a ratio that is common in ES may be rare
+      in Nifty.
+    fixed_points: >
+      An absolute Nifty-point value. Used only where the fund's own rules
+      already fix it (anti-scalping floors). Provisional values derived from
+      the book are marked `provisional: true` and must be refitted.
+
+  owner: "Historical Data and Training Desk"
+  window: "CALIB_SESSIONS = 60"
+  cadence: "Weekly, from stored session rows. No Fyers API calls required."
+  gate: >
+    Any primitive whose params are still `provisional: true` may run in PAPER
+    only. It must not reach a LIVE decision until the Training Desk has fitted
+    it and cleared the flag.
+
+# ============================================================================
+# PRIMITIVES
+# ============================================================================
+primitives:
+
+  - id: imbalance
+    book_ref: "IMBALANCE LEVELS"
+    status: implemented
+    plain: >
+      A price level where traded volume is lopsided between bid and offer side.
+      Buying imbalance: volume bought on the offer exceeds volume sold on the
+      bid by a set ratio. Selling imbalance is the mirror.
+    inputs: [vol_at_offer, vol_at_bid, level_vol_pctile]
+    params:
+      IMBALANCE_RATIO_MID: {value: 3.0, method: ratio, provisional: false}
+      IMBALANCE_RATIO_LOW: {value: 2.5, method: ratio, note: "book also cites 250% and 400%"}
+      IMBALANCE_RATIO_HIGH: {value: 4.0, method: ratio}
+      IMBALANCE_MIN_VOL_PCTILE: {value: 60, method: percentile,
+        note: "REPLACES the book's absolute lot minimum. The level's volume must exceed the 60th percentile of this session's level volumes."}
+    rule: |
+      buy_imbalance  = vol_at_offer >= IMBALANCE_RATIO_MID * vol_at_bid
+                       and level_vol_pctile >= IMBALANCE_MIN_VOL_PCTILE
+      sell_imbalance = vol_at_bid   >= IMBALANCE_RATIO_MID * vol_at_offer
+                       and level_vol_pctile >= IMBALANCE_MIN_VOL_PCTILE
+    emits: [buy_imbalance, sell_imbalance]
+    feeds: {execution: "F_book.b3", existing: true}
+    book_insight: >
+      Both the START and the END of trends are marked by imbalances from
+      aggressive participants. An imbalance alone says "someone was urgent",
+      not "the move continues" — LOCATION decides which (see trapped_trader).
+
+  - id: stacked_imbalance
+    book_ref: "STACKED IMBALANCE"
+    status: implemented
+    plain: >
+      Three or more same-direction imbalances on consecutive price levels. A
+      zone where participants were aggressively positioned; acts as support or
+      resistance when price returns.
+    inputs: [imbalance_flags_by_level, direction, atr]
+    params:
+      STACK_MIN_ROWS: {value: 3, method: ratio, provisional: false}
+      STACK_STOP_BUFFER_PTS: {value: 0.25, method: atr_multiple, provisional: true,
+        note: "REPLACES the book's 1-2 ticks. On ES, 2 ticks is ~0.01% of price; the naive Nifty equivalent is ~2.5 points, which is INSIDE normal noise for an options trade. Use an ATR fraction with a floor instead."}
+      STACK_STOP_FLOOR_PTS: {value: 5, method: fixed_points, provisional: true}
+    rule: |
+      longest_consecutive_run(imbalance_flags_by_level, direction) >= STACK_MIN_ROWS
+      stop_buffer = max(STACK_STOP_BUFFER_PTS * atr, STACK_STOP_FLOOR_PTS)
+    emits: [stacked_imbalance_zone]
+    feeds: {execution: "F_book.b3 and r1 (weight 0.35)", existing: true}
+    book_insight: >
+      Price often retraces INTO a stacked zone before continuing in the zone's
+      direction — that retracement is the low-risk entry. The author is blunt
+      that MOST stacked-imbalance trades fail; the edge came from risking 1-2
+      ticks to make 10-20+. THE FUND CANNOT REPLICATE THAT RATIO with options,
+      so this is used as a LEVEL and a confirmation, not as a tick-scalp entry.
+      Favours 15 and 30 minute charts.
+
+  - id: delta
+    book_ref: "THE IMPORTANCE OF DELTA"
+    status: implemented
+    plain: >
+      Net aggressive buying minus aggressive selling for a bar. Positive delta
+      should accompany rising price; divergence between them is the warning.
+    inputs: [buy_aggressor_vol, sell_aggressor_vol, bar_volume]
+    params:
+      DELTA_NEUTRAL_BAND: {value: 0.05, method: ratio, provisional: true,
+        note: "|delta|/volume below this is two-sided trade. Fit from the 20th percentile of |delta_ratio| across stored sessions."}
+    rule: |
+      delta = buy_aggressor_vol - sell_aggressor_vol
+      delta_ratio = delta / max(bar_volume, 1)
+      neutral = abs(delta_ratio) < DELTA_NEUTRAL_BAND
+    emits: [delta, delta_ratio, cum_delta, delta_neutral]
+    feeds: {execution: "F_flow.f1 and f4", existing: true}
+    book_insight: >
+      Delta MUST be normalised to bar size and session phase — 100 on a
+      10,000-lot bar is meaningful, the same 100 on a 1,500-lot bar is not.
+      Always threshold on delta_ratio, never raw delta. Delta near zero on
+      HEAVY volume is absorption, not quiet.
+
+  - id: absorption
+    book_ref: "ABSORPTION"
+    status: implemented
+    plain: >
+      A price level where heavy volume trades on BOTH sides with little net
+      price movement. Inventory changing hands between large participants.
+    inputs: [bar_volume, vol_pctile, delta_ratio, price_range_pts, atr, session_minutes_remaining]
+    params:
+      ABSORB_VOL_PCTILE: {value: 75, method: percentile,
+        note: "REPLACES an absolute volume multiple. Bar volume above the 75th percentile of the session."}
+      ABSORB_MAX_DELTA_RATIO: {value: 0.05, method: ratio, provisional: true}
+      ABSORB_MAX_RANGE_ATR: {value: 0.5, method: atr_multiple,
+        note: "REPLACES the fixed 8 points. Range below half the current ATR."}
+      ABSORB_EXCLUDE_LAST_MIN: {value: 15, method: fixed_points, provisional: false}
+    rule: |
+      vol_pctile >= ABSORB_VOL_PCTILE
+      and abs(delta_ratio) <= ABSORB_MAX_DELTA_RATIO
+      and price_range_pts <= ABSORB_MAX_RANGE_ATR * atr
+      and session_minutes_remaining > ABSORB_EXCLUDE_LAST_MIN
+    emits: [absorption]
+    feeds: {execution: "F_book.b4 and r3 (weight 0.30)", existing: true}
+    book_insight: >
+      Absorption is NOT consolidation. Consolidation is LOW volume (a holiday,
+      waiting on news); absorption is HIGH volume on both sides. The volume
+      test is the whole distinction.
+      "As absorption dries up, price is free to move in the direction of the
+      aggressive side" — so absorption ENDING is the tradable event.
+    exclusion: >
+      Absorption in the final minutes of the session is usually day traders
+      flattening and funds executing near the close, NOT new supply or demand.
+
+  - id: trapped_trader
+    book_ref: "TRAPPED BUYERS AND SELLERS"
+    status: to_build
+    plain: >
+      Participants who bought at or near a high, or sold at or near a low, and
+      the market did not follow through. They must reverse to get out, and that
+      reversal is fuel in the opposite direction.
+    inputs: [imbalance_price, bar_high, bar_low, bar_open, bar_close, atr]
+    params:
+      TRAP_DIST_FROM_EXTREME_ATR: {value: 0.08, method: atr_multiple, provisional: true,
+        note: "REPLACES the book's '2 ticks'. On ES that is ~0.01% of price; the naive Nifty equivalent is ~2.5 points. Expressed as an ATR fraction so it scales with volatility."}
+      TRAP_DIST_FLOOR_PTS: {value: 2.5, method: fixed_points, provisional: true}
+    rule: |
+      tol = max(TRAP_DIST_FROM_EXTREME_ATR * atr, TRAP_DIST_FLOOR_PTS)
+      trapped_sellers = sell_imbalance and imbalance_price <= bar_low + tol
+                        and bar_close > bar_open
+      trapped_buyers  = buy_imbalance  and imbalance_price >= bar_high - tol
+                        and bar_close < bar_open
+    emits: [trapped_buyers, trapped_sellers]
+    feeds: {execution: "NEW F_book.b6 (proposed weight 0.15) and r7 (proposed weight 0.25)", existing: false}
+    book_insight: >
+      "Someone has to sell the low" — trapped sellers are the last sellers in a
+      move. Trapped buyers must become sellers, adding supply. Marks SHORT-TERM
+      turning points, not necessarily the end of a longer trend. Trends often
+      start once trapped traders are shaken out.
+
+  - id: orderflow_divergence
+    book_ref: "HOW I USE ORDERFLOWS SOFTWARE TO FIND TRADES"
+    status: to_build
+    plain: >
+      Price makes or equals a new extreme while delta disagrees AND the bar
+      closes back against the extreme. The third condition is what separates
+      this from ordinary divergence.
+    inputs: [is_new_low, is_new_high, equals_prior_low, equals_prior_high, delta, bar_open, bar_close]
+    rule: |
+      bullish_divergence = (is_new_low or equals_prior_low)
+                            and delta > 0 and bar_close > bar_open
+      bearish_divergence = (is_new_high or equals_prior_high)
+                            and delta < 0 and bar_close < bar_open
+    emits: [bullish_divergence, bearish_divergence]
+    feeds: {execution: "UPGRADES r2 from plain CVD divergence to this 3-condition form; also F_flow.f4", existing: partial}
+    book_insight: >
+      The author's explicit refinement: requiring the bar to CLOSE against the
+      extreme "eliminated a lot of false signals which can occur when there is
+      absorption". In a trending market plain divergence fires constantly and
+      is near-worthless. Powerful because it occurs at the session extreme,
+      where institutions must defend.
+    migration_note: >
+      The Execution Desk's current r2 is plain CVD divergence. Upgrading it to
+      this three-condition form is a STRATEGY CHANGE, so it needs a calc_version
+      bump and re-validation — not a silent edit.
+
+  - id: single_print
+    book_ref: "HOW I USE ORDERFLOWS SOFTWARE TO FIND TRADES"
+    status: to_build
+    plain: >
+      A bar extreme that traded only a tiny volume, with a very large ratio to
+      the next level in. Interest simply ran out there.
+    inputs: [extreme_print_vol, next_print_vol, extreme_vol_pctile, at_top_of_bar, at_bottom_of_bar, bar_open, bar_close, liquidity_ok]
+    params:
+      SINGLE_PRINT_MAX_PCTILE: {value: 5, method: percentile,
+        note: "REPLACES the book's absolute '9 lots or less'. Bottom 5th percentile of this session's per-level volumes."}
+      SMALL_PRINT_MIN_RATIO: {value: 28, method: ratio, provisional: true,
+        note: "Unitless so it may transfer, but 28 is an ES/ZN figure. Fit the Nifty distribution before trusting it; expect a different value."}
+    rule: |
+      ratio = next_print_vol / max(extreme_print_vol, 1)
+      base  = extreme_vol_pctile <= SINGLE_PRINT_MAX_PCTILE
+              and ratio >= SMALL_PRINT_MIN_RATIO
+              and liquidity_ok
+      single_print_high = base and at_top_of_bar    and bar_close < bar_open
+      single_print_low  = base and at_bottom_of_bar and bar_close > bar_open
+    emits: [single_print_high, single_print_low]
+    feeds: {execution: "NEW F_flow.f5 (proposed weight 0.10)", existing: false}
+    book_insight: >
+      The bigger the ratio the stronger the signal. Critically the small print
+      must reflect EXHAUSTED INTEREST, not merely a thin period — hence the
+      liquidity_ok guard. For buys the print sits at the BOTTOM of a bar that
+      CLOSED HIGHER; for sells at the TOP of a bar that CLOSED LOWER.
+
+  - id: heavy_extreme
+    book_ref: "HOW I USE ORDERFLOWS SOFTWARE TO FIND TRADES"
+    status: to_build
+    plain: >
+      Top-heavy or bottom-heavy bar. The extreme print is far LARGER than the
+      print just inside it — a large participant stepped in with size at the
+      extreme.
+    inputs: [extreme_print_vol, next_print_vol, extreme_vol_pctile, is_doji]
+    params:
+      HEAVY_RATIO_MAX: {value: 0.699, method: ratio, provisional: false}
+      HEAVY_RATIO_STRONG: {value: 0.50, method: ratio,
+        note: "At or below this the extreme is at least twice the next print — the author's preferred zone."}
+      HEAVY_MIN_VOL_PCTILE: {value: 60, method: percentile,
+        note: "REPLACES an absolute lot minimum. The author rejects good-looking ratios built on 1 and 5 lots."}
+    rule: |
+      ratio = next_print_vol / max(extreme_print_vol, 1)
+      heavy  = ratio <= HEAVY_RATIO_MAX
+               and extreme_vol_pctile >= HEAVY_MIN_VOL_PCTILE
+               and not is_doji
+      strong = heavy and ratio <= HEAVY_RATIO_STRONG
+    emits: [top_heavy, bottom_heavy, heavy_strength]
+    feeds: {execution: "NEW F_book.b7 (proposed weight 0.10)", existing: false}
+    book_insight: >
+      Volume should normally THIN toward an extreme. When it is heaviest AT the
+      extreme, a seller (at a high) or buyer (at a low) is supplying size there.
+      Ratios between 0.50 and 0.699 the author treats as DISCRETIONARY — encode
+      that as a graded score (heavy_strength), never a binary trigger. Explicitly
+      invalid on doji bars, where direction is genuinely ambiguous.
+
+  - id: initiative_vs_responsive
+    book_ref: "INITIATIVE ACTIVITY"
+    status: to_build
+    plain: >
+      Initiative activity is aggression pushing price OUTSIDE the value area.
+      Responsive activity is limit orders pushing it back in. Which follows a
+      breakout decides whether the breakout holds.
+    inputs: [price, value_area_high, value_area_low, delta_ratio]
+    params:
+      INITIATIVE_MIN_DELTA_RATIO: {value: 0.15, method: ratio, provisional: true}
+    rule: |
+      outside_value = price > value_area_high or price < value_area_low
+      initiative = outside_value and abs(delta_ratio) >= INITIATIVE_MIN_DELTA_RATIO
+      responsive = outside_value and abs(delta_ratio) <  INITIATIVE_MIN_DELTA_RATIO
+    emits: [initiative_buying, initiative_selling, responsive_activity]
+    feeds: {execution: "NEW F_location.l4 (proposed weight 0.25 within F_location)", existing: false}
+    depends_on: "Indicators Desk value area (70% rule) — already available"
+    book_insight: >
+      Only institutions can hold price outside value; retail cannot. A breakout
+      WITHOUT initiative delta is likely to be pushed back in by responsive
+      limit orders.
+
+  - id: vwap_position
+    book_ref: "VWAP"
+    status: implemented
+    plain: "Where price sits relative to VWAP and its standard deviation bands."
+    inputs: [price, vwap, vwap_stddev]
+    params:
+      VWAP_RICH_SD: {value: 2.0, method: ratio}
+      VWAP_EXTREME_SD: {value: 3.0, method: ratio}
+    rule: |
+      z = (price - vwap) / max(vwap_stddev, epsilon)
+      cheap = z <= -1.0 ; rich = z >= 1.0 ; stretched = abs(z) >= VWAP_RICH_SD
+    emits: [vwap_z, vwap_cheap, vwap_rich, vwap_stretched]
+    feeds: {execution: "F_trend.t1", existing: true}
+    book_insight: >
+      Institutions buy BELOW VWAP and sell ABOVE it, to protect their average
+      against the benchmark. The author therefore prefers BUY signals when price
+      is cheap to VWAP and SELL signals when rich. Two warnings he states
+      directly: (1) VWAP does NOT have to revert — price can stay one side all
+      day, so never trade a VWAP cross expecting reversion; (2) full-session
+      VWAP is the wrong anchor, because real institutional orders are worked
+      over PART of the day. Anchored VWAP is the faithful measure.
+      Trending day: price stays one side. Range day: VWAP runs through the
+      middle of price action — itself a regime read.
+
+  - id: iceberg
+    book_ref: "ICEBERG ORDERS"
+    status: context_only
+    plain: "A level repeatedly refilling at the same price after being hit, far beyond its displayed size."
+    inputs: [refill_events, executed_through, max_displayed, price_unchanged, at_macro_level]
+    params:
+      ICE_MIN_REFILLS: {value: 3, method: ratio}
+      ICE_EXEC_MULT: {value: 3.0, method: ratio}
+    rule: |
+      refill_events >= ICE_MIN_REFILLS
+      and executed_through >= ICE_EXEC_MULT * max_displayed
+      and price_unchanged
+    emits: [iceberg_probable]
+    feeds: {execution: "WEIGHT 0 — display and level-strength context only", existing: true}
+    book_insight: >
+      THE AUTHOR IS SCEPTICAL AND THE SYSTEM FOLLOWS HIM. Everyone icebergs now,
+      including retail, so they "appear too frequently to add any value in
+      making a trading decision" and trading one is "a leap of faith".
+      Significant ONLY when holding a market up or down at a macro or
+      psychological level price cannot get past — and when such a level is
+      finally taken out, the move can be explosive. An iceberg will not stop a
+      trending market; it can stop a weak pullback.
+    usage_rule: "May contribute to absorption context and level-strength scoring. MUST NOT trigger an entry."
+
+  - id: level_defence
+    book_ref: "SUPPORT AND RESISTANCE / TODAY'S HIGH AND LOWS"
+    status: to_build
+    plain: >
+      Whether a level holds or breaks is decided by the aggression at it, not by
+      the level itself. Effort is required to break; its absence means it holds.
+    inputs: [approaching_level, buy_vol_trend, sell_vol_trend, imbalance_at_level, stacked_at_level, direction_of_travel]
+    rule: |
+      likely_reject = (approaching_resistance and buy_vol_trend  < 0) or
+                      (approaching_support    and sell_vol_trend < 0)
+      likely_break  = aggressive_vol_rising and imbalance_at_level == direction_of_travel
+      defended      = stacked_at_level opposes direction_of_travel
+    emits: [level_likely_holds, level_likely_breaks, level_defended]
+    feeds: {execution: "F_chain.c3 (level room) and NEW F_book.b8 (proposed weight 0.10)", existing: partial}
+    book_insight: >
+      "You let the volume tell you what the market wants to do." Buy volume
+      SLOWING into resistance, or sell volume slowing into support, signals
+      reversal. Breaking a level requires visible aggression — effort.
+      At a session extreme: aggressive buyers at new highs means buyers are in
+      control; aggressive SELLERS near a high means expect a sell-off. Stacked
+      selling imbalances at a high, or stacked buying at a low, indicate the
+      extreme holds. A market that STRUGGLES to take out its high is less likely
+      to make a new high later in the session.
+
+  - id: prior_session_levels
+    book_ref: "PREVIOUS HIGHS AND LOWS"
+    status: to_build
+    plain: "Previous day's high, low and close, and previous month's high and low."
+    inputs: [prev_day_high, prev_day_low, prev_day_close, prev_month_high, prev_month_low]
+    emits: [pdh, pdl, pdc, pmh, pml]
+    feeds: {execution: "NEW F_location.l5 (proposed weight 0.20 within F_location)", existing: false}
+    source: "Indicators Desk previous_session block — data already stored, not yet consumed"
+    book_insight: >
+      The previous CLOSE is where institutions mark positions to market, so it
+      attracts activity. Retail stops cluster above the prior high and below the
+      prior low, so a push through often meets a larger participant taking the
+      other side. A favourite setup: the market struggles to stay BELOW the
+      prior low while big volume trades on the bid — look for a bounce. Holding
+      ABOVE the prior high on heavy volume means genuinely new buyers.
+      At a previous MONTH extreme there are three outcomes: (1) fail and return
+      to range, (2) break then re-enter and reject, (3) break and stay out with
+      new participants. Outcomes 2 and 3 carry the large opportunities.
+
+# ============================================================================
+# SETUPS — each now carries its options translation
+# ============================================================================
+# THE FUND BUYS CE/PE. It does not trade futures ticks. Every setup below
+# states how its futures-derived signal becomes an option position, and every
+# one must clear the fund's anti-scalping floors:
+#     MIN_TIME_STOP_MIN = 15, MIN_TARGET_PTS = 15, MIN_GAIN_COST_MULT = 5.0
+#
+# Universal stop and target rule, applied by every setup:
+#     stop_distance_pts = max(structural_distance + buffer, STOP_FLOOR_PTS)
+#     target_pts        = max(MIN_TARGET_PTS, MIN_RR * stop_distance_pts)
+# A structural stop tighter than the floor is noise, not information.
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# FOOTPRINT PERSISTENCE PRIMITIVES — v7
+#
+# These four require the STORED footprint grid (Orderbook Desk Section 6.5),
+# not the live ladder, because each needs more than one bar. All run on the
+# 1-MINUTE grid only: at 5 or 15 minutes a bar's interior blends and the bid
+# and ask columns converge toward the same shape, which erases the signal.
+#
+# Every cell they read is a RECONSTRUCTED aggressor classification, not an
+# exchange-reported one. None may fire on a single cell; each must survive
+# repetition or aggregation. All four publish null under FOOTPRINT_QUALITY_LOW.
+# ----------------------------------------------------------------------------
+
+  - id: unfinished_auction
+    book_ref: "HOW I USE ORDERFLOWS SOFTWARE TO FIND TRADES"
+    status: to_build
+    plain: >
+      A bar extreme that traded with volume on BOTH sides. One side was still
+      willing when the bar ended, so the auction never completed there. Price
+      tends to return to finish it.
+    inputs: [bar_high, bar_low, bid_vol_at_high, ask_vol_at_high, bid_vol_at_low, ask_vol_at_low, level_vol_pctile]
+    params:
+      UNFINISHED_MIN_BOTH: {value: 40, method: percentile, provisional: true,
+        note: "Both sides must exceed the 40th percentile of this session's per-level volumes. A single lot on the far side is classification error, not an unfinished auction."}
+      UNFINISHED_CLEAR_TICKS: {value: 3, method: ticks,
+        note: "Price must trade this far beyond the extreme before the level is marked finished."}
+    rule: |
+      unfinished_high = bid_vol_at_high >= UNFINISHED_MIN_BOTH
+                        and ask_vol_at_high >= UNFINISHED_MIN_BOTH
+      unfinished_low  = bid_vol_at_low  >= UNFINISHED_MIN_BOTH
+                        and ask_vol_at_low  >= UNFINISHED_MIN_BOTH
+    emits: [unfinished_high, unfinished_low]
+    feeds: {execution: "NEW F_book.b9 (proposed weight 0.12)", existing: false}
+    book_insight: >
+      The exact inverse of single_print. A single print is an extreme where
+      interest RAN OUT; an unfinished auction is an extreme where it DID NOT.
+      Both are durable levels and they imply OPPOSITE things about whether the
+      extreme will hold, so never treat them as variants of one concept.
+      Persist as a dated level, not a momentary flag.
+
+  - id: bar_delta_divergence
+    book_ref: "ORDER FLOW DIVERGENCE"
+    status: to_build
+    plain: >
+      A new price extreme made on less aggressive participation than the prior
+      extreme. Bar-scoped, and distinct from orderflow_divergence, which
+      compares SESSION CVD against price.
+    inputs: [bar_high, bar_low, bar_delta, prior_swing_high, prior_swing_low, prior_swing_bar_delta]
+    params:
+      BAR_DIV_RATIO: {value: 0.6, method: ratio, provisional: true,
+        note: "New extreme's bar delta must be below this fraction of the prior extreme's. Unitless so it may transfer; fit anyway."}
+    rule: |
+      bear_div = bar_high > prior_swing_high
+                 and bar_delta < BAR_DIV_RATIO * prior_swing_bar_delta
+                 and bar_delta > 0
+      bull_div = bar_low  < prior_swing_low
+                 and bar_delta > BAR_DIV_RATIO * prior_swing_bar_delta
+                 and bar_delta < 0
+    emits: [bar_bear_divergence, bar_bull_divergence]
+    feeds: {execution: "NEW F_flow.f6 (proposed weight 0.10)", existing: false}
+    book_insight: >
+      Requiring bar_delta to keep its sign matters. A new high on NEGATIVE
+      delta is not divergence, it is absorption, which is a different primitive
+      with a different trade. The sign condition is what separates them.
+
+  - id: delta_flip_retest
+    book_ref: "SUPPORT AND RESISTANCE IN ORDER FLOW"
+    status: to_build
+    plain: >
+      A price tested twice where the delta reversed sign between tests.
+      Control at a known level changed hands.
+    inputs: [price_bucket, delta_this_test, delta_prior_test, minutes_between_tests, level_is_magnet]
+    params:
+      FLIP_LOOKBACK_MIN: {value: 20, method: minutes,
+        note: "Minimum separation between tests. Two touches inside one bar are one test."}
+      FLIP_MIN_DELTA: {value: 60, method: percentile, provisional: true,
+        note: "BOTH tests must exceed the 60th percentile of per-level absolute delta. A flip between two near-zero deltas is noise."}
+    rule: |
+      flip = sign(delta_this_test) != sign(delta_prior_test)
+             and min(abs(delta_this_test), abs(delta_prior_test)) >= FLIP_MIN_DELTA
+             and minutes_between_tests >= FLIP_LOOKBACK_MIN
+    emits: [delta_flip_bullish, delta_flip_bearish]
+    feeds: {execution: "NEW F_flow.f7 (proposed weight 0.08)", existing: false}
+    book_insight: >
+      Weak in isolation and strong at confluence. Weight it only where the
+      level is ALSO a magnet or an Indicators Desk level; a flip at an
+      arbitrary price is two noisy measurements disagreeing.
+
+  - id: bar_poc_migration
+    book_ref: "VOLUME AT PRICE"
+    status: to_build
+    plain: >
+      The sequence of per-bar POCs trending in one direction. Acceptance is
+      moving before the session profile can show it, because the session
+      profile is dominated by volume already banked.
+    inputs: [bar_poc_series, bars_in_window]
+    params:
+      POC_MIG_BARS: {value: 10, method: bars,
+        note: "Window for the slope fit. Shorter is noise; longer lags the session profile it is meant to lead."}
+      POC_MIG_MIN_MONO: {value: 0.7, method: ratio,
+        note: "Fraction of steps that must agree with the slope sign. Guards against a slope driven by two outliers."}
+    rule: |
+      slope = least_squares_slope(bar_poc_series[-POC_MIG_BARS:])
+      mono  = fraction_of_steps_agreeing_with(sign(slope))
+      migration_up   = slope > 0 and mono >= POC_MIG_MIN_MONO
+      migration_down = slope < 0 and mono >= POC_MIG_MIN_MONO
+    emits: [poc_migration_up, poc_migration_down]
+    feeds: {execution: "NEW F_location.l6 (proposed weight 0.10)", existing: false}
+    book_insight: >
+      This is a LOCATION signal, not a flow signal. It says where the auction
+      is settling, not who is pushing. Placing it in F_flow would double-count
+      against delta, which is already measuring aggression.
+
+options_defaults:
+  STOP_FLOOR_PTS:
+    value: null
+    method: RETIRED
+    provisional: false
+    note: >
+      RETIRED. The value 8 was wrong by roughly a factor of six. Barrier-touch
+      probability 2*Phi(-d/(sigma*sqrt(t))) gives an 83% chance of being hit by NOISE
+      ALONE within the 15-minute minimum hold, at Nifty 25000 and IV 12% where one
+      sigma over 15 minutes is 37.8 points. The note on this parameter was right and
+      the number was not.
+      REPLACED BY max(d_structural, d_noise, d_liquidity, d_atr) in Execution Desk
+      8.5B.2, where d_noise = Z_NOISE * sigma_iv(expected_hold) uses implied
+      volatility - the options market own forecast of movement - to decide how far a
+      stop must sit to survive ordinary noise.
+      Do NOT replace this with a larger fixed number. Any fixed value is wrong at some
+      IV level, which is why the parameter is retired rather than refitted.
+    note: >
+      RETIRED. The value 8 was wrong by roughly a factor of six. Barrier-touch
+      probability 2*Phi(-d/(sigma*sqrt(t))) gives an 83% chance of being hit by
+      NOISE ALONE within the 15-minute minimum hold, at Nifty 25000 and IV 12%
+      where one sigma over 15 minutes is 37.8 points. The note on this parameter
+      was right and the number was not.
+      REPLACED BY max(d_structural, d_noise, d_liquidity, d_atr) in Execution Desk
+      8.5B.2, where d_noise = Z_NOISE * sigma_iv(expected_hold) uses implied
+      volatility - the options market's own forecast of movement - to decide how far
+      a stop must sit to survive ordinary noise.
+      Do NOT replace this with a larger fixed number. Any fixed value is wrong at
+      some IV level, which is the reason the parameter is retired rather than refitted."}
+  MIN_RR: 1.5
+  DELTA_BAND: [0.45, 0.65]
+  DELTA_FLOOR: 0.35
+  EXPIRY_RULE: "nearest expiry with DTE >= 1; never enter on expiry day after 14:00"
+  SIZING: "Risk Desk clearance only. No setup here specifies size."
+
+setups:
+
+  - id: absorption_breakout
+    book_ref: "COMMON CHARACTERISTICS OF A TRADING OPPORTUNITY"
+    status: to_build
+    auction_relation: WITH   # Execution 3.A.1b; undeclared halts startup
+    priority: 1
+    plain: >
+      The book's highest-conviction pattern. Price breaks OUT of an absorption
+      zone with imbalances in the breakout direction.
+    entry_conditions: |
+      LONG : absorption identified, then absorption ENDS, then
+             buy_imbalance present
+             and delta_ratio > 0
+             and bar closes green
+             and vol_at_offer significantly exceeds vol_at_bid
+             and initiative_buying (not responsive)
+      SHORT: mirror.
+    options_translation:
+      leg: "LONG -> buy CE   |   SHORT -> buy PE"
+      delta_target: 0.58
+      delta_band: [0.50, 0.65]
+      rationale: "A directional continuation move wants delta, not convexity. Sits at the upper half of the band."
+      stop_basis: "underlying returns INTO the absorption zone (thesis invalidated)"
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance)"
+      time_stop_min: 30
+      time_stop_rationale: "A released absorption should resolve quickly; 30 minutes is generous and still above the 15-minute floor."
+      exit_additional: "standard PHS, reversal R, dry-up and theta tests all apply"
+    book_insight: >
+      Stated almost verbatim as the best signal in the book: the best buy
+      signals come when a market moves up showing buying imbalances while
+      breaking out of accumulation marked by absorption. The absorption period
+      is where one side built its position; the breakout is that side released.
+      This is the only setup combining a regime, a trigger and a confirmation,
+      which makes it the natural fit for the geometric ECS.
+
+  - id: imbalance_at_extreme
+    book_ref: "PUTTING IT ALL TOGETHER"
+    status: to_build
+    auction_relation: AGAINST   # Execution 3.A.1b; undeclared halts startup
+    priority: 2
+    plain: >
+      The book's primary reversal setup. An imbalance printed AT a swing
+      extreme, where the bar then closes against that extreme.
+    entry_conditions: |
+      SHORT SETUP:
+        buy_imbalance AT the high of the bar (preferred at the extreme itself,
+          not the second or third price in)
+        and bar_close < bar_open
+        and the extreme is a swing high (need not be the session high)
+        and THE BAR HAS CLOSED
+      LONG SETUP: mirror at the low.
+    options_translation:
+      leg: "SHORT setup -> buy PE   |   LONG setup -> buy CE"
+      delta_target: 0.52
+      delta_band: [0.45, 0.60]
+      rationale: "Reversal entries are lower probability than continuations; stay mid-band and do not reach for cheap convexity."
+      stop_basis: "underlying beyond the setup bar extreme (the book's own invalidation)"
+      stop_buffer_pts: 3
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance)"
+      time_stop_min: 20
+      entry_timing: "ONLY after the setup bar closes. Never intra-bar."
+    book_insight: >
+      WAIT FOR THE BAR TO CLOSE — the author is emphatic. Entering early means
+      the setup can be erased by the same bar, leaving a position with no signal.
+      The stop is structural, sitting where the setup is invalidated.
+    transfer_warning: >
+      The author's stated expectation — winners 2x losers, 50-60% win rate — is
+      for TICK SCALPING FUTURES with 1-2 tick stops. It does NOT transfer to
+      long options. The fund's 38% base rate stands until measured here.
+
+  - id: divergence_reversal
+    book_ref: "HOW I USE ORDERFLOWS SOFTWARE TO FIND TRADES"
+    status: to_build
+    auction_relation: AGAINST   # Execution 3.A.1b; undeclared halts startup
+    priority: 3
+    plain: "The author's three-condition divergence at a session extreme."
+    entry_conditions: |
+      LONG : bullish_divergence (new/equal low + positive delta + close > open)
+      SHORT: bearish_divergence (new/equal high + negative delta + close < open)
+      AND trend filter: suppress when the trend is strongly one-way (see exclusions)
+    options_translation:
+      leg: "LONG -> buy CE   |   SHORT -> buy PE"
+      delta_target: 0.52
+      delta_band: [0.45, 0.60]
+      stop_basis: "underlying beyond the high or low that produced the divergence"
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance)"
+      time_stop_min: 25
+    book_insight: >
+      Strong because it fires at the session extreme where institutions must
+      defend. The author warns it can get "chopped up in a one way street type
+      of trending market", hence the mandatory trend filter.
+
+  - id: trapped_reversal
+    book_ref: "TRAPPED BUYERS AND SELLERS"
+    status: to_build
+    auction_relation: AGAINST   # Execution 3.A.1b; undeclared halts startup
+    priority: 4
+    plain: "Trapped buyers at a high or trapped sellers at a low, traded as a short-term reversal."
+    entry_conditions: |
+      SHORT: trapped_buyers AND at least one confluence partner
+      LONG : trapped_sellers AND at least one confluence partner
+      Confluence is REQUIRED for this setup — see confluence_rules.
+    options_translation:
+      leg: "SHORT -> buy PE   |   LONG -> buy CE"
+      delta_target: 0.52
+      delta_band: [0.45, 0.60]
+      stop_basis: "underlying beyond the extreme where the trapped participants entered"
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance)"
+      time_stop_min: 20
+      note: "The book calls this a SHORT-TERM turning point, not a trend reversal. Do not extend the time stop expecting a trend."
+
+# ============================================================================
+confluence_rules:
+  principle: >
+    The author prefers TWO setups in the same bar: confluence "gives me a little
+    more incentive to take the trade setup" — while being clear it is no
+    guarantee.
+  implementation: >
+    This maps directly onto the Execution Desk's weighted geometric ECS, which
+    already requires broad agreement and collapses on a single strong dissenter.
+    Each primitive is a family input; do NOT build a separate confluence counter.
+  explicit_pairs:
+    - [trapped_trader, single_print]
+    - [trapped_trader, heavy_extreme]
+    - [imbalance_at_extreme, heavy_extreme]
+    - [absorption, initiative_vs_responsive]
+    - [divergence_reversal, prior_session_levels]
+
+# ============================================================================
+exclusions:
+
+  - id: end_of_session_absorption
+    rule: "session_minutes_remaining <= 15 -> absorption invalid"
+    reason: "Day traders flattening and funds executing near the close mimic absorption without any change in supply or demand."
+
+  - id: thin_volume_ratios
+    rule: "extreme_vol_pctile < HEAVY_MIN_VOL_PCTILE -> heavy_extreme and single_print invalid"
+    reason: "A 0.20 ratio built on 1 lot against 5 lots is arithmetic, not information."
+
+  - id: doji_bars
+    rule: "is_doji -> heavy_extreme invalid"
+    reason: "The author's own software does not mark ratios on doji bars; direction is genuinely ambiguous."
+
+  - id: no_trend_no_trade
+    rule: "regime == CHOP and no confluence -> no trade"
+    reason: "'Sitting out is a trade.' If there is no reason to be in a trade, do not be in one."
+
+  - id: consecutive_setup_failures
+    rule: "setup_failures_today >= CONSECUTIVE_FAILURE_LIMIT -> stand down for the session"
+    params: {CONSECUTIVE_FAILURE_LIMIT: 3}
+    reason: >
+      Straight from the book: when entry setups fail one after another the
+      market is not behaving normally — thin liquidity, or a large position
+      being unwound by someone indifferent to price. Stop rather than keep testing.
+    routes_to: "Risk Desk as a soft halt, cleared by the normal resume protocol"
+
+  - id: divergence_in_strong_trend
+    rule: "adx > TREND_STRONG and setup == divergence_reversal -> suppress"
+    params: {TREND_STRONG: 30}
+    reason: "Divergence fires constantly in a one-way trending market and gets traders chopped up."
+
+# ============================================================================
+management:
+
+  five_outcomes:
+    principle: >
+      Big winner, small winner, break-even, small loser, large loser. A trader
+      survives any of these EXCEPT repeated large losses.
+
+  exit_on_changed_conditions:
+    rule: "two or more signs of weakness against the position -> scale or exit; do not wait for the stop"
+    book_example: >
+      Long from 357.75, target 380. Price reaches 373, absorption appears near
+      371, then aggressive sellers push to 367. Two clear signs of weakness and
+      the target now unlikely. Cut or scale — do not run it to target-or-stop.
+    maps_to: "Execution Desk PHS, reversal R, and the DryUp score"
+
+  improve_exits_not_entries:
+    principle: >
+      "Once your entry setups have been defined, don't fiddle around with them
+      trying to make them marginally better. Focus on making your exits better."
+    maps_to: "Strategies Desk — point the discovery budget at exit rules, not entry thresholds"
+
+  structural_stops:
+    principle: >
+      The setup carries its own stop: the high or low of the setup bar. Not
+      adhering to a defined stop is named as the commonest cause of failure.
+    maps_to: "Execution Desk structural stop; Risk Desk may tighten, never loosen past invalidation"
+
+  rules_are_binary:
+    principle: >
+      "Create a set of rules that give you an edge. If the rules are not met
+      then no trade, PERIOD."
+    maps_to: "Execution Desk gates and the VETO_SUP family veto"
+
+  quality_over_frequency:
+    principle: >
+      Avoid marginal trades. Some days there are one or two opportunities, some
+      days none. Consistency beats hunting home runs, because eroded capital
+      cannot capitalise on the good trade when it arrives.
+    maps_to: "Anti-scalping gates, ECS_MIN, the fund's bias toward NO_TRADE"
+
+# ============================================================================
+market_adaptations:
+
+  - issue: "Overnight highs and lows"
+    book_position: "Treated as key levels, since US futures trade nearly 24 hours."
+    nifty_reality: "NSE F&O has no overnight session and no F&O pre-open auction. Session hours CHANGED on 7 Dec 2026: non-expiring index derivatives to 15:45, expiring index contracts stop 15:30, CAS 15:30-15:40. Read hours from exchange config; never hardcode."
+    resolution: "Dropped entirely. Previous day high, low and close carry correspondingly more weight, and the opening gap becomes a first-class input."
+
+  - issue: "Thresholds in ticks and lots"
+    book_position: "1-2 tick stops, 5-point ES targets, 9-lot single prints."
+    nifty_reality: "Different tick size, lot size and level volumes. A 2-tick Nifty stop is 0.1 points — inside noise."
+    resolution: "RESOLVED IN v5. Absolute thresholds replaced by percentiles and ATR multiples; remaining fixed values carry provisional: true and a fitting method."
+
+  - issue: "Futures scalping versus long options"
+    book_position: "Tick scalping with 1-2 tick stops and 10-20 tick targets."
+    nifty_reality: "Theta runs continuously, per-trade costs are far higher, and a 2-tick stop cannot be expressed in an option position."
+    resolution: "RESOLVED IN v5. Every setup carries an options_translation with a stop floor, an R-based target and a time stop above the anti-scalping floors."
+
+  - issue: "Footprint availability"
+    book_position: "Assumes bid and ask volume at every price within every bar."
+    nifty_reality: "The fund BUILDS the footprint from classified trades."
+    resolution: "Footprint quality is bounded by classification quality. When unclassified_pct exceeds its limit, every footprint primitive degrades with it — propagate the flag rather than computing silently on bad input."
+
+# ============================================================================
+not_available:
+
+  - id: cot_report
+    book_ref: "COT - COMMITMENT OF TRADERS"
+    reason: "A US CFTC report. No weekly positioning equivalent exists for Nifty futures in this feed."
+    substitute: "Options Desk open-interest positioning is the nearest proxy, and it is not the same thing."
+
+  - id: figure_dependent_patterns
+    reason: >
+      The source document holds 88 images — ladder screenshots and annotated
+      footprint charts — carrying a significant share of the book's meaning.
+      Text extraction captured the surrounding prose only.
+    action: >
+      Review the figures manually and add any pattern not already captured.
+      Until then this file covers the book's PROSE, not the whole book.
+
+# ============================================================================
+# INTEGRATION TODO — exact changes required in other desk prompts
+# ============================================================================
+# A primitive that feeds nothing is computed and ignored. These are the edits
+# that make the new primitives actually reach a decision.
+# ============================================================================
+integration_todo:
+  # WARNING (2026-11-27): the input names proposed below (f5-f7, b6-b9, l2-l6, r7-r8) were
+  # written before the Execution Desk's final definitions and now COLLIDE with them:
+  # Execution r7 = opposing depth rebuild and r8 = delta-POC separation (§8.4A.2), F_location
+  # is l1 + l3 only (§3.4), and b9 is proposed three times in this file. Do NOT wire any
+  # primitive by these names. A primitive enters trading only as a registered strategy, or
+  # as a new, uniquely named family input agreed in Execution §3 / §8 — which is a new
+  # hypothesis and consumes an N_TRIALS increment.
+
+  execution_desk:
+    - change: "F_book gains b6, b7, b8; existing weights rescaled to 0.65"
+      detail: >
+        b1 0.25->0.16, b2 0.15->0.10, b3 0.25->0.16, b4 0.20->0.13, b5 0.15->0.10,
+        NEW b6 trapped_trader 0.15, b7 heavy_extreme 0.10, b8 level_defence 0.10.
+        Sums to 1.00.
+    - change: "F_flow gains f5; existing weights rescaled to 0.90"
+      detail: "f1 0.35->0.32, f2 0.30->0.27, f3 0.25->0.22, f4 0.10->0.09, NEW f5 single_print 0.10. Sums to 1.00."
+    - change: "F_location restructured from a clamped sum to explicit weights"
+      detail: "l1 0.30, l2 0.25, l3 0.15, NEW l4 initiative_vs_responsive 0.15, NEW l5 prior_session_levels 0.15."
+    - change: "r2 upgraded to the three-condition divergence"
+      detail: "Currently plain CVD divergence. Requires a calc_version bump and re-validation — not a silent edit."
+    - change: "NEW r7 trapped_trader, weight 0.25"
+      detail: "Reversal weights then total 1.80 (was 1.55). RE-CHECK that two signals still reach R_EXIT 0.60 and that three still saturate."
+    - change: "Anti-scalping gate reads time_stop_min from each setup's options_translation"
+
+  orderbook_desk:
+    - change: "Emit per-level footprint fields the new primitives need"
+      detail: "extreme_print_vol, next_print_vol, extreme_vol_pctile, level_vol_pctile, is_doji, imbalance_price, bar_open/high/low/close."
+    - change: "Publish trapped_buyers / trapped_sellers flags"
+    - change: "Publish single_print_high/low and top_heavy/bottom_heavy"
+
+  indicators_desk:
+    - change: "Expose value_area_high / value_area_low for initiative_vs_responsive"
+      detail: "Already computed; needs to be in the published snapshot."
+    - change: "Expose previous_session block to the Execution Desk, not only internally"
+
+  strategies_desk:
+    - change: "Register the four setups as HYPOTHESIS entries with pre-registration"
+      detail: "Each carries a mechanism from the book. They are IDEA-tier priors, not evidence, and earn promotion on the fund's own data."
+    - change: "Point the discovery budget at EXIT rules, per management.improve_exits_not_entries"
+
+  risk_desk:
+    - change: "Accept consecutive_setup_failures as a soft-halt trigger"
+
+  # --------------------------------------------------------------------------
+  # STAGE 2 — footprint persistence batch (v7)
+  #
+  # Applies AFTER the stage-1 rebalance above, never instead of it. Stage 1
+  # takes F_book to b1-b8 = 1.00, F_flow to f1-f5 = 1.00 and F_location to
+  # l1-l5 = 1.00; these figures start from those totals. Applying stage 2 to
+  # pre-stage-1 weights will not sum to 1.00 and the geometric ECS will be
+  # silently miscalibrated rather than erroring.
+  # --------------------------------------------------------------------------
+  execution_desk_stage2:
+    - change: "F_book gains b9 unfinished_auction 0.12; b1-b8 rescaled to 0.88"
+      detail: >
+        b1 0.16->0.14, b2 0.10->0.09, b3 0.16->0.14, b4 0.13->0.11, b5 0.10->0.09,
+        b6 0.15->0.13, b7 0.10->0.09, b8 0.10->0.09, NEW b9 0.12. Sums to 1.00.
+    - change: "F_flow gains f6 bar_delta_divergence 0.10 and f7 delta_flip_retest 0.08; f1-f5 rescaled to 0.82"
+      detail: >
+        f1 0.32->0.26, f2 0.27->0.22, f3 0.22->0.18, f4 0.09->0.07, f5 0.10->0.09,
+        NEW f6 0.10, NEW f7 0.08. Sums to 1.00.
+    - change: "F_location gains l6 bar_poc_migration 0.10; l1-l5 rescaled to 0.90"
+      detail: "l1 0.30->0.27, l2 0.25->0.22, l3 0.15->0.14, l4 0.15->0.14, l5 0.15->0.13, NEW l6 0.10. Sums to 1.00."
+    - change: "OPEN ITEM: whether unfinished_auction also earns a reversal weight r8"
+      detail: >
+        Mechanically it belongs there — an unfinished extreme is a reversal
+        magnet. But r1-r7 already total 1.80 against R_EXIT 0.60, where the two
+        strongest reach 0.65. Adding r8 changes what a two-signal exit means
+        and REQUIRES re-deriving that check, not just appending a number.
+        Leave r8 unassigned until the Training Desk has 60 sessions of
+        unfinished_auction hit rates. Do not guess this weight.
+    - change: "Every footprint detector carries bar_tf and it must read 1m"
+      detail: "A detection stamped 5m or 15m is a bug, not a longer-horizon signal. Reject it at the gate."
+
+  orderbook_desk_stage2:
+    - change: "Build the footprint table and assert FOOTPRINT_TICK == PROFILE_TICK at startup"
+    - change: "Publish delta_poc and delta_poc_divergence"
+    - change: "Publish unfinished auctions as DATED LEVELS, not momentary flags"
+      detail: "They persist until price clears the extreme by UNFINISHED_CLEAR_TICKS. A flag that vanishes with its bar is useless for a level that matters an hour later."
+    - change: "Store unclassified_vol per bar separately; never distribute it across bid_vol and ask_vol"
+
+  indicators_desk_stage2:
+    - change: "Source the current session's profile by summing the footprint, not independent accumulation"
+      detail: "Exact rather than approximated, and it recovers the buy/sell split so delta per bucket is real instead of null."
+    - change: "Carry profile_source on every published profile"
+      detail: "FOOTPRINT | CANDLE_TYPICAL | CANDLE_UNIFORM | CANDLE_TRIANGULAR. An unlabelled fidelity difference is forgotten within a week."
+    - change: "Candle rebuild is for historical backfill ONLY, never the current session"
+
+  training_desk_stage2:
+    - change: "Fit UNFINISHED_MIN_BOTH, BAR_DIV_RATIO, FLIP_MIN_DELTA over CALIB_SESSIONS = 60"
+    - change: "Measure the unfinished-auction return rate before any weight is trusted"
+      detail: >
+        The claim is that price returns to finish an incomplete auction. Measure
+        it: of unfinished extremes, what share see price trade back through
+        within the same session, and within two sessions. If that rate is near
+        the base rate for any arbitrary level, b9 0.12 is too high.
+
+
+  training_desk:
+    - change: "Fit every param marked provisional: true over CALIB_SESSIONS = 60"
+      detail: >
+        Priority order: SMALL_PRINT_MIN_RATIO, STOP_FLOOR_PTS, DELTA_NEUTRAL_BAND,
+        ABSORB_MAX_DELTA_RATIO, TRAP_DIST_FLOOR_PTS, INITIATIVE_MIN_DELTA_RATIO.
+    - change: "Publish the percentile tables the self-calibrating params read"
+      detail: "Per-level volume percentiles and bar volume percentiles, recomputed weekly."
+
+# ============================================================================
+# LIQUIDITY AND INSTITUTIONAL ZONES — v6 addendum
+# ============================================================================
+# A NOTE ON VOCABULARY, read this before implementing anything below.
+#
+# Terms like "order block", "liquidity grab" and "smart money concepts" come
+# from a retail trading subculture, and most published claims about them have
+# no out-of-sample evidence. The UNDERLYING MECHANICS are real and measurable:
+# stops do cluster at obvious prices, false breaks do happen, large
+# participants do accumulate where volume is heavy.
+#
+# So this section encodes the MECHANICS, not the folklore. Each entry defines
+# what is actually measurable from the fund's feed, and every one enters the
+# Strategies Desk as a HYPOTHESIS requiring its own validation. None is
+# promoted on the strength of the name.
+#
+# The book supports several of these directly and is cited where it does.
+# ============================================================================
+
+liquidity_primitives:
+
+  - id: liquidity_pool
+    book_ref: "PREVIOUS HIGHS AND LOWS"
+    status: to_build
+    plain: >
+      A price where protective stop orders are likely to be clustered: just
+      beyond a swing high or low, the prior day's extremes, or a round number.
+      Not a level price respects — a level price is ATTRACTED to, because
+      resting stops are liquidity someone wants to trade against.
+    inputs: [swing_highs, swing_lows, pdh, pdl, round_numbers, atr]
+    params:
+      POOL_BUFFER_ATR: {value: 0.1, method: atr_multiple, provisional: true}
+      POOL_MIN_SWING_PTS: {value: 20, method: fixed_points, provisional: true}
+      ROUND_NUMBER_STEP: {value: 100, method: fixed_points,
+        note: "Nifty round numbers at 100-point steps; 500 and 1000 are stronger. VALIDATE empirically before weighting."}
+    rule: |
+      buy_side_pool  = price just ABOVE a swing high, pdh, or round number
+                       (where short stops rest)
+      sell_side_pool = price just BELOW a swing low, pdl, or round number
+                       (where long stops rest)
+      pool_price = level +/- max(POOL_BUFFER_ATR * atr, 2)
+    emits: [buy_side_pools, sell_side_pools]
+    feeds: {execution: "NEW F_book.b9 (proposed 0.08) and stop-placement rule", existing: false}
+    book_insight: >
+      Directly supported: "There is a well-established tendency among retail
+      traders to place their stop levels above the previous high or below the
+      previous low." The author treats a push into that zone meeting big volume
+      on the opposite side as a BOUNCE signal, not a breakout signal.
+    validation_required: >
+      Measure whether price actually reverses more often after reaching a pool
+      than after reaching an ordinary price. If it does not, this primitive is
+      retired. Do not assume it.
+
+  - id: liquidity_sweep
+    book_ref: "TRAPPED BUYERS AND SELLERS"
+    status: to_build
+    plain: >
+      Price spikes through a liquidity pool, triggers the stops resting there,
+      then immediately reverses back inside. The stops provided the fill for
+      someone positioning the other way. This is the liquidity trap.
+    inputs: [pool_price, penetration_pts, time_beyond_sec, reversal_pts, volume_spike, delta_at_extreme]
+    params:
+      SWEEP_MIN_PENETRATION_ATR: {value: 0.1, method: atr_multiple, provisional: true}
+      SWEEP_MAX_TIME_BEYOND_SEC: {value: 180, method: fixed_points, provisional: true,
+        note: "Beyond this it is a genuine break, not a sweep."}
+      SWEEP_MIN_REVERSAL_ATR: {value: 0.3, method: atr_multiple, provisional: true}
+      SWEEP_MIN_VOL_PCTILE: {value: 80, method: percentile}
+    rule: |
+      penetrated      = price traded beyond pool_price by >= SWEEP_MIN_PENETRATION_ATR * atr
+      brief           = time_beyond_sec <= SWEEP_MAX_TIME_BEYOND_SEC
+      reversed        = price returned inside the level by >= SWEEP_MIN_REVERSAL_ATR * atr
+      on_volume       = volume_pctile >= SWEEP_MIN_VOL_PCTILE
+      liquidity_sweep = penetrated and brief and reversed and on_volume
+      confirmed_by    = trapped_buyers (upside sweep) or trapped_sellers (downside sweep)
+    emits: [upside_sweep, downside_sweep]
+    feeds: {execution: "NEW r8 (proposed 0.30) and F_book.b9", existing: false}
+    book_insight: >
+      This is the book's trapped-trader mechanic made explicit at a known
+      liquidity location. The trapped participants are precisely those whose
+      stops were triggered. The author's requirement that the bar CLOSE back
+      against the extreme is the same confirmation used here.
+    distinguishes_from: >
+      A genuine break: price goes beyond, STAYS beyond past the time window,
+      and holds on continued volume. The time-beyond test is what separates a
+      trap from a break, and it is the whole primitive.
+
+  - id: order_block
+    status: to_build
+    plain: >
+      The last zone of opposing activity before an impulsive move away. Defined
+      HERE mechanically as the last absorption or stacked-imbalance zone before
+      a move of at least IMPULSE_ATR, not by candle shape.
+    inputs: [absorption_zones, stacked_zones, subsequent_move_pts, atr]
+    params:
+      IMPULSE_MIN_ATR: {value: 1.5, method: atr_multiple, provisional: true}
+      OB_MAX_AGE_SESSIONS: {value: 5, method: fixed_points}
+    rule: |
+      impulse = subsequent_move_pts >= IMPULSE_MIN_ATR * atr
+      order_block = last absorption_zone or stacked_zone immediately preceding
+                    an impulse, in the direction opposite to the impulse
+      still_valid = price has NOT traded fully back through the zone
+    emits: [bullish_order_block, bearish_order_block]
+    feeds: {execution: "F_book.b8 level_defence as an additional level source", existing: partial}
+    rationale: >
+      The defensible mechanism is that a large participant accumulated where
+      volume was heavy and price did not move (absorption), then pushed price
+      away. If they are not finished, they may defend that zone on a return.
+      That is a real and testable claim. The folklore version — drawing a box
+      around "the last down candle before an up move" — has no mechanism and is
+      not implemented.
+    validation_required: "Measure return-to-zone reaction rates against ordinary zones."
+
+  - id: retest
+    status: to_build
+    plain: >
+      After a confirmed break of a level, price returns to it and holds. The
+      retest is the higher-quality entry because the break has already proven
+      itself and the stop is tighter.
+    inputs: [broken_level, break_confirmed, return_distance_pts, hold_bars, volume_on_retest, atr]
+    params:
+      RETEST_MAX_DISTANCE_ATR: {value: 0.2, method: atr_multiple, provisional: true}
+      RETEST_MIN_HOLD_BARS: {value: 2, method: fixed_points}
+      RETEST_MAX_WAIT_MIN: {value: 45, method: fixed_points, provisional: true}
+      RETEST_MAX_VOL_PCTILE: {value: 50, method: percentile,
+        note: "A retest should arrive on LOWER volume than the break. Heavy volume on the return suggests the break is failing."}
+    rule: |
+      retest_valid = break_confirmed
+                     and price returned within RETEST_MAX_DISTANCE_ATR * atr of broken_level
+                     and held for RETEST_MIN_HOLD_BARS without closing back through
+                     and volume_pctile <= RETEST_MAX_VOL_PCTILE
+                     and elapsed <= RETEST_MAX_WAIT_MIN
+      retest_failed = price closed back through the level -> the break was false
+    emits: [retest_confirmed, retest_failed]
+    feeds: {execution: "NEW setup gate; also upgrades F_book level handling", existing: false}
+    book_insight: >
+      Consistent with the author's stacked-imbalance method: "price will retrace
+      back into a stacked imbalance zone before continuing in the direction of
+      the stacked imbalance" — and that retracement is the low-risk entry with
+      the tight, obvious stop.
+
+  - id: failed_auction
+    status: to_build
+    plain: >
+      Price breaks a level, fails to find acceptance, and returns. Distinct from
+      a sweep: slower, no stop-cluster spike, simply no interest at the new price.
+    inputs: [level, time_beyond_sec, volume_beyond_pctile, returned]
+    rule: |
+      failed_auction = price traded beyond the level
+                       and volume_beyond_pctile <= 40
+                       and returned inside within FAILED_AUCTION_MAX_MIN
+    params:
+      FAILED_AUCTION_MAX_MIN: {value: 30, method: fixed_points, provisional: true}
+    emits: [failed_auction_high, failed_auction_low]
+    feeds: {execution: "F_location initiative_vs_responsive — this is responsive activity winning", existing: partial}
+
+# ============================================================================
+liquidity_setups:
+
+  - id: sweep_reversal
+    status: to_build
+    auction_relation: AGAINST   # Execution 3.A.1b; undeclared halts startup
+    priority: 2
+    plain: >
+      Trade the liquidity trap. A sweep takes the stops beyond a pool, price
+      reverses, and the trapped participants must unwind.
+    entry_conditions: |
+      LONG : downside_sweep of a sell_side_pool
+             and trapped_sellers confirmed
+             and delta turns positive on the reversal
+             and bar closes back above the pool level
+      SHORT: mirror.
+    options_translation:
+      leg: "LONG -> buy CE   |   SHORT -> buy PE"
+      delta_target: 0.55
+      delta_band: [0.48, 0.62]
+      stop_basis: "beyond the sweep extreme — if price returns there the trap reading was wrong"
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance); first target is the opposing liquidity pool"
+      time_stop_min: 25
+    why_it_works: >
+      The mechanism is explicit and testable: stops triggered at the pool are
+      market orders that fill someone positioning the other way. Those filled
+      participants then defend the level. If price returns through the sweep
+      extreme, that reading was simply wrong — hence the stop placement.
+
+  - id: retest_entry
+    status: to_build
+    auction_relation: WITH   # Execution 3.A.1b; undeclared halts startup
+    priority: 1
+    plain: >
+      Do not chase the break. Wait for the retest. Lower win-rate breaks are
+      filtered out by the wait, and the stop is tighter because the level is
+      right there.
+    entry_conditions: |
+      break_confirmed (per Options Desk 4.9: price through AND defending OI unwinding)
+      and retest_confirmed
+      and flow supports continuation (CVD slope in the break direction)
+      and NOT retest_failed
+    options_translation:
+      leg: "upside break -> buy CE   |   downside break -> buy PE"
+      delta_target: 0.58
+      delta_band: [0.50, 0.65]
+      stop_basis: "the retested level itself — a close back through invalidates"
+      stop_floor_pts: 8
+      target_rule: "max(15, 1.5 * stop_distance); next opposing level or magnet"
+      time_stop_min: 30
+    tradeoff_to_measure: >
+      Waiting for a retest MISSES the breaks that never return. Whether the
+      improved win rate and tighter stop outweigh the missed moves is an
+      empirical question for the Strategies Desk, not an assumption. Register
+      chase-the-break and wait-for-retest as two hypotheses and measure both.
+
+# ============================================================================
+liquidity_rules:
+
+  stop_placement:
+    principle: >
+      Never place a stop inside a liquidity pool. A stop just beyond an obvious
+      swing high or round number sits exactly where everyone else's does, which
+      is precisely the price a sweep is designed to reach.
+    rule: |
+      if intended_stop is within POOL_BUFFER of a liquidity_pool:
+          move it BEYOND the pool by max(POOL_BUFFER_ATR * atr, 3 points)
+          then re-check R:R. If R:R now fails MIN_RR, DO NOT TAKE THE TRADE.
+    important: >
+      Widening the stop widens the risk. The correct response to a stop that
+      must move is to re-test the trade's economics, never to keep the original
+      position size against a wider stop. The Risk Desk sizes from the final
+      stop distance, not the intended one.
+
+  confluence_zones:
+    principle: >
+      The best zones are where independent sources agree. A price that is
+      simultaneously a volume-profile HVN, an options OI wall, an order block
+      and a prior-day extreme is a materially stronger level than any one alone.
+    maps_to: "Options Desk 4.10 consolidation, extended with the historical and liquidity sources"
+
+  avoid_confusion:
+    principle: >
+      Conflicting signals mean NO TRADE, never a judgement call. The geometric
+      ECS already collapses when families disagree, and D_MAX / P_MAX refuse
+      explicitly on conflict.
+    book_support: >
+      The CONFLICTING SIGNS chapter: it is fine to be wrong about direction, but
+      not fine to see the signs change and ignore them because you are already
+      positioned.
+
+  early_reversal_detection:
+    principle: >
+      Reversal build-up is visible before price turns, through a specific
+      sequence rather than a single signal.
+    sequence: |
+      1. Price reaches a liquidity pool or major level
+      2. Absorption appears (heavy volume, delta near zero, price stalls)
+      3. Momentum persistence M falls while price still makes marginal extremes
+      4. orderflow_divergence prints (new extreme, opposing delta, close against)
+      5. trapped_trader confirms at the extreme
+      6. Sweep and reversal
+    note: >
+      Steps 2 to 5 occur BEFORE the price reversal is visible on a candle chart.
+      That is the entire edge of order-flow analysis, and it is the thing the
+      fund is actually built to see.

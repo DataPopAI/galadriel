@@ -1,0 +1,641 @@
+# Galadriel constant table (BUILD_PLAN 1.3).
+#
+# Every name in every configuration section of spec/*.md is accounted for here, exactly once:
+#   * owned by one desk:       NAME: {value, unit, status, src, ...}
+#   * read by another desk:    NAME: {ref: owner.NAME}
+#   * not a constant at all:   listed under not_config (states, log reasons, flags, enum values)
+#   * named but owned nowhere: listed under unowned (a spec gap between desks)
+#   * removed by the spec:     listed under retired (defining one again halts startup)
+# tests/unit/test_config_coverage.py fails when a spec configuration section names something new.
+#
+# status (default set):
+#   set          value stated by the spec
+#   provisional  stated by the spec, but its consumers stay in PAPER until the Training Desk fits it
+#   calibrated   fitted by the Training Desk; null here, never hand-set
+#   derived      computed at runtime from other values (note/expr says how)
+#   runtime      read at runtime (symbol master, broker, calendar); never hardcoded
+#   secret       read from /etc/galadriel/env through the process environment; never in this file
+#   spec_gap     the spec names it without a value (M26.11 SPEC_GAP); null until the spec decides
+#   override     optional owner override, unset by default
+#
+# unit: frac = fraction in [0, 1] (every *_PCT, FUNCTION_CATALOG §13); pctile = rank in [0, 100];
+#       time = IST wall clock HH:MM[:SS]; s / ms / min / sessions / days / bars / ticks / lots ...
+# src: the spec sections that state the value. Change a value only with a spec change.
+
+
+# --- System-wide (MASTER_PROMPT_NOTES, TELEGRAM_SPEC §0) ---------------------------------------
+system:
+  AGENT_VETO_MODE: {value: SHADOW, unit: str, src: "M26.11"}
+  APP_BASE_URL: {value: "https://trade.blemai.app", unit: url, src: "TG §7"}
+  FYERS_APP_PROFILE: {value: null, unit: enum, status: secret, choices: [DEV, PROD], src: "TG §0.1, §7"}
+  FYERS_PLAN: {value: STANDARD, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4"}
+  FYERS_REDIRECT_URL: {value: "https://trade.blemai.app/fyers/callback", unit: url, src: "TG §7"}
+  RUNTIME_PROMPT_MAX_TOKENS: {value: 8, unit: tokens, src: "M26.11"}
+  VETO_TTL_SEC: {value: 120, unit: s, src: "M26.11, M33.3"}
+
+# --- Telegram (TELEGRAM_SPEC §7) ---------------------------------------------------------------
+tg:
+  TELEGRAM_BOT_TOKEN: {value: null, unit: str, status: secret, src: "TG §5, §7"}
+  TELEGRAM_ENABLED: {value: true, unit: bool, src: "TG §7"}
+  TELEGRAM_OWNER_CHAT_ID: {value: null, unit: str, status: secret, src: "TG §3, §6, §7"}
+  TELEGRAM_OWNER_USER_ID: {value: null, unit: str, status: secret, src: "TG §3, §6, §7"}
+  TG_AUTH_REMINDER_TIME: {value: "08:45", unit: time, src: "TG §7"}
+  TG_DAILY_SUMMARY_AFTER: {value: AUTO_STOP, unit: str, src: "TG §7"}
+  TG_ERROR_DEDUP_SEC: {value: 300, unit: s, src: "TG §4, §7"}
+  TG_LATE_SEC: {value: 60, unit: s, src: "TG §5, §7"}
+  TG_MAX_ATTEMPTS: {value: 20, unit: count, src: "TG §5, §7"}
+  TG_MIN_INTERVAL_MS: {value: 1100, unit: ms, src: "TG §5, §7"}
+  TG_NOTIFY_PAPER: {value: true, unit: bool, src: "TG §4, §7"}
+  TG_NOTIFY_STOP_MOVES: {value: false, unit: bool, src: "TG §4, §7"}
+  TG_POLL_TIMEOUT_SEC: {value: 30, unit: s, src: "TG §2, §7"}
+  TG_SILENT_CATEGORIES: {value: [SESSION, DAILY], unit: list, src: "TG §4.4, §7"}
+  TG_STOP_CONFIRM_SEC: {value: 30, unit: s, src: "TG §3, §7"}
+  TG_TRANSPORT: {value: LONG_POLL, unit: enum, choices: [LONG_POLL, WEBHOOK], src: "TG §2, §7"}
+
+# --- Dashboard (UI_SPEC §8) --------------------------------------------------------------------
+ui:
+  AUTH_WARN_MIN: {value: 60, unit: min, src: "UI §4, §8"}
+  EDGE_PULSE_MIN_SEC: {value: 1, unit: s, src: "UI §8"}
+  ORB_MAX_FPS: {value: 30, unit: count, src: "UI §8"}
+  TERM_BIG_ADD_PCT: {value: 0.25, unit: frac, src: "UI §1.4, §8"}
+  TERM_DEDUP_SEC: {value: 60, unit: s, src: "UI §1.4, §8"}
+  TERM_INFO_MAX_PER_MIN: {value: 6, unit: min, src: "UI §1.4, §8"}
+
+# --- Execution Desk ----------------------------------------------------------------------------
+exe:
+  ACCEPT_EXIT: {value: 0.6, unit: ratio, status: provisional, src: "EXE §8.4A.3, §8.4A.6, §9.2, §9.2G.2"}
+  ACCEPT_EXIT_TABLE: {value: null, unit: table, status: spec_gap, src: "EXE §9.2G.6"}
+  ACCEPT_HOLD_MIN: {value: 5, unit: min, status: provisional, src: "EXE §8.4A.3, §8.4A.6"}
+  ACCEPT_PERSIST_MIN: {value: 3, unit: min, status: provisional, src: "EXE §8.4A.3, §8.4A.6, §8.4B.4"}
+  AGE_BOOK: {value: 3, unit: count, src: "EXE §2, §14"}
+  AGE_BROKER: {value: 5, unit: count, src: "EXE §2, §6.2B.7.2, §14"}
+  AGE_CHAIN: {value: 15, unit: count, src: "EXE §2, §14"}
+  AGE_FLOW: {value: 3, unit: count, src: "EXE §2, §14"}
+  AGE_LOC: {value: 30, unit: count, src: "EXE §2, §2.1, §2.1.1, §14"}
+  AGE_RISK: {value: 10, unit: count, src: "EXE §2, §14"}
+  AGE_TREND: {value: 10, unit: count, src: "EXE §2, §14"}
+  AGREE_EPS: {value: 0.05, unit: ratio, src: "EXE §4.6, §14"}
+  ATR_STOP_MULT: {value: 1.0, unit: mult, src: "EXE §8.5B.2, §8.5B.8"}
+  AUTO_STOP_TIME: {value: "15:45", unit: time, src: "EXE §6.2B.1.1, §6.2B.2, §6.2B.6, §6.2B.8"}
+  BACKSTOP_MULT: {value: 2.5, unit: mult, status: provisional, src: "EXE §7.1B.3, §7.1C, §15.12"}
+  BASELINE_WINDOW_SEC: {value: 60, unit: s, src: "EXE §8.4B.2, §8.4B.7"}
+  BASE_WIN_RATE: {value: 0.38, unit: ratio, src: "EXE §6.1, §14"}
+  BE_THETA_ADJUST: {value: true, unit: bool, src: "EXE §8.5A.9"}
+  BLIND_HOLD_SEC: {value: 60, unit: s, src: "EXE §13.2, §14"}
+  BROKER_DEAD_SEC: {value: 60, unit: s, src: "EXE §13.1, §14"}
+  BROKER_RETRY_MAX: {value: 5, unit: count, src: "EXE §13.1, §14"}
+  CALIB_SESSIONS: {value: 60, unit: sessions, src: "EXE §3, §8.4A.6, §14, §15.12"}
+  CHAIN_SUB_WEIGHTS: {value: {c1: 0.5714, c3: 0.4286}, unit: table, weights: true, src: "EXE §14"}
+  CHASE_ABORT_PTS: {value: 8.0, unit: pts, src: "EXE §7.1E.3, §7.2, §14"}
+  CLOCK_DRIFT_HALT_MS: {value: 2000, unit: ms, src: "EXE §6.2B.5, §6.2B.8"}
+  CONTEXT_BAND_PTS: {value: 10.0, unit: pts, src: "EXE §3.A.3, §3.A.7"}
+  CONTEXT_EARLY_ECS_BUMP: {value: 0.05, unit: ratio, src: "EXE §3.A.1a, §3.A.7, §4.2A.4, §4.4A"}
+  CONTEXT_GATE_ENABLED: {value: true, unit: bool, src: "EXE §3.A.7"}
+  CONTEXT_LEVEL_TOL_PTS: {value: 10.0, unit: pts, src: "EXE §3.A.2, §3.A.7, §9.2G.3"}
+  CQ_W_LOW: {value: 0.35, unit: ratio, src: "EXE §4.2B.1, §4.2B.4, §14"}
+  CQ_W_MED: {value: 0.7, unit: ratio, src: "EXE §4.2B.1, §4.2B.4, §14"}
+  CROSS_MEDIAN: {value: null, unit: ratio, status: calibrated, src: "EXE §3.3, §14"}
+  CROSS_SCALE: {value: null, unit: ratio, status: calibrated, src: "EXE §3.3, §14"}
+  CVD_SLOPE_REF: {value: null, unit: ratio, status: calibrated, src: "EXE §8.2, §8.4, §14"}
+  CVD_SLOPE_SCALE: {value: null, unit: ratio, status: calibrated, src: "EXE §3.1, §14"}
+  CVD_TREND_SEC: {value: 1800, unit: s, status: provisional, src: "EXE §15.3, §15.12"}
+  DASH_ABSENT_FLAT_MIN: {value: 30, unit: min, src: "EXE §6.2B.6, §6.2B.8"}
+  DASH_HEARTBEAT_SEC: {value: 10, unit: s, src: "EXE §6.2B.8"}
+  DASH_TIMEOUT_SEC: {value: 60, unit: s, src: "EXE §6.2B.6, §6.2B.8"}
+  DELTA_POC_SEP_PTS: {value: 15.0, unit: pts, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
+  DRIFT_WINDOW: {value: 30, unit: count, src: "EXE §8.7, §14"}
+  DRYUP_EXIT: {value: 0.65, unit: ratio, src: "EXE §8.4, §8.4A.6, §9.2, §9.2G.2, §14"}
+  DRYUP_EXIT_TABLE: {value: null, unit: table, status: spec_gap, src: "EXE §9.2G.6"}
+  DRYUP_PERSIST_SEC: {value: 45, unit: s, src: "EXE §8.4, §8.4B.4, §14"}
+  D_MAX: {value: 0.34, unit: ratio, src: "EXE §5.2, §6.4, §14, §16"}
+  ECS_MIN: {value: 0.7, unit: ratio, src: "EXE §3.A.1a, §4.2A.1, §4.2B.3, §4.4, §4.4A, §6.1, §6.4, §7.1E.2, §7.6A.1, §7.6A.2, §7.6A.3, §12.1, §14, §16, §17"}
+  ECS_MIN_CEILING: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "EXE §4.4A, §7.6A.1, §7.6A.3, §14"}
+  ECS_MIN_HARD_CEILING: {value: 0.82, unit: ratio, src: "EXE §4.2A.4, §4.4A, §4.4A.2, §12.1, §14"}
+  ECS_MIN_STEP: {value: 0.02, unit: ratio, src: "EXE §4.4A, §7.6A.1, §7.6A.3, §14"}
+  ENTRY_ABORT_SEC: {value: 10, unit: s, src: "EXE §7.1, §14"}
+  ENTRY_EVAL_SEC: {value: 2, unit: s, src: "EXE §1.2, §3.A.1c, §14"}
+  ENTRY_TIMING_ENABLED: {value: true, unit: bool, src: "EXE §7.1E.5, §14"}
+  ER_WINDOW: {value: 30, unit: count, src: "EXE §3.A.1a, §6.2B.8"}
+  EV_MIN_R: {value: 0.25, unit: R, src: "EXE §6.2, §6.4, §12.1, §14, §16"}
+  EXIT_ARM_BARS: {value: 2, unit: bars, src: "EXE §8.4B.4, §8.4B.5, §8.4B.6, §8.4B.7, §9.2"}
+  EXIT_LATCH_AT_ENTRY: {value: true, unit: bool, src: "EXE §8.4B.7"}
+  EXIT_PATIENCE_EXTENDED_SEC: {value: 30, unit: s, src: "EXE §8.5A.9, §9.2D"}
+  EXIT_PATIENCE_SEC: {value: 5, unit: s, src: "EXE §9.2, §14"}
+  EXPIRY_CUTOFF_TIME: {value: "14:00", unit: time, src: "EXE §6.2B.3, §6.2B.8; OPT §6.7"}
+  EXPIRY_FLAT_START: {value: "14:50", unit: time, src: "EXE §6.2B.3, §6.2B.8"}
+  EXPIRY_FLAT_TIME: {value: "15:00", unit: time, src: "EXE §6.2B.3, §6.2B.8"}
+  FAMILY_WEIGHTS: {value: {w_flow: 0.3, w_book: 0.25, w_chain: 0.2, w_trend: 0.15, w_location: 0.1}, unit: table, weights: true, src: "EXE §4.2, §14"}
+  FAV_BASELINE_SESSIONS: {value: 60, unit: sessions, src: "EXE §11.1, §14"}
+  FILL_EXPECTANCY_GAP_R: {value: 0.25, unit: R, src: "EXE §7.6A.1, §7.6A.3, §14"}
+  FILL_FEEDBACK_MIN: {value: 40, unit: min, src: "EXE §7.6A.1, §7.6A.3, §14"}
+  FILL_SPREAD_CONFOUND_PCTILE: {value: 75, unit: pctile, src: "EXE §7.6A.2, §7.6A.3"}
+  FI_REF: {value: null, unit: ratio, status: calibrated, src: "EXE §8.4, §14"}
+  FLAT_MARKET_MIN: {value: 2, unit: min, src: "EXE §6.2A.1, §15.12"}
+  FLAT_START_MIN: {value: 6, unit: min, src: "EXE §6.2A.1, §6.2A.3, §7.1A, §9.2B, §15.12"}
+  F_MIN: {value: 0.5, unit: ratio, src: "EXE §2, §5.1, §14"}
+  HALVE_MIN_GAIN_R: {value: 1.0, unit: R, src: "EXE §8.5A.6b, §8.5A.9"}
+  HALVE_MIN_RUNWAY_MIN: {value: 60, unit: min, src: "EXE §8.5A.6b, §8.5A.9"}
+  HARD_FLAT_TIME: {value: "15:29:00", unit: time, src: "EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11"}
+  IV_COLLAPSE_PCT: {value: 0.15, unit: frac, src: "EXE §8.5A.9, §9.2, §9.2C"}
+  IV_TIGHTEN_TRIGGER: {value: 0.8, unit: ratio, src: "EXE §8.5B.5, §8.5B.8"}
+  IV_WIDEN_TRIGGER: {value: 1.25, unit: ratio, src: "EXE §8.5B.5, §8.5B.8"}
+  LIQ_MULT: {value: 1.0, unit: mult, src: "EXE §8.5B.2, §8.5B.8"}
+  LIVE_TRADING_ENABLED: {value: false, unit: bool, src: "EXE §6.2B.7, §6.2B.7.3, §6.2B.8"}
+  LIVE_UNCALIBRATED_ACK: {value: false, unit: bool, src: "EXE §6.2B.7, §6.2B.7.3, §6.2B.8"}
+  LOGISTIC_COEFFS: {value: null, unit: ratio, status: calibrated, src: "EXE §14"}
+  LOT_SIZE: {value: null, unit: count, status: runtime, src: "EXE §15.12; OPT §11"}
+  MANAGE_EVAL_SEC: {value: 1, unit: s, src: "EXE §1.2, §8.1, §14"}
+  MARKETABLE_SEC: {value: 6, unit: s, src: "EXE §7.1, §14"}
+  MAX_CORRELATED_POSITIONS: {value: 2, unit: count, src: "EXE §6.2C.3, §6.2C.6, §7.4A.5"}
+  MAX_EXIT_SPREAD_FRAC: {value: 0.08, unit: ratio, src: "EXE §8.5A.9, §9.2D"}
+  MAX_GROSS_DELTA_UNITS: {value: null, unit: ratio, status: spec_gap, src: "EXE §6.2C.3, §6.2C.6"}
+  MAX_MISSING: {value: 2, unit: count, src: "EXE §4.5, §14"}
+  MAX_MODS_PER_POSITION: {value: 6, unit: count, src: "EXE §6.2B.5, §8.5B.4, §8.5A.2, §8.5A.6c, §8.5A.9, §8.6A"}
+  MAX_NET_DELTA_UNITS: {value: null, unit: ratio, status: spec_gap, src: "EXE §6.2C.3, §6.2C.5, §6.2C.6"}
+  MAX_REENTRIES_PER_TREND: {value: 1, unit: count, status: provisional, src: "EXE §6.2B.5, §15.6, §15.12"}
+  MAX_SLIP_PCT: {value: 0.005, unit: frac, src: "EXE §6.2B.7.2, §7.1, §7.6A.1, §7.6A.2, §14, §16"}
+  MAX_STRUCT_STOP_R: {value: 1.5, unit: R, src: "EXE §8.5A.9"}
+  MIN_BARS_CONTEXT: {value: {absorption: 2, exhaustion: 3, accepted_breakout_min: 10, stacked_imbalance: 2, liquidity_sweep: 2, unfinished_auction: 1, bar_delta_divergence: 2}, unit: table, status: provisional, src: "EXE §3.A.3, §3.A.7, §8.4B.4, §8.4B.6"}
+  MIN_FILL_PCT: {value: 0.5, unit: frac, src: "EXE §7.4, §14; FUNCTION_CATALOG §13"}
+  MIN_GAIN_COST_MULT: {value: 5.0, unit: mult, src: "EXE §3.A.1c, §6.3, §14"}
+  MIN_MEDIAN_HOLD_MIN: {value: 12, unit: min, src: "EXE §8.7, §14"}
+  MIN_MOD_INTERVAL_SEC: {value: 60, unit: s, src: "EXE §8.5A.2, §8.5A.9"}
+  MIN_TARGET_PTS: {value: 15.0, unit: pts, src: "EXE §6.3, §8.5B.3, §14, §15.6"}
+  MIN_TIME_STOP_MIN: {value: 15, unit: min, src: "EXE §3.A.1a, §6.2A.3, §6.2B.6a, §6.3, §7.1E.3, §8.4A.4, §8.7, §14"}
+  MISSING_PENALTY: {value: 0.92, unit: ratio, src: "EXE §4.2A, §4.2B.2, §4.4B, §4.5, §14"}
+  MODE_SWITCH: {value: PAPER, unit: enum, choices: [PAPER, LIVE], src: "EXE §6.2B.8"}
+  MOVE_LOOKBACK_SESSIONS: {value: 10, unit: sessions, status: provisional, src: "EXE §8.4A.1, §8.4A.6"}
+  M_SCALE: {value: 0.6, unit: ratio, src: "EXE §8.6, §8.6A, §9.2, §14"}
+  NOISE_MULT: {value: 1.2, unit: mult, src: "EXE §8.5A.6c, §8.5A.9"}
+  NORM_CALIB_SESSIONS: {value: 20, unit: sessions, src: "EXE §3, §6.2B.1.1, §14"}
+  NO_GREEKS_HOLD_MIN: {value: 10, unit: min, src: "EXE §13.2, §14"}
+  OFI_SCALE: {value: null, unit: ratio, status: calibrated, src: "EXE §3.1, §14"}
+  OPEN_BLACKOUT_MIN: {value: 20, unit: min, src: "EXE §3.A.1a, §3.A.7"}
+  OPPOSITE_SIDE_POLICY: {value: BLOCK, unit: str, src: "EXE §6.2C.3, §6.2C.6, §7.4A.5"}
+  ORDER_TAG_FIELD: {value: null, unit: str, status: runtime, src: "EXE §7.4A.6"}
+  PAPER_FILL_MODEL: {value: PAPER_V1, unit: str, src: "EXE §6.2B.7.2, §6.2B.8; M27.5"}
+  PAPER_SLIP_TICKS: {value: 1, unit: ticks, src: "EXE §6.2B.7.2, §6.2B.8; M27.5"}
+  PCTILE_MIN_SAMPLES: {value: 200, unit: count, src: "EXE §3.A.1c, §3.A.1a, §3.A.7, §6.2B.1.3, §8.4A.1"}
+  PHS_EXIT: {value: 0.35, unit: ratio, src: "EXE §8.1, §9.2, §14"}
+  POSITION_TOLERANCE: {value: 1, unit: count, src: "EXE §13.5, §14"}
+  PREFLIGHT_TIME: {value: "08:45", unit: time, src: "EXE §6.2B.5, §6.2B.8; M27.5"}
+  PRICE_RELATIVE_RECOMPUTE: {value: true, unit: bool, src: "EXE §3.A.7, §14"}
+  PROTECTIVE_CASCADE_IMMEDIATE: {value: true, unit: bool, src: "EXE §7.4A.6"}
+  PROTECTIVE_RESYNC_TIMEOUT_MS: {value: 2000, unit: ms, src: "EXE §6.2C.6"}
+  PROTECTIVE_STRUCTURE: {value: AGGREGATE, unit: enum, choices: [AGGREGATE, PER_LEG], src: "EXE §7.4A.6"}
+  PULLBACK_DELTA_RATIO: {value: 0.6, unit: ratio, status: provisional, src: "EXE §15.4, §15.12"}
+  PULLBACK_VOL_RATIO: {value: 0.6, unit: ratio, status: provisional, src: "EXE §15.4, §15.12"}
+  P_MAX: {value: 0.55, unit: ratio, src: "EXE §5.2, §6.4, §14, §16"}
+  P_NOISE_TOLERANCE: {value: 0.2, unit: ratio, src: "EXE §8.5B.2, §8.5B.8"}
+  P_WIN_CAP: {value: 0.55, unit: ratio, src: "EXE §6.1, §14, §17"}
+  Q_CURVE_TABLE: {value: null, unit: table, status: calibrated, src: "EXE §8.5A.9"}
+  Q_HALVE_MAX: {value: null, unit: ratio, status: calibrated, src: "EXE §8.5A.6b, §8.5A.9"}
+  READY_DEADLINE: {value: "09:14:00", unit: time, src: "EXE §6.2B.1, §6.2B.8; M27.5"}
+  REBUILD_MULT: {value: 1.5, unit: mult, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
+  REBUILD_PERSIST_SEC: {value: 30, unit: s, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
+  REENTRY_ARM_MIN: {value: 20, unit: min, status: provisional, src: "EXE §6.2A.3, §15.6, §15.12"}
+  REENTRY_MISS_PENALTY: {value: null, unit: ratio, status: spec_gap, src: "EXE §15.6, §15.12"}
+  REGIME_MULT_ACK: {value: false, unit: bool, src: "EXE §4.2A.2, §4.2B.4, §14"}
+  REPRICE_MIN_INTERVAL_SEC: {value: 5, unit: s, src: "EXE §8.5B.4, §8.5B.8"}
+  REPRICE_SEC: {value: 3, unit: s, src: "EXE §7.1, §14"}
+  REPRICE_THRESHOLD_TICKS: {value: 2, unit: ticks, src: "EXE §8.5B.4, §8.5B.8"}
+  REPRICE_TICKS: {value: 1, unit: ticks, src: "EXE §7.1, §14"}
+  RESPONSIVE_MIN_Z: {value: 2.0, unit: ratio, src: "EXE §3.A.1b, §14"}
+  RETEST_MAX_DIST_PTS: {value: 15.0, unit: pts, src: "EXE §7.1E.1, §7.1E.5, §14"}
+  RETEST_MIN_SAMPLES: {value: 30, unit: count, src: "EXE §7.1E.4, §7.1E.5, §14"}
+  RETEST_TOUCH_TICKS: {value: 1, unit: ticks, src: "EXE §7.1E.2, §7.1E.5, §14"}
+  RETEST_WAIT_MIN: {value: 10, unit: min, src: "EXE §7.1E, §7.1E.2, §7.1E.3, §7.1E.5, §14"}
+  RM_GAMMA: {value: {NEGATIVE: 1.0, UNVALIDATED: 0.983, POSITIVE: 0.961}, unit: table, src: "EXE §4.2A, §4.2B.4, §4.4B, §14"}
+  RM_SHAPE: {value: {TREND: 1.0, P: 1.0, B: 0.995, b: 0.978, D: 0.972}, unit: table, src: "EXE §4.2A, §4.2A.4, §4.2B.4, §4.4B, §13.2, §14"}
+  RM_SHAPE_UNKNOWN: {value: 0.92, unit: ratio, src: "EXE §4.2A, §4.2A.4, §4.2B.4, §13.2, §14"}
+  RR_ABANDON: {value: 1.0, unit: ratio, src: "EXE §8.5A.9, §9.2, §9.2F"}
+  RR_ABANDON_MIN: {value: 3, unit: min, src: "EXE §8.5A.9, §9.2F"}
+  RUNNER_K_1: {value: 3.0, unit: ratio, status: provisional, src: "EXE §8.6A, §14"}
+  RUNNER_K_2: {value: 2.5, unit: ratio, status: provisional, src: "EXE §8.6A, §14"}
+  RUNNER_K_3: {value: 2.0, unit: ratio, status: provisional, src: "EXE §8.6A, §14"}
+  RUNNER_TF: {value: "5m", unit: str, src: "EXE §14"}
+  RUNNER_WICK_BUFFER_ATR: {value: 0.5, unit: ratio, src: "EXE §8.6A, §14"}
+  R_EXIT: {value: 0.6, unit: ratio, src: "EXE §8.3, §8.4A.2, §8.4A.6, §8.4B.4, §9.2, §9.2B, §9.2G.2, §9.2G.6, §14"}
+  R_EXIT_TABLE: {value: {AT_LEVEL_BALANCE: {r_exit: 0.51, signals: 2}, AT_LEVEL_IMBALANCE: {r_exit: 0.6, signals: 2}, OPEN_SPACE_BALANCE: {r_exit: 0.6, signals: 2}, OPEN_SPACE_IMBALANCE: {r_exit: 0.86, signals: 3}}, unit: table, src: "EXE §9.2G.6"}
+  R_PERSIST_PUBLISHES: {value: 2, unit: count, src: "EXE §8.4B.7"}
+  SCALE_OUT_PCT: {value: 0.5, unit: frac, src: "EXE §6.2C.2, §8.5A.7, §8.6, §14; FUNCTION_CATALOG §13"}
+  SCALE_OUT_R: {value: 2.0, unit: R, src: "EXE §6.2C.2, §8.4A.4, §8.5A.7, §8.6, §8.6A, §14; M27.5, M32"}
+  SESSION_MINUTES: {value: null, unit: count, status: runtime, src: "EXE §6.2A.2, §8.5, §8.5B.2, §14, §15.6, §17; M4"}
+  SLIP_ALERT_R: {value: 0.05, unit: R, src: "EXE §6.2B.7.1, §7.6, §14"}
+  SL_LIMIT_OFFSET_TICKS: {value: 3, unit: ticks, src: "EXE §8.5A.9"}
+  SL_ORDER_TYPE: {value: SL-L, unit: str, src: "EXE §8.5A.9"}
+  STALE_BARS: {value: 10, unit: bars, src: "EXE §3.A.7"}
+  STALL_MIN: {value: 5, unit: min, status: provisional, src: "EXE §8.4A.3, §8.4A.6"}
+  STALL_PTS: {value: 10.0, unit: pts, status: provisional, src: "EXE §8.4A.3, §8.4A.6"}
+  START_RECOMMENDED_BY: {value: "09:00", unit: time, src: "EXE §6.2B.1, §6.2B.8; M27.5"}
+  STATS_SESSION_TYPES: {value: [NORMAL, EXPIRY], unit: list, src: "EXE §6.2B.4, §6.2B.8; FUNCTION_CATALOG collision table"}
+  STOP_VERIFY_SEC: {value: 30, unit: s, src: "EXE §6.2B.2, §6.2B.8"}
+  SWEEP_AGAINST_IMMEDIATE: {value: true, unit: bool, src: "EXE §8.4B.6, §8.4B.7"}
+  SWING_ATR_MULT: {value: 0.75, unit: mult, status: provisional, src: "EXE §15.2, §15.12"}
+  SWING_ATR_WIN: {value: 14, unit: count, status: provisional, src: "EXE §15.2, §15.12"}
+  TCS_EXIT: {value: 0.35, unit: ratio, status: provisional, src: "EXE §7.1B, §8.5A.2, §15.8, §15.9, §15.10, §15.12"}
+  TCS_HOLD: {value: 0.55, unit: ratio, status: provisional, src: "EXE §7.1E.1, §8.5A.2, §8.5A.6b, §9.2B, §9.2G.4, §15.8, §15.9, §15.12"}
+  TCS_WEIGHTS: {value: {w1: 0.35, w2: 0.25, w3: 0.2, w4: 0.1, w5: 0.1}, unit: table, status: provisional, weights: true, src: "EXE §15.12"}
+  THETA_EXIT_FLOOR: {value: 0.0, unit: ratio, src: "EXE §8.5, §14, §15.9"}
+  THETA_PERSIST_MIN: {value: 3, unit: min, src: "EXE §8.4B.4, §8.5, §14"}
+  TICK_SIZE: {value: null, unit: ratio, status: runtime, src: "EXE §8.5A.8a, §8.5A.9"}
+  TRADE_RATE_SESSION_MEDIAN: {value: null, unit: ratio, status: calibrated, src: "EXE §8.2, §8.4, §14"}
+  TRADE_SESSION_TYPES: {value: [NORMAL, EXPIRY], unit: list, src: "EXE §3.A.1a, §6.2B.3, §6.2B.5, §6.2B.8"}
+  TRAINING_CALIBRATED: {value: false, unit: bool, src: "EXE §6.1, §14, §16"}
+  TREND_HAZARD_TABLE: {value: null, unit: table, status: calibrated, src: "EXE §15.12"}
+  TREND_LR_TABLE: {value: null, unit: table, status: calibrated, src: "EXE §15.12"}
+  TREND_MIN_IN_BALANCE: {value: 0.3, unit: ratio, src: "EXE §4.2A.2, §5.1, §14"}
+  U9_MIN_MOVES: {value: 30, unit: count, status: provisional, src: "EXE §8.4A.1, §8.4A.6"}
+  UNCAL_SLOPE: {value: 0.5, unit: ratio, src: "EXE §6.1, §14"}
+  UNWIND_PCT: {value: 0.1, unit: frac, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
+  VELOCITY_WIN_MIN: {value: 5, unit: min, src: "EXE §8.5, §14"}
+  VETO_SUP: {value: 0.2, unit: ratio, src: "EXE §4.3, §4.4, §4.4B, §6.4, §14"}
+  VWAP_SLOPE_SCALE: {value: null, unit: ratio, status: calibrated, src: "EXE §3.3, §14"}
+  V_CAP_ATR_MULT: {value: 2.0, unit: mult, src: "EXE §8.5, §8.5A.9"}
+  Z_NOISE: {value: 1.282, unit: ratio, src: "EXE §8.5B.2, §8.5B.6, §8.5B.8"}
+
+# --- Indicators Desk ---------------------------------------------------------------------------
+ind:
+  BAND_MULTIPLES: {value: [1, 2, 3], unit: list, src: "IND §4.3, §12"}
+  BOUNDARY_SEC: {value: null, unit: s, status: spec_gap, src: "IND §10, §12"}
+  BUCKET_RETENTION_SESSIONS: {value: 90, unit: sessions, src: "IND §8.2, §12"}
+  CALC_VERSION: {value: 1, unit: count, src: "IND §12"}
+  CANDLE_PROFILE_METHOD: {value: TYPICAL, unit: enum, choices: [TYPICAL, UNIFORM, TRIANGULAR], src: "IND §5.1.1, §12"}
+  CANDLE_VWAP_PRICE: {value: TYPICAL, unit: enum, choices: [TYPICAL, CLOSE, HL2, OHLC4], src: "IND §4.4, §12"}
+  CLOSE_SETTLE_MIN: {value: 10, unit: min, src: "IND §8.5, §12"}
+  COMPOSITE_SESSIONS: {value: 5, unit: sessions, src: "IND §6.3, §7.2, §12"}
+  FORCE_RECOMPUTE: {value: false, unit: bool, src: "IND §12"}
+  GAP_PTS: {value: 50.0, unit: pts, src: "IND §4.5, §12"}
+  HVN_MULT: {value: 1.5, unit: mult, src: "IND §5.4, §12"}
+  LVN_MULT: {value: 0.4, unit: mult, src: "IND §5.4, §12"}
+  MAX_ANCHORS: {value: 6, unit: count, src: "IND §4.5, §12"}
+  MAX_HISTORY_REQUESTS_PER_DAY: {value: 3, unit: count, src: "IND §8.3, §8.9, §12, §13"}
+  MAX_NAKED_POCS: {value: 5, unit: count, src: "IND §5.7, §12"}
+  MAX_UNCLASSIFIED_PCT: {ref: ob.MAX_UNCLASSIFIED_PCT}
+  NAKED_POC_LOOKBACK: {value: 60, unit: count, src: "IND §5.7, §7.2, §8.4, §12, §14.A"}
+  POC_MIN_STRENGTH: {value: 1.8, unit: ratio, src: "IND §5.1.1, §5.2, §12"}
+  PRINTS_STALE_SEC: {value: 10, unit: s, src: "IND §10, §12"}
+  PROFILE_MIN_MATURITY: {value: 0.25, unit: ratio, src: "IND §5.5.1, §5.6, §6.7.2, §12"}
+  PROFILE_TICK: {value: 5.0, unit: ratio, src: "IND §5.1, §5.1.1, §6.5, §8.10, §12, §13, §14.A"}
+  PROFILE_WINDOW_MIN: {value: 60, unit: min, src: "IND §5.1, §12"}
+  PUBLISH_SEC: {value: 2, unit: s, src: "IND §3, §9, §12"}
+  RECONCILE_SEC: {value: 60, unit: s, src: "IND §4.6, §12"}
+  ROLLING_VWAP_MIN: {value: 30, unit: min, src: "IND §4.5, §12"}
+  STATE_SNAPSHOT_SEC: {value: 30, unit: s, src: "IND §3, §12, §13"}
+  SWING_PTS: {value: 60.0, unit: pts, src: "IND §4.5, §12"}
+  VA_PCT: {value: 0.7, unit: frac, src: "IND §5.3, §12, §13"}
+  VA_STEP_BUCKETS: {value: 1, unit: count, src: "IND §5.3, §8.10, §12, §13"}
+  VA_TIE_PREFER: {value: ABOVE, unit: str, src: "IND §5.3, §12"}
+  VWAP_AT_PTS: {value: 3.0, unit: pts, src: "IND §4.7, §12"}
+  VWAP_DRIFT_FAIL: {value: 2.0, unit: ratio, src: "IND §4.6, §12"}
+  VWAP_DRIFT_WARN: {value: 0.5, unit: ratio, src: "IND §4.6, §12, §13"}
+  VWAP_SLOPE_MIN: {value: 15, unit: min, src: "IND §4.7, §12"}
+
+# --- Options Desk ------------------------------------------------------------------------------
+opt:
+  ADX_CHOP: {value: 15.0, unit: ratio, src: "OPT §5.7, §5.8, §11"}
+  ADX_MIN: {value: 20.0, unit: ratio, src: "OPT §5.7, §11"}
+  ADX_PERIOD: {value: 14, unit: count, src: "OPT §5.7, §11; M27.5"}
+  ARB_TOLERANCE_PTS: {value: 1.0, unit: pts, src: "OPT §3.3, §11"}
+  ATR_EXPANSION_MULT: {value: 1.2, unit: mult, src: "OPT §5.7, §11"}
+  ATR_PERIOD: {value: null, unit: count, status: spec_gap, src: "OPT §5.7, §11"}
+  BASIS_JUMP_PTS: {value: 25.0, unit: pts, src: "OPT §2.3A.2, §11"}
+  BASIS_MAX_AGE_SEC: {value: 5, unit: s, src: "OPT §2.3A.2, §11"}
+  BREAKOUT_INVALIDATION_PTS: {value: 12.0, unit: pts, src: "OPT §8, §11"}
+  BREAK_CONFIRM_PTS: {value: 15.0, unit: pts, src: "OPT §4.9, §11"}
+  BREAK_HOLD_SEC: {value: 90, unit: s, src: "OPT §4.9, §11"}
+  BREAK_OI_UNWIND_PCT: {value: 0.15, unit: frac, src: "OPT §4.9, §11; FUNCTION_CATALOG §13"}
+  BREAK_WINDOW_MIN: {value: 10, unit: min, src: "OPT §4.9, §11"}
+  CHAIN_REFRESH_SEC: {value: {STANDARD: 6, PRIME: 3}, unit: table, src: "OPT §2.4, §11; M35"}
+  CHAIN_STALE_SEC: {value: 15, unit: s, src: "OPT §2.4, §7, §11, §13"}
+  CHOP_DURATION_MIN: {value: 45, unit: min, src: "OPT §5.8, §11"}
+  CHOP_RANGE_PTS: {value: 40.0, unit: pts, src: "OPT §5.8, §11"}
+  CHOP_RV_RATIO: {value: 0.7, unit: ratio, src: "OPT §5.8, §11"}
+  CHURN_RATIO: {value: 1.5, unit: ratio, src: "OPT §4.2, §11"}
+  CLOSE_BLACKOUT_MIN: {ref: risk.CLOSE_BLACKOUT_MIN}
+  CONFLUENCE_CAP: {value: 3, unit: count, status: provisional, src: "OPT §4.8, §11"}
+  COVER_MIN: {value: 0.05, unit: ratio, status: provisional, src: "OPT §4.11.3, §4.11.8, §11"}
+  DELTA_MAX: {value: 0.75, unit: ratio, src: "OPT §6.2, §11"}
+  DELTA_MIN: {value: 0.35, unit: ratio, src: "OPT §6.2, §8.A.2, §8.A.5, §11"}
+  DELTA_TARGET_HIGH: {value: 0.65, unit: ratio, src: "OPT §6.2, §8.A.2, §11"}
+  DELTA_TARGET_LOW: {value: 0.45, unit: ratio, src: "OPT §6.2, §8.A.2, §11"}
+  EM_AGREEMENT_PCT: {value: 0.3, unit: frac, src: "OPT §5.5, §11; FUNCTION_CATALOG §13"}
+  EM_BAND_SIGMA: {value: 1.0, unit: ratio, src: "OPT §4.5, §11"}
+  EXPIRY_CUTOFF_TIME: {ref: exe.EXPIRY_CUTOFF_TIME}
+  EXPIRY_FINAL_MIN: {value: 20, unit: min, src: "OPT §6.7, §8, §11"}
+  EXPIRY_IV_DECAY_TIME: {value: null, unit: time, status: spec_gap, src: "OPT §5.6, §11"}
+  EXPIRY_STRATEGY_ENABLED: {value: true, unit: bool, src: "OPT §8, §11"}
+  FLIP_MEMORY_MIN: {value: 60, unit: min, src: "OPT §4.9, §11, §13"}
+  FP_MATCH_PTS: {value: 2.0, unit: pts, src: "OPT §2.3A.3, §11"}
+  GAMMA_FLIP_SCAN_PTS: {value: 300.0, unit: pts, src: "OPT §4.4, §11"}
+  GEX_NEGATIVE_THRESHOLD: {value: null, unit: ratio, status: calibrated, src: "OPT §4.4, §11"}
+  GEX_OI_MAX_AGE_SEC: {value: 300, unit: s, src: "OPT §4.4, §11"}
+  GEX_POSITIVE_THRESHOLD: {value: null, unit: ratio, status: calibrated, src: "OPT §4.4, §5.8, §11"}
+  GEX_SIGN_CONVENTION: {value: DEALER_LONG_CALLS_SHORT_PUTS, unit: enum, choices: [DEALER_LONG_CALLS_SHORT_PUTS, DEALER_SHORT_BOTH, DEALER_LONG_BOTH, NONE], src: "OPT §4.4, §11; M (opt_gamma_regime)"}
+  GREEK_TOLERANCE: {value: 0.05, unit: ratio, src: "OPT §6.6, §11"}
+  HARD_FLAT_TIME: {ref: exe.HARD_FLAT_TIME}
+  IVP_MAX_FOR_BUYING: {value: 75, unit: count, src: "OPT §5.4, §7, §11"}
+  IV_BACKFILL_YEARS: {value: 3, unit: count, src: "OPT §11"}
+  IV_EWMA_SEC: {value: 20, unit: s, src: "OPT §3.4, §11"}
+  IV_HISTORY_DAYS: {value: 756, unit: days, src: "OPT §11"}
+  IV_MIN_HISTORY_DAYS: {value: 20, unit: days, src: "OPT §2.6, §11"}
+  IV_OUTLIER_SIGMA: {value: 3.0, unit: ratio, src: "OPT §3.3, §11"}
+  IV_RICH_REJECT_Z: {value: 2.0, unit: ratio, status: provisional, src: "OPT §4.12.5, §6.5, §11"}
+  IV_SIG_FLOOR: {value: 0.25, unit: ratio, status: provisional, src: "OPT §4.11.1, §11"}
+  IV_SKEW_HISTORY_DAYS: {value: 252, unit: days, src: "OPT §11"}
+  IV_SNAPSHOT_SEC: {value: null, unit: s, status: spec_gap, src: "OPT §4.4, §5.1, §11"}
+  IV_SPIKE_MIN: {value: null, unit: min, status: spec_gap, src: "OPT §5.6, §11"}
+  IV_SPIKE_PCT: {value: 0.15, unit: frac, src: "OPT §5.6, §11; FUNCTION_CATALOG §13"}
+  IV_WALL_HALFLIFE_MIN: {value: 5, unit: min, status: provisional, src: "OPT §4.12.1, §11"}
+  IV_WALL_PERSIST_FRAC: {value: 0.7, unit: ratio, status: provisional, src: "OPT §4.12.2, §11"}
+  IV_WALL_PERSIST_MIN: {value: 10, unit: min, status: provisional, src: "OPT §3.3, §4.12.2, §11"}
+  IV_WALL_Z: {value: 2.0, unit: ratio, status: provisional, src: "OPT §4.12.2, §11"}
+  KILL_SWITCH: {ref: risk.KILL_SWITCH}
+  LEVEL_MAJOR_STRENGTH: {value: 0.7, unit: ratio, src: "OPT §4.8, §11"}
+  LEVEL_MERGE_PTS: {value: 10.0, unit: pts, src: "OPT §4.10, §11"}
+  LEVEL_MIN_STRENGTH: {value: 0.45, unit: ratio, src: "OPT §4.8, §11"}
+  LEVEL_STRENGTH_WEIGHTS: {value: {v1: 0.25, v2: 0.25, v3: 0.2, v4: 0.15, v5: 0.15}, unit: table, weights: true, src: "OPT §4.8, §11"}
+  LEVEL_TEST_PTS: {value: 10.0, unit: pts, src: "OPT §4.9, §11"}
+  LEVEL_TOP_N: {value: 3, unit: count, src: "OPT §4.2, §11"}
+  LIVE_TRADING_ENABLED: {ref: exe.LIVE_TRADING_ENABLED}
+  LOT_SIZE: {ref: exe.LOT_SIZE}
+  MAX_DAILY_LOSS: {ref: risk.MAX_DAILY_LOSS}
+  MAX_PREMIUM_ABS: {ref: risk.MAX_PREMIUM_ABS}
+  MAX_PUBLISHED_LEVELS: {value: 6, unit: count, src: "OPT §4.10, §11, §13"}
+  MAX_REQUIRED_MOVE_RATIO: {value: 0.75, unit: ratio, src: "OPT §6.4, §11"}
+  MAX_THETA_PCT_PER_DAY: {value: 0.25, unit: ratio, src: "OPT §6.3, §6.5, §8.A.3, §11; FUNCTION_CATALOG §13"}
+  MIGRATION_MIN: {value: 30, unit: min, status: provisional, src: "OPT §4.11.4, §11"}
+  MIN_DTE: {value: 1, unit: count, src: "OPT §6.7, §11"}
+  MIN_MODELED_EDGE_MULT: {value: 3.0, unit: mult, src: "OPT §7.5, §11"}
+  MIN_PREMIUM: {value: 8.0, unit: ratio, src: "OPT §3.2, §11"}
+  MIN_ROOM_PTS: {value: 25.0, unit: pts, src: "OPT §7, §11"}
+  MIN_RR: {ref: risk.MIN_RR}
+  MIN_STRIKE_OI: {value: 50000, unit: count, src: "OPT §3.1, §3.2, §11"}
+  MIN_STRIKE_SCORE: {value: 0.55, unit: ratio, src: "OPT §6.5, §7, §11"}
+  MIN_STRIKE_VOLUME: {value: 500, unit: count, src: "OPT §3.1, §3.2, §11"}
+  NWB_BAND_EM: {value: 1.0, unit: ratio, status: provisional, src: "OPT §4.11.5, §11"}
+  NWB_MIN_NOTIONAL: {value: null, unit: ratio, status: calibrated, src: "OPT §4.11.5, §11"}
+  OI_CONCENTRATION_MIN: {value: 0.05, unit: ratio, src: "OPT §4.2, §4.12.2, §11; FUNCTION_CATALOG §13"}
+  OI_CONCENTRATION_PCT: {value: 0.12, unit: frac, src: "OPT §4.2, §11; FUNCTION_CATALOG §13"}
+  OI_SIGNIFICANCE: {value: 0.05, unit: ratio, src: "OPT §4.3, §4.9, §4.11.1, §11; FUNCTION_CATALOG §13"}
+  OI_UNIT: {value: null, unit: enum, status: spec_gap, choices: [CONTRACTS, UNITS], src: "OPT §4.4, §4.11.1, §11; M (opt_gamma_regime)"}
+  OI_WINDOW_MIN: {value: 15, unit: min, src: "OPT §3.4, §4.11.1, §11"}
+  OPEN_BLACKOUT_MIN: {ref: exe.OPEN_BLACKOUT_MIN}
+  ORB_MIN: {value: 15, unit: min, src: "OPT §8, §11"}
+  PCP_IV_TOL: {value: 0.5, unit: ratio, status: provisional, src: "OPT §4.12.1, §11"}
+  PCR_HIGH: {value: 1.4, unit: ratio, src: "OPT §4.6, §11"}
+  PCR_LOW: {value: 0.6, unit: ratio, src: "OPT §4.6, §11"}
+  PIN_ROOM_PTS: {value: 30.0, unit: pts, src: "OPT §5.8, §11"}
+  PREMIUM_STOP_PCT: {value: 0.35, unit: frac, src: "OPT §9.2, §9.3, §11; FUNCTION_CATALOG §13"}
+  PRICE_SIGNIFICANCE: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "OPT §4.3, §11"}
+  PROXIMITY_DECAY_PTS: {value: 120.0, unit: pts, src: "OPT §4.8, §11"}
+  PULLBACK_INVALIDATION_PTS: {value: 15.0, unit: pts, src: "OPT §8, §11"}
+  RISK_DESK_TIMEOUT_MS: {value: 2000, unit: ms, src: "OPT §9.4, §11"}
+  RV_LONG_DAYS: {value: 10, unit: days, src: "OPT §5.2, §11"}
+  RV_SHORT_MIN: {value: 30, unit: min, src: "OPT §5.2, §11"}
+  S1_TIME_STOP_MIN: {value: 25, unit: min, src: "OPT §8"}
+  S2_TIME_STOP_MIN: {value: 40, unit: min, src: "OPT §8"}
+  S3_TIME_STOP_MIN: {value: 30, unit: min, src: "OPT §8, §11"}
+  SCALE_OUT_PCT: {ref: exe.SCALE_OUT_PCT}
+  SMILE_MAX_RMSE: {value: 1.5, unit: ratio, status: provisional, src: "OPT §4.12.6, §11"}
+  SMILE_MIN_STRIKES: {value: 7, unit: count, status: provisional, src: "OPT §4.12.6, §11"}
+  SMILE_MODEL: {value: QUADRATIC, unit: str, status: provisional, src: "OPT §4.12.1, §11"}
+  SPOT_REF_DAYS: {value: 1, unit: days, src: "OPT §2.3A, §11"}
+  SPREAD_HARD_MAX: {value: 0.025, unit: ratio, src: "OPT §3.2, §6.5, §7.A.1, §7.A.4, §11"}
+  SPREAD_MIN_SAMPLES: {value: 5, unit: count, src: "OPT §7.A.2, §7.A.4, §11"}
+  SPREAD_SAMPLE_SEC: {value: 10, unit: s, src: "OPT §3.2, §7.A.2, §7.A.4, §11"}
+  SQZ_DIST_EM: {value: 0.5, unit: ratio, status: provisional, src: "OPT §4.11.8, §11"}
+  STALE_OI_PCTILES: {value: {volume: 25, oi: 75}, unit: table, status: provisional, src: "OPT §4.2, §11"}
+  STALE_QUOTE_FP_MOVE: {value: 10.0, unit: ratio, src: "OPT §3.3, §11"}
+  STALE_QUOTE_TICKS: {value: 3, unit: ticks, src: "OPT §3.3, §11"}
+  STRADDLE_NOTIONAL_PCTILE: {value: 75, unit: pctile, status: provisional, src: "OPT §4.11.6, §11"}
+  STRESS_HIGH: {value: 0.3, unit: ratio, status: provisional, src: "OPT §4.11.3, §4.11.8, §11"}
+  STRIKE_COUNT: {value: 16, unit: count, src: "OPT §3.1, §11"}
+  STRIKE_SCORE_WEIGHTS: {value: {w1: 0.255, w2: 0.2125, w3: 0.17, w4: 0.17, w5: 0.0425, w6: 0.15}, unit: table, weights: true, src: "OPT §6.5, §7.A.1, §7.A.4, §11"}
+  TARGET1_R: {value: 1.5, unit: R, src: "OPT §9.3, §11"}
+  UNDERLYING_REF: {value: PER_EXPIRY, unit: str, src: "OPT §11"}
+  VIX_CROSSCHECK_DAYS: {value: 252, unit: days, src: "OPT §11"}
+  VIX_DISAGREE_PCTILE: {value: 25, unit: pctile, src: "OPT §5.4, §11"}
+  VRP_CHOP_MAX: {value: 4.0, unit: ratio, src: "OPT §5.8, §11"}
+  VRP_MAX_FOR_BUYING: {value: 6.0, unit: ratio, src: "OPT §7, §11"}
+  WRITER_SEED_SHARE: {value: 0.5, unit: ratio, status: provisional, src: "OPT §4.11.2, §11"}
+
+# --- Orderbook Desk ----------------------------------------------------------------------------
+ob:
+  ABSORB_HOLD_SEC: {value: null, unit: s, status: spec_gap, src: "OB §9.4, §14"}
+  ABSORB_MULT: {value: null, unit: mult, status: spec_gap, src: "OB §9.4, §14"}
+  BAR_SCALE_MODE: {value: null, unit: str, status: spec_gap, src: "OB §14"}
+  BIG_LOOKBACK_MIN: {value: 30, unit: min, src: "OB §9.2, §14"}
+  BIG_MIN_LOTS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "OB §9.2, §14"}
+  BIG_MIN_PERSIST_MS: {value: 1500, unit: ms, src: "OB §9.2, §14"}
+  BIG_PCT_OF_SIDE_DEPTH: {value: 0.12, unit: ratio, src: "OB §9.2, §14; FUNCTION_CATALOG §13"}
+  BIG_Z: {value: 3.5, unit: ratio, src: "OB §9.2, §14"}
+  BUBBLE_MIN_PCTILE: {value: 90, unit: pctile, src: "OB §6.6.3, §6.6.8"}
+  BUCKET: {value: 5.0, unit: ratio, src: "OB §6.5.1, §14, §15"}
+  CLUSTER_ALPHA_BASE: {value: 0.12, unit: ratio, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_ALPHA_MAX: {value: 0.35, unit: ratio, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_BAND_PTS: {value: 15.0, unit: pts, status: provisional, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_CLEAR_PTS: {value: 8.0, unit: pts, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_MAX_AGE_SESSIONS: {value: 3, unit: sessions, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_MIN_BUBBLES: {value: 4, unit: count, src: "OB §6.6.5, §6.6.8"}
+  CLUSTER_WINDOW_BARS: {value: 10, unit: bars, src: "OB §6.6.5, §6.6.8"}
+  CQ_W_LOW: {ref: exe.CQ_W_LOW}
+  CQ_W_MED: {ref: exe.CQ_W_MED}
+  CVD_SLOPE_N: {value: null, unit: count, status: spec_gap, src: "OB §5.2, §14"}
+  CVD_SLOPE_SEC: {value: null, unit: s, status: spec_gap, src: "OB §5.2, §14"}
+  CVD_WINDOW_SEC: {value: 300, unit: s, src: "OB §5.2, §14"}
+  DEFAULT_ON_LAYERS: {value: null, unit: list, status: spec_gap, src: "OB §6.7.7"}
+  DEGRADED_SCORE_BUMP: {value: 0.1, unit: ratio, src: "OB §8.2, §14, §16"}
+  FLOW_MIN_VOL: {value: null, unit: count, status: spec_gap, src: "OB §6.2, §14"}
+  FLOW_WINDOW_SEC: {value: 60, unit: s, src: "OB §6.2, §14"}
+  ICE_CONF_MIN: {value: 0.6, unit: ratio, src: "OB §9.3, §14"}
+  ICE_CV_REF: {value: 0.5, unit: ratio, src: "OB §9.3, §14"}
+  ICE_EXEC_MULT: {value: 3.0, unit: mult, src: "OB §9.3, §14"}
+  ICE_MIN_REFILLS: {value: 3, unit: count, src: "OB §9.3, §14"}
+  ICE_REFILL_MS: {value: null, unit: ms, status: spec_gap, src: "OB §9.3, §14"}
+  ICE_REFILL_PCT: {value: 0.8, unit: frac, src: "OB §9.3, §14; FUNCTION_CATALOG §13"}
+  IMBALANCE_MIN_VOL_PCTILE: {value: 60, unit: pctile, src: "OB §6.3, §14; orderflow_knowledge.yaml imbalance"}
+  IMBALANCE_RATIO: {value: 3.0, unit: ratio, src: "OB §6.3, §14; orderflow_knowledge.yaml imbalance.IMBALANCE_RATIO_MID"}
+  INDICATORS_STALE_SEC: {value: 30, unit: s, src: "OB §6.7.5, §7.3, §14, §15, §16"}
+  MAGNET_HOLD_SEC: {value: null, unit: s, status: spec_gap, src: "OB §8.3, §14"}
+  MAGNET_HYSTERESIS: {value: 0.15, unit: ratio, src: "OB §8.3, §14"}
+  MAGNET_MIN_DIST: {value: 5.0, unit: ratio, src: "OB §8.3, §14"}
+  MAGNET_MIN_SCORE: {value: 0.5, unit: ratio, src: "OB §8.2, §8.3, §14, §16"}
+  MAGNET_WEIGHTS: {value: null, unit: table, status: spec_gap, weights: true, src: "OB §8.2, §8.3, §8.4"}
+  MAGNET_WEIGHTS_DEGRADED: {value: {w1: 0.64, w2: 0.0, w3: 0.0, w4: 0.36}, unit: table, weights: true, src: "OB §8.2, §8.3, §8.4"}
+  MAX_CLOCK_SKEW_MS: {value: null, unit: ms, status: spec_gap, src: "OB §10.A.2, §10.A.5, §12.2, §14"}
+  MAX_DASHED_ZONES: {value: 2, unit: count, src: "OB §6.7.7"}
+  MAX_UNCLASSIFIED_PCT: {value: 0.1, unit: frac, src: "OB §5.2, §6.5.6, §12.2, §14; FUNCTION_CATALOG §13"}
+  MIN_COVERAGE_PTS: {value: null, unit: pts, status: spec_gap, src: "OB §12.2, §14"}
+  OFI_WINDOW_SEC: {value: null, unit: s, status: spec_gap, src: "OB §6.4, §14"}
+  OPEN_BLACKOUT_MIN: {ref: exe.OPEN_BLACKOUT_MIN}
+  PERSIST_MIN_SCORE: {value: null, unit: ratio, status: spec_gap, src: "OB §8.2, §14"}
+  PERSIST_WINDOW_SEC: {value: 300, unit: s, src: "OB §8.2, §14"}
+  PUBLISH_MS: {value: 1000, unit: ms, src: "OB §2, §12.1, §14"}
+  QUOTE_TRADE_SKEW_MS: {value: 500, unit: ms, src: "OB §5.1, §14"}
+  RECENTER_EDGE_PCT: {value: 0.2, unit: frac, src: "OB §4, §14; FUNCTION_CATALOG §13"}
+  RENDER_MS: {value: 1000, unit: ms, src: "OB §11, §14"}
+  ROWS_PER_SIDE: {value: 11, unit: count, src: "OB §4, §14"}
+  R_MAX: {value: 14, unit: count, src: "OB §6.6.3, §6.6.8"}
+  R_MIN: {value: 3, unit: min, src: "OB §6.6.3, §6.6.8"}
+  SHOW_BUBBLES: {value: null, unit: bool, status: spec_gap, src: "OB §6.6.7, §6.6.8"}
+  SHOW_CLUSTER_ZONES: {value: null, unit: bool, status: spec_gap, src: "OB §6.6.7, §6.6.8"}
+  SHOW_LEVEL_ZONES: {value: true, unit: bool, src: "OB §6.7.7"}
+  SLICE_CV_MAX: {value: 0.25, unit: ratio, src: "OB §9.4, §14"}
+  SLICE_MIN_PRINTS: {value: 5, unit: count, src: "OB §9.4, §14"}
+  SLICE_WINDOW_SEC: {value: 60, unit: s, src: "OB §9.4, §14"}
+  STACK_MIN_ROWS: {value: 3, unit: count, src: "OB §6.3, §6.5.6, §14"}
+  STALE_MS: {value: 2000, unit: ms, src: "OB §10.A.2, §10.A.5, §12.2, §14, §16"}
+  SWEEP_LEVELS: {value: null, unit: count, status: spec_gap, src: "OB §9.4, §14"}
+  SWEEP_WINDOW_MS: {value: null, unit: ms, status: spec_gap, src: "OB §9.4, §14"}
+  ZONE_ALPHA_BASE: {value: 0.08, unit: ratio, src: "OB §6.7.7"}
+  ZONE_ALPHA_SPAN: {value: 0.22, unit: ratio, src: "OB §6.7.7"}
+  ZONE_LADDER_TINT_ALPHA: {value: 0.1, unit: ratio, src: "OB §6.7.7"}
+  ZONE_MAJOR_BORDER_PX: {value: 2, unit: px, src: "OB §6.7.7"}
+
+# --- Risk Management Desk ----------------------------------------------------------------------
+risk:
+  ASSESSMENT_STALE_MIN: {value: 30, unit: min, src: "RISK §7.7, §11"}
+  AUTOCORR_PRIOR_HAIRCUT: {value: 0.85, unit: ratio, src: "RISK §1.3A.4, §1.3A.5, §11"}
+  AUTOCORR_TOLERANCE: {value: 0.1, unit: ratio, src: "RISK §1.3A.2, §1.3A.5, §11"}
+  BOOTSTRAP_RISK_PCT: {value: 0.005, unit: frac, src: "RISK §3.2, §11"}
+  CAPITAL_OVERRIDE: {value: null, unit: ratio, status: override, src: "RISK §2.3, §11, §12"}
+  CAPITAL_STALE_HOURS: {value: 24, unit: hours, src: "RISK §2.3, §11"}
+  CASH_BUFFER_PCT: {value: 0.2, unit: frac, src: "RISK §2.2, §11"}
+  CLEARANCE_TIMEOUT_MS: {value: 1500, unit: ms, src: "RISK §8.4, §11, §12"}
+  CLOSE_BLACKOUT_MIN: {value: 20, unit: min, src: "RISK §7.8, §11"}
+  CONSECUTIVE_LOSS_HALT: {value: 5, unit: count, src: "RISK §7.4, §8.3, §11"}
+  CONSECUTIVE_LOSS_WARN: {value: 3, unit: count, src: "RISK §7.4, §11"}
+  CONVICTION_MIN_LOTS: {value: 3, unit: lots, src: "RISK §4.2A.2, §4.2A.5, §11"}
+  CONVICTION_MIN_SPAN: {value: 0.05, unit: ratio, src: "RISK §4.2A, §4.2A.3, §4.2A.5, §11"}
+  DAILY_LOSS_PCT: {value: 0.04, unit: frac, src: "RISK §7.1, §11"}
+  DD_RECOVERY_HYSTERESIS: {value: 0.02, unit: ratio, src: "RISK §7.3, §11"}
+  DD_SCALE_UP_MAX: {value: 0.05, unit: ratio, src: "RISK §5.4, §11"}
+  DRIFT_PERSIST_SESSIONS: {value: 5, unit: sessions, src: "RISK §7.2.3, §11"}
+  ECS_CALIBRATED: {ref: strat.ECS_CALIBRATED}
+  ECS_SIZE_FULL: {value: 0.8, unit: ratio, src: "RISK §4.2A, §4.2A.3, §4.2A.5, §11"}
+  EXPECTANCY_WINDOW: {value: 50, unit: count, src: "RISK §3.1, §11"}
+  GIVEBACK_ENABLED: {value: true, unit: bool, src: "RISK §7.2.2, §11"}
+  GIVEBACK_PCT: {value: 0.5, unit: frac, src: "RISK §7.2.2, §11"}
+  GIVEBACK_TRIGGER_PCT: {value: 0.02, unit: frac, src: "RISK §7.2.2, §11"}
+  GOAL_ACHIEVED_MULT: {value: 0.0, unit: mult, src: "RISK §6.4, §11, §13"}
+  HARD_RISK_CAP_PCT: {value: 0.03, unit: frac, src: "RISK §4.2, §11"}
+  KELLY_FRACTION: {value: 0.25, unit: ratio, src: "RISK §1.4, §4.2, §11"}
+  KILL_SWITCH: {value: false, unit: bool, src: "RISK §7.5, §11"}
+  MAX_DAILY_LOSS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §7.1, §7.2, §11"}
+  MAX_MONTHLY_LOSS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §7.1, §11"}
+  MAX_ORDER_LOTS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §4.2, §11"}
+  MAX_POSITION_LOTS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §4.2, §7.8, §11"}
+  MAX_PREMIUM_ABS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §4.2, §11"}
+  MAX_TOLERABLE_DD: {value: 0.2, unit: ratio, src: "RISK §1.3, §1.3A, §1.3A.2, §7.1, §11, §12, §13, §14"}
+  MAX_WEEKLY_LOSS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §7.1, §11"}
+  MIN_RR: {value: 1.5, unit: ratio, src: "RISK §4.4, §11"}
+  MIN_SAMPLE: {value: 30, unit: count, src: "RISK §3.2, §3.3, §5.4, §11, §12"}
+  MIN_WEEK_TRADES: {value: 4, unit: trades, src: "RISK §5.2, §11"}
+  MONTHLY_LOSS_PCT: {value: 0.12, unit: frac, src: "RISK §7.1, §11"}
+  OPEN_BLACKOUT_MIN: {ref: exe.OPEN_BLACKOUT_MIN}
+  PACE_BEHIND: {value: 0.7, unit: ratio, src: "RISK §6.5, §11"}
+  PERF_MAX: {value: 1.5, unit: ratio, src: "RISK §4.2, §5.2, §11, §13"}
+  PERF_MIN: {value: 0.4, unit: ratio, src: "RISK §4.2, §5.2, §11, §12"}
+  RECONCILE_MIN: {value: 15, unit: min, src: "RISK §2.3, §9.1, §11"}
+  RECONCILE_TOLERANCE: {value: 1.0, unit: ratio, src: "RISK §9.2, §11"}
+  REHALT_WINDOW_SESSIONS: {value: 10, unit: sessions, src: "RISK §7.7, §11"}
+  RESUME_MAX_DD: {value: 0.12, unit: ratio, src: "RISK §7.7, §11"}
+  RESUME_MIN_SCORE: {value: 0.6, unit: ratio, src: "RISK §7.7, §11, §13"}
+  RESUME_PROBATION_TRADES: {value: 5, unit: trades, src: "RISK §7.7, §11"}
+  RESUME_RISK_MULT: {value: 0.5, unit: mult, src: "RISK §7.7, §11, §12"}
+  RISK_OVERRIDE_ACK: {value: false, unit: bool, src: "RISK §1.3A.3, §7.1, §11"}
+  RR_TOLERANCE: {value: 0.2, unit: ratio, src: "RISK §4.4, §11"}
+  SELECTIVITY_STEP: {value: 0.1, unit: ratio, src: "RISK §6.5, §11"}
+  SIZE_MULT_MIN: {value: 0.5, unit: ratio, src: "RISK §4.2A, §4.2A.3, §4.2A.4, §4.2A.5, §11"}
+  SIZE_ON_REALISED_ONLY: {value: true, unit: bool, src: "RISK §2.2, §11"}
+  STEP_DOWN: {value: 0.3, unit: ratio, src: "RISK §5.2, §11"}
+  STEP_UP: {value: 0.1, unit: ratio, src: "RISK §5.2, §11"}
+  SURVIVE_STREAK: {value: 12, unit: count, src: "RISK §1.3, §1.3A, §1.3A.2, §11, §12"}
+  TAPER_DAYS: {value: 3, unit: days, src: "RISK §6.6, §11"}
+  TAPER_ENABLED: {value: true, unit: bool, src: "RISK §6.6, §11"}
+  TAPER_MULT: {value: 0.5, unit: mult, src: "RISK §6.6, §11"}
+  WEEKLY_LOSS_PCT: {value: 0.08, unit: frac, src: "RISK §7.1, §11"}
+
+# --- Strategies Desk ---------------------------------------------------------------------------
+strat:
+  BASELINE_ALERT_SESSIONS: {value: 40, unit: sessions, src: "STRAT §14, §16.B"}
+  BASELINE_RISK_MULT: {value: 0.5, unit: mult, src: "STRAT §14, §16.B"}
+  BOOTSTRAP_B: {value: 10000, unit: count, src: "STRAT §7.3, §14"}
+  BREACH_WINDOW: {value: 20, unit: count, src: "STRAT §3.2, §14"}
+  CALIB_MIN_RHO: {value: 0.6, unit: ratio, src: "STRAT §7.A.3.1, §7.A.3.6, §14"}
+  CALIB_MIN_TRADES: {value: 100, unit: trades, src: "STRAT §7.A.3.4, §7.A.3.6, §14"}
+  CALIB_REFRESH_TRADES: {value: 50, unit: trades, src: "STRAT §7.A.3.1, §7.A.3.6, §14"}
+  CANDIDATE_MIN_OOS: {value: 30, unit: count, src: "STRAT §14"}
+  DISCOVERY_BUDGET_PER_QUARTER: {value: 12, unit: count, src: "STRAT §6.1, §14, §16, §16.C"}
+  DISCOVERY_PENALTY: {value: 1.5, unit: ratio, src: "STRAT §7.4, §14"}
+  DSR_MIN: {value: 0.5, unit: ratio, src: "STRAT §7.4, §14"}
+  ECS_CALIBRATED: {value: false, unit: bool, src: "STRAT §7.A.3.6, §14"}
+  FDR_Q: {value: 0.1, unit: ratio, src: "STRAT §1.3, §14"}
+  LATENCY_EXCLUDE_MS: {value: null, unit: ms, status: runtime, src: "STRAT §2.1, §14"}
+  LCB_Z: {value: 1.0, unit: ratio, src: "STRAT §10.3, §14, §16, §16.C"}
+  MAX_CONDITION_DIMS: {value: 2, unit: count, src: "STRAT §8.3, §14"}
+  MAX_SEARCH_DIMS: {value: 2, unit: count, src: "STRAT §6.2, §14"}
+  MIN_CELL_N: {value: 25, unit: count, src: "STRAT §8.1, §13, §14"}
+  MIN_GAIN_COST_MULT: {ref: exe.MIN_GAIN_COST_MULT}
+  MIN_TARGET_PTS: {ref: exe.MIN_TARGET_PTS}
+  MIN_TIME_STOP_MIN: {ref: exe.MIN_TIME_STOP_MIN}
+  PAPER_MIN_OOS: {value: 50, unit: count, src: "STRAT §14"}
+  PAPER_MIN_TRADES: {value: 40, unit: trades, src: "STRAT §3, §14"}
+  PARTITION_SPLIT: {value: {train: 0.5, validate: 0.25, test: 0.25}, unit: table, weights: true, src: "STRAT §14"}
+  PROBATION_MIN_TRADES: {value: 30, unit: trades, src: "STRAT §3, §14"}
+  PROCESS_FAIL: {value: 0.7, unit: ratio, src: "STRAT §9.3, §14, §15"}
+  P_WIN_PRIOR_FLOOR: {value: 0.3, unit: ratio, src: "STRAT §7.A.1, §14"}
+  P_WIN_PRIOR_SLOPE: {value: 0.2, unit: ratio, src: "STRAT §7.A.1, §14"}
+  READY_REFRESH_SEC: {value: 60, unit: s, src: "STRAT §10.4, §14, §15"}
+  READY_STALE_SEC: {value: 300, unit: s, src: "STRAT §11.4, §14, §15"}
+  REGIME_ABSENT_SESSIONS: {value: 60, unit: sessions, src: "STRAT §3.2, §14"}
+  RESEARCH_COOLDOWN_DAYS: {value: 90, unit: days, src: "STRAT §6.2, §14"}
+  SHRINK_K: {value: 50, unit: count, src: "STRAT §8.2, §14"}
+  STRAT_MAX_DD_R: {value: 8.0, unit: R, src: "STRAT §3.2, §14"}
+  WF_STEP_SESSIONS: {value: 10, unit: sessions, src: "STRAT §7.2, §14"}
+  WF_TRAIN_SESSIONS: {value: 60, unit: sessions, src: "STRAT §7.2, §14"}
+
+# --- Memory Desk -------------------------------------------------------------------------------
+mem:
+  ANALYSIS_DELAY_MIN: {value: 20, unit: min, src: "MEM §5.2, §12"}
+  BRIEFING_MIN_SUPPORT: {value: 5, unit: count, src: "MEM §6.2, §12"}
+  CHUNK_OVERLAP_TOKENS: {value: 50, unit: tokens, src: "MEM §12"}
+  CHUNK_TARGET_TOKENS: {value: 400, unit: tokens, src: "MEM §12"}
+  CONTRADICTION_RESOLVE_RATIO: {value: 3.0, unit: ratio, src: "MEM §9.1, §12"}
+  EMBED_MODEL: {value: null, unit: str, status: spec_gap, src: "MEM §12"}
+  LESSON_MIN_SUPPORT: {value: 3, unit: count, src: "MEM §5.2, §12"}
+  MAX_QUOTE_WORDS: {value: 50, unit: count, src: "MEM §7.5, §12"}
+  MISTAKE_WINDOW_SESSIONS: {value: 10, unit: sessions, src: "MEM §6.2, §12"}
+  PRE_BRIEF_MAX_RESULTS: {value: 20, unit: count, src: "MEM §12"}
+  RECALL_MIN_SCORE: {value: 0.55, unit: ratio, src: "MEM §1.3, §8.3, §12, §13"}
+  REGIME_BRIEF_MAX_RESULTS: {value: 25, unit: count, src: "MEM §12"}
+  STALE_SESSIONS: {value: 40, unit: sessions, src: "MEM §9.1, §9.3, §12"}
+
+# --- Not constants: names that appear in configuration sections but configure nothing ---------
+not_config:
+  state: [FP_IDENTITY, INGEST_ONLY, LATE_START, N_TRIALS, READY_LATE, SESSION_TYPE, STOP_REASON, TRADING_ARMED,
+          WAITING_RETEST]
+  log_reason: [CONVICTION_SPAN_DEGENERATE, ECS_INDEPENDENCE_VIOLATED, FILL_QUALITY_SELECTIVITY_RAISE,
+               FILL_QUALITY_SPREAD_CONFOUND, RETEST_ABANDONED, RETEST_EXPIRED, SELECTIVITY_SATURATED]
+  flag_or_field: [CONVICTION_SIZING_INERT, CQ_JOINT, EXIT_CONTEXT_CELL, LOSSES_CLUSTERED, SPEC_GAP,
+                  STOP_WIDER_THAN_BUDGET]
+  enum_value: [AUTO_STOP, LONG_POLL, PAPER_V1, PER_LEG, PRIOR_PROFILE]
+
+# --- Named by one desk as "owned by another", but no desk defines a value ------------------------
+unowned:
+  MAX_CONCURRENT_POSITIONS: "OPT §11 says Risk owns it; Risk §11 does not define it"
+  MAX_CONSECUTIVE_LOSSES: "OPT §11 says Risk owns it; Risk uses CONSECUTIVE_LOSS_WARN / _HALT instead"
+  MAX_RISK_PCT_PER_TRADE: "OPT §11 says Risk owns it; Risk derives base_risk_pct (§1.3) instead"
+
+# --- Retired by the spec: defining any of these again halts startup --------------------------------
+retired:
+  HARD_SPREAD_REJECT: "OPT §7.A.4 (replaced by SPREAD_HARD_MAX)"
+  MAX_SPREAD_PCT: "OPT §7.A.4 (replaced by SPREAD_HARD_MAX)"
+  MARKET_ORDERS_ALLOWED: "OB §14 (retired with §12.3)"
+  MAX_OPEN_RISK: "OB §14 (retired with §12.3)"
+  MIN_CONFIRMING_SIGNALS: "OB §14 (retired with §12.3)"
+  SOFT_FLAG_PENALTY: "OB §14 (retired with §12.3)"
+  STOP_FLOOR_PTS: "EXE §8.5B.8 (replaced by max(d_structural, d_noise, d_liquidity, d_atr))"
+  STOP_TICKS: "OB §14 (retired with §12.3)"
+  VETO_TIMEOUT_SEC: "M26.11, M33.3 (replaced by VETO_TTL_SEC)"

@@ -1,0 +1,21 @@
+{
+  "name": "galadriel-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Galadriel dashboard (React + TypeScript + Vite, built in BUILD_PLAN Phase 11)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run typecheck"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

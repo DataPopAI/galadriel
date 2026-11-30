@@ -1,0 +1,4 @@
+# /etc/caddy/Caddyfile on the VPS. Phase 0 placeholder; Phase 11 proxies to the gateway.
+trade.blemai.app {
+	respond "Galadriel OK" 200
+}

@@ -1,0 +1,31 @@
+# pre-commit install   — runs the same gates as CI before every commit (BUILD_PLAN 1.2).
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: uv run ruff check --fix
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format
+        language: system
+        types: [python]
+      - id: spec-lint
+        name: spec lint (GAL001-GAL004)
+        entry: uv run python tools/spec_lint.py
+        language: system
+        pass_filenames: false
+      - id: config-schema
+        name: config schema up to date
+        entry: uv run python tools/gen_config_schema.py --check
+        language: system
+        files: ^(config/constants\.yaml|shared/config/)
+        pass_filenames: false
+      - id: mypy
+        name: mypy
+        entry: uv run mypy
+        language: system
+        types: [python]
+        pass_filenames: false

@@ -1,0 +1,1760 @@
+# ============================================================================
+# STRATEGY REGISTRY — pre-registered hypotheses for the Nifty long-options fund
+#
+# Compiled 2026-11-21. Companion to orderflow_knowledge.yaml v7.
+#
+# WHAT THIS FILE IS
+# -----------------
+# A pre-registration record. Every entry states, BEFORE any of the fund's own
+# money or paper capital is committed, what the strategy claims, why it should
+# work, exactly how it is computed, how many trades are needed to tell it from
+# noise, and what result would kill it.
+#
+# WHAT THIS FILE IS NOT
+# ---------------------
+# It is NOT a set of validated edges. Every entry below is at IDEA or
+# HYPOTHESIS tier. The literature behind an entry is a reason to TEST it, never
+# evidence that it works on Nifty. Most of these will fail. See
+# `expected_survival` at the foot of this file for the honest number.
+#
+# THE REASON PRE-REGISTRATION IS THE WHOLE POINT
+# ----------------------------------------------
+# A strategy written down after seeing the data it is judged on is overfitted by
+# construction, and the fund cannot tell the difference from the inside. The
+# registry exists so that results become evidence rather than curve-fitting.
+# Strategies Desk Section 1.2: at 50 trials, the expected maximum Sharpe ratio
+# from PURE NOISE is 2.28. An unregistered search is an unbounded trial count.
+#
+# A strategy not in this file at the start of a session may not be traded in it.
+# ============================================================================
+
+meta:
+  version: 1
+  compiled_on: "2026-11-21"
+  instrument: "NSE NIFTY 50 index options, LONG CE and LONG PE only"
+  companion_files:
+    - "orderflow_knowledge.yaml v7 (primitives and book setups)"
+    - "strategies_desk_prompt.md (validation machinery, walk-forward, promotion gates)"
+  hard_constraints:
+    - "LONG OPTIONS ONLY. No short legs, no spreads, no written premium, ever."
+    - "NO SCALPING. MIN_TARGET_PTS 15, MIN_TIME_STOP_MIN 15, MIN_GAIN_COST_MULT 5.0."
+    - "No cap on trades per day. The loss budget is the governor, not a trade count."
+    - "Intraday only. Data begins 09:15 IST; there is no F&O pre-open auction."
+  counts:
+    registered: 22
+    tier_idea: 3
+    tier_hypothesis: 18
+    tier_analysis_only: 1
+    tier_paper: 0
+    tier_live: 0
+    exclusions: 7
+    baselines: 2
+
+# ============================================================================
+# TIER LEGEND
+# ============================================================================
+tier_legend:
+  IDEA: >
+    A mechanism with a published basis but no validation on Nifty, and in
+    several cases a serious published critique. Weight 0. May be computed and
+    logged, may NOT size a trade.
+  HYPOTHESIS: >
+    Pre-registered with a falsification criterion and a sample target. Runs in
+    PAPER only. Logged as if traded; no capital.
+  PAPER: >
+    Passed the HYPOTHESIS gate on the TRAIN partition and is accumulating
+    out-of-sample trades in PAPER. Still no capital.
+  LIVE: >
+    Passed walk-forward, cleared the Benjamini-Hochberg threshold at the
+    registry's full trial count, and survived the single-use TEST partition.
+    Sized by the Risk Desk. Owner acknowledgement required for the first three
+    months (Risk Desk human gate 4).
+  ANALYSIS_ONLY: >
+    Computed, stored and reported, but barred by OWNER RULE from informing any
+    trading decision. Not a tier on the promotion path: it cannot be promoted by
+    evidence, only released by the owner.
+  RETIRED: >
+    Falsified, or decayed past its retirement trigger. The record stays in this
+    file. A retired strategy is NOT re-testable on the same data: its TEST
+    partition is spent.
+
+# ============================================================================
+# PRE-REGISTRATION CONTRACT — what every entry must carry
+# ============================================================================
+preregistration_contract:
+  required_fields:
+    - mechanism: "One sentence on WHY this should work, in terms of who is doing what and why they have to. A statistical association with no mechanism is registered at IDEA tier and never promoted above it."
+    - inputs: "Every field, mapped to a desk that actually publishes it. A strategy with one unavailable input is unbuildable, not aspirational."
+    - entry_rule: "Executable arithmetic. No discretionary language."
+    - exit_rule: "Per the fund's rule, positions run until flow reverses or dries up; the exit must state what that means in fields."
+    - options_translation: "Side, strike selection, delta band, time stop. Long only."
+    - regime_filter: "When this must NOT trade."
+    - falsification: "The result that retires this strategy. Written before the first trade."
+    - sample_target: "Trades needed, derived from the claimed effect size, not chosen for convenience."
+    - claimed_edge: "Expected win rate and mean R. This is the number the sample target is computed from, so inflating it shrinks the sample and gets caught by the TEST partition."
+
+  the_discipline_that_matters: >
+    The claimed edge and the sample target are LOCKED TOGETHER by arithmetic. A
+    strategy claiming 0.5R needs 126 trades; one claiming 0.2R needs 785. An
+    agent that inflates the claimed edge to shorten the test is choosing a
+    sample too small to detect the edge it actually has, and the TEST partition
+    will fail it. State the honest number.
+
+  no_silent_revision: >
+    Changing an entry's entry_rule, params, or falsification criterion after
+    trades have accumulated creates a NEW strategy with a new id and a zero
+    trade count. It does not inherit the old record. Editing a live
+    registration is the single most effective way to fool this fund and it is
+    forbidden, not discouraged.
+
+# ============================================================================
+# SAMPLE SIZE ARITHMETIC — how every sample_target below was derived
+# ============================================================================
+sample_size:
+  two_proportion:
+    formula: "n = (z_(alpha/2) + z_beta)^2 * [p1(1-p1) + p2(1-p2)] / (p1-p2)^2"
+    settings: "alpha 0.05 two-sided, power 0.80, so (1.96 + 0.84)^2 = 7.84"
+    table:
+      "50% vs 38%": 265
+      "55% vs 45%": 388
+      "45% vs 35%": 373
+      "40% vs 30%": 353
+      "35% vs 25%": 326
+      "30% vs 20%": 290
+
+  mean_r:
+    formula: "n = (z_(alpha/2) + z_beta)^2 * sigma^2 / delta^2"
+    settings: "sigma = 2.0 R, the fund's assumed per-trade dispersion for long options"
+    table:
+      "detect 0.2R": 785
+      "detect 0.3R": 349
+      "detect 0.4R": 196
+      "detect 0.5R": 126
+      "detect 0.75R": 56
+      "detect 1.0R": 32
+    note: >
+      sigma = 2.0 is itself an assumption. Long-option payoffs are right-skewed
+      and heavy-tailed, so the normal-theory sample size UNDERSTATES what is
+      needed. Treat every figure here as a floor. Re-derive sigma from the
+      fund's own first 100 trades and rescale every target in this file once.
+
+  multiple_testing:
+    rule: "Benjamini-Hochberg FDR at q = 0.10 across ALL strategies tested, not per strategy."
+    at_29_trials: "23 registry entries + 6 book setups = 29 (28 before opt_writer_squeeze; 25 before tf_trend_pullback, mr_vwap_extension_reversion and exit_runner_trail). The best-ranked strategy needs p <= 0.00345; rank k needs p <= k * 0.10 / 29."
+    expected_max_sharpe_under_null:
+      formula: "E[max SR] ~ sqrt(V[SR]) * [(1-gamma) * Phi_inv(1 - 1/N) + gamma * Phi_inv(1 - 1/(N*e))]"
+      gamma: 0.5772
+      at_N_29: "multiplier = 2.059 at 29 trials (23 registry entries + 6 book setups); 2.045 at 28, 1.997 at 25. Use the FULL trial count, always."
+      meaning: >
+        With 29 trials, the best one will show a Sharpe ratio
+        about 2.06 standard deviations above zero FROM NOISE ALONE. Estimate
+        SD(SR) from the fund's own trade distribution, not from theory, then
+        multiply. Any strategy whose Sharpe does not clear that product has
+        shown nothing.
+      consequence: >
+        This is why the registry is capped. Every additional entry raises the
+        bar for all of them. Do not register a strategy you are not serious
+        about testing.
+
+# ============================================================================
+# FIELD CONTRACT — what exists today and what must be built
+# ============================================================================
+field_contract:
+  available_now:
+    orderbook_desk: [bid_vol, ask_vol, delta_i, cvd, ofi, fi, microprice, spread, totalbuyqty, totalsellqty, max_level_qty, footprint, delta_poc, delta_poc_divergence, unclassified_pct, profile_unclassified_pct, single_print, orderflow_divergence]
+    indicators_desk: [poc, vah, val, poc_strength, maturity, naked_pocs, vwap, band_state, previous_session, profile_source, delta, buckets, slope, distance_pts]
+    options_desk: [strike_price, option_type, premium_mid, delta, gamma, theta, vega, oi, oich, oichp, volume, max_pain, gamma_norm, delta_fit, round_trip_cost_per_lot, decay_cost_if_flat_per_lot, modeled_gain_at_target_per_lot, theta_pct, time_stop_min, liquidity, expiry]
+    history: ["3y daily ATM IV (Black-Scholes inversion)", "1y ATM +/-5 strikes", "60 sessions option chain", "252d India VIX", "1-min and daily candles"]
+
+  must_be_built:
+    - field: "ib_high, ib_low"
+      owner: indicators_desk
+      detail: "Initial Balance = high and low of 09:15-10:15. One line of code; nothing currently publishes it."
+      used_by: [vp_ib_extension]
+    - field: "r1_return, r1_sigma"
+      owner: indicators_desk
+      detail: "Return from previous close through 09:45, and its trailing 60-session standard deviation. Needed for the intraday-momentum entry and its percentile gate."
+      used_by: [seas_intraday_momentum]
+    - field: "rv_intraday"
+      owner: options_desk
+      detail: "Realized volatility from 1-min returns, annualised, with a Yang-Zhang or Garman-Klass estimator rather than close-to-close. Options Desk already holds RV per Indicators Desk decision D1; confirm the estimator is range-based, not close-to-close, before VRP is trusted."
+      used_by: [opt_vrp_timing]
+    - field: "gex_total, gamma_flip_price"
+      owner: options_desk
+      detail: "Section 4 specifies gamma/GEX but the gamma SIGN CONVENTION is still unvalidated and v3 = 0 in level scoring. Both fields are blocked behind that validation."
+      used_by: [opt_gamma_regime]
+      blocked: true
+    - field: "spread_one_tick_pct, median_best_queue"
+      owner: orderbook_desk
+      detail: "Diagnostic pair for the tick-regime test. See open_questions.tick_regime — this decides whether best-quote imbalance is worth anything on Nifty."
+      used_by: [flow_queue_imbalance]
+    - field: "jump_flag, jump_stat"
+      owner: indicators_desk
+      detail: "Lee-Mykland or Barndorff-Nielsen-Shephard jump test statistic on 1-min returns."
+      used_by: [flow_jump_followthrough]
+    - field: "vpin"
+      owner: orderbook_desk
+      detail: "Volume-bucketed order imbalance per Easley, Lopez de Prado and O'Hara. Computable from the footprint grid by volume-clock bucketing. See the critique attached to flow_vpin_expansion before building it."
+      used_by: [flow_vpin_expansion]
+
+# ============================================================================
+# STRATEGIES
+#
+# Six book-derived setups already live in orderflow_knowledge.yaml (four in
+# `setups`, two in `liquidity_setups`) and are NOT duplicated here. They count
+# toward the trial total for Benjamini-Hochberg: 6 + 23 = 29 trials, which
+# raises the multiple-testing bar for everything (p <= 0.00345, expected
+# maximum Sharpe from noise 2.059 x SD(SR)). Always use the full count.
+#
+# Every entry declares auction_relation (Execution 3.A.1b): WITH, AGAINST,
+# PER_TRADE (direction decided per trade, tested as WITH or AGAINST
+# accordingly) or NOT_AN_ENTRY (gates, modifiers, targets, exit rules). A
+# missing declaration halts startup: until 2026-11-27 only two entries
+# declared it, and the silent WITH default left every older reversal
+# strategy unreachable against an imbalance.
+# ============================================================================
+
+strategies:
+
+# ---------------------------------------------------------------------------
+# FAMILY A — ORDER FLOW, LITERATURE-DERIVED
+# ---------------------------------------------------------------------------
+
+  - id: flow_ofi_thin_book
+    name: "OFI extreme into a thin book"
+    family: order_flow
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Cont, Kukanov & Stoikov (2014), 'The Price Impact of Order Book Events', Journal of Financial Econometrics 12(1):47-88. arXiv:1011.6402"
+        finding: >
+          Short-horizon price changes are approximately LINEAR in order flow
+          imbalance, with a slope inversely proportional to market depth:
+          dP ~ beta * OFI, beta ~ c / D. Depth is the denominator, so identical
+          flow moves price further when the book is thin.
+    mechanism: >
+      The same aggressive volume produces a larger price move when there is
+      less resting liquidity to absorb it. Trading OFI alone ignores the
+      denominator; conditioning on thin depth targets the regime where the
+      documented slope is steepest.
+    inputs:
+      available: [ofi, ofi_depth_2, ofi_depth_3, totalbuyqty, totalsellqty, sum_qty, spread, unclassified_pct]
+      new: []
+    params:
+      OFI_PCTILE_ENTRY: {value: 85, method: percentile, note: "Window OFI must exceed the 85th percentile of this session's |OFI| distribution. Absolute OFI values do not transfer between instruments."}
+      DEPTH_PCTILE_MAX: {value: 30, method: percentile, note: "Visible depth within MIN_COVERAGE_PTS must be BELOW the 30th percentile of the session. This is the conditioning variable and the whole point of the entry."}
+      OFI_LEVELS: {value: 3, method: count, note: "Use multi-level OFI, not best-quote. See open_questions.tick_regime for why this matters on Nifty specifically."}
+    entry_rule: |
+      ofi_p   = percentile_rank(abs(ofi_multilevel), session_window)
+      depth_p = percentile_rank(visible_depth_within_coverage, session_window)
+      long_ce = ofi_multilevel > 0 and ofi_p >= OFI_PCTILE_ENTRY
+                and depth_p <= DEPTH_PCTILE_MAX
+      long_pe = ofi_multilevel < 0 and ofi_p >= OFI_PCTILE_ENTRY
+                and depth_p <= DEPTH_PCTILE_MAX
+    exit_rule: >
+      Hold while OFI keeps its sign and |OFI| stays above its median. Exit when
+      OFI crosses zero and holds across two consecutive windows, or when depth
+      rebuilds above the 60th percentile (the impact slope has flattened and the
+      reason for the trade is gone), or on the time stop.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "Nearest strike with delta in 0.45-0.65, hard floor 0.35"
+      time_stop_min: 20
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked when unclassified_pct > MAX_UNCLASSIFIED_PCT: OFI is built from classified events."
+      - "Blocked in the opening blackout (OPEN_BLACKOUT_SEC) — depth percentiles have no distribution yet."
+      - "Blocked on D-shaped balanced profile days (orderflow_knowledge market_adaptations): impact mean-reverts in a two-sided auction."
+    claimed_edge: {win_rate: 0.40, mean_r: 0.30}
+    sample_target: 349
+    falsification: >
+      RETIRE if, over 349 trades, mean R is not above 0 at the BH-adjusted
+      threshold, OR if the depth condition shows no separation: specifically if
+      trades taken with depth_p <= 30 do not outperform trades with
+      depth_p >= 70 by at least 0.2R. That second test is the real one. If
+      conditioning on depth adds nothing, this is just OFI momentum and the
+      mechanism claimed above is false.
+    notes: >
+      The second falsification test is what makes this a mechanism rather than
+      a correlation. Log both arms from the first trade: take the depth_p >= 70
+      arm as a PAPER-only control, never with capital.
+
+  - id: flow_queue_imbalance
+    name: "Best-quote queue imbalance (tick-regime dependent)"
+    family: order_flow
+    tier: IDEA
+    auction_relation: WITH
+    literature:
+      - cite: "Gould & Bonart (2016), 'Queue Imbalance as a One-Tick-Ahead Price Predictor in a Limit Order Book', arXiv:1512.03492"
+        finding: >
+          I = (n_bid - n_ask) / (n_bid + n_ask) at the best quotes predicts the
+          next mid-price move via logistic regression. Out-of-sample AUC 0.752
+          to 0.805 for LARGE-TICK stocks, but only 0.581 to 0.642 for SMALL-TICK
+          stocks. Fitted slope x1 was 2.03-2.73 for large-tick, 0.50-0.85 for
+          small-tick. Predictive power is concentrated where |I| is near 1 or
+          queues are long.
+    mechanism: >
+      Where the spread is pinned at one tick and queues are long, the shorter
+      queue depletes first and the mid-price moves toward it. The mechanism is
+      queue depletion, and it requires long queues to exist.
+    inputs:
+      available: [bids, asks, sum_qty, spread]
+      new: [spread_one_tick_pct, median_best_queue]
+    params:
+      QI_ABS_MIN: {value: 0.6, method: ratio, note: "Only trade |I| >= 0.6. The paper's unconditional AUC averages in the weak low-imbalance region; restricting to the tails is where the signal lives."}
+      QI_MIN_QUEUE_PCTILE: {value: 50, method: percentile, note: "Both queues above the session median. Imbalance between two thin queues is noise."}
+    entry_rule: |
+      I = (n_bid - n_ask) / (n_bid + n_ask)
+      long_ce = I >=  QI_ABS_MIN and min(n_bid, n_ask) >= queue_pctile(QI_MIN_QUEUE_PCTILE)
+      long_pe = I <= -QI_ABS_MIN and min(n_bid, n_ask) >= queue_pctile(QI_MIN_QUEUE_PCTILE)
+    exit_rule: "Exit on sign flip of I sustained across two publishes, or time stop. This is a one-step-ahead predictor stretched to a 15-minute hold, which is the central weakness below."
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 15
+      min_target_pts: 15
+    regime_filter:
+      - "BLOCKED ENTIRELY until the tick-regime diagnostic resolves. See open_questions.tick_regime."
+    claimed_edge: {win_rate: 0.38, mean_r: 0.20}
+    sample_target: 785
+    falsification: >
+      Do not trade this until the diagnostic runs. If Nifty futures proves to
+      be a small-tick instrument by the test in open_questions.tick_regime,
+      RETIRE WITHOUT TRADING: the paper's own small-tick AUC of 0.58-0.64 is
+      not enough edge to clear 785 trades of costs, and 785 trades at 4-8 per
+      day is four to eight months of exposure to a signal the literature
+      already says is weak for this instrument class.
+    notes: >
+      Registered at IDEA tier deliberately. The honest expected outcome is
+      retirement without trading. It is in the file because the diagnostic is
+      cheap, the answer is useful to three other strategies, and a documented
+      decision not to trade something is worth more than a silent omission.
+      A one-step-ahead predictor also has a horizon mismatch with a
+      no-scalping mandate: this is the single clearest case in the registry of
+      a published result that does not transfer to the fund's constraints.
+
+  - id: flow_jump_followthrough
+    name: "Detected jump, continuation"
+    family: order_flow
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Lee & Mykland (2008), 'Jumps in Financial Markets: A New Nonparametric Test and Jump Dynamics', Review of Financial Studies 21(6):2535-2563"
+      - cite: "Barndorff-Nielsen & Shephard (2006), 'Econometrics of Testing for Jumps in Financial Economics Using Bipower Variation', Journal of Financial Econometrics 4(1):1-30"
+        finding: >
+          Jumps are statistically separable from diffusive moves by comparing
+          realized variance against bipower variation. Jump arrivals cluster in
+          time, and implied volatility reprices after them.
+    mechanism: >
+      A jump is new information arriving faster than the book can absorb. Two
+      things follow that favour long options: the move tends to extend as
+      liquidity providers re-price rather than mean-revert, and IV expands,
+      which is a tailwind for a long position rather than the headwind it is in
+      every other entry in this file.
+    inputs:
+      available: [candles, delta_i, cvd, ofi, spread, premium_mid, vega]
+      new: [jump_flag, jump_stat, rv_intraday]
+    params:
+      JUMP_ALPHA: {value: 0.01, method: significance, note: "Lee-Mykland test level. 1% not 5%: at 375 bars per session, a 5% level yields about 19 false jumps per day."}
+      JUMP_FLOW_CONFIRM: {value: true, method: boolean, note: "The jump bar's delta must agree in sign with the jump direction. A jump on opposing delta is a liquidity vacuum, not information."}
+    entry_rule: |
+      jump   = jump_stat exceeds Lee_Mykland_critical(JUMP_ALPHA)
+      agree  = sign(bar_delta) == sign(jump_return)
+      long_ce = jump and jump_return > 0 and (agree or not JUMP_FLOW_CONFIRM)
+      long_pe = jump and jump_return < 0 and (agree or not JUMP_FLOW_CONFIRM)
+    exit_rule: >
+      Hold while CVD slope keeps the jump's sign. Exit on CVD slope reversal, on
+      absorption firing against the position, or on the time stop. Because IV
+      expands on entry, also exit if IV gives back more than IV_GIVEBACK_PCT of
+      its jump expansion while price has not advanced — the vega tailwind
+      reversing is itself an exit signal and is specific to this strategy.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65. NOTE the entry is into expanding IV, so premium is rich at exactly the wrong moment. Compute theta_pct and reject on MAX_THETA_PCT_PER_DAY as usual; expect this strategy to be rejected by the cost gate more often than any other in the file."
+      time_stop_min: 25
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked within 15 minutes of a scheduled macro release: the jump is real but the IV expansion is already priced, so the fund pays for information it did not have first."
+      - "Blocked on expiry day (see exclusions.expiry_day_long_premium)."
+    claimed_edge: {win_rate: 0.45, mean_r: 0.40}
+    sample_target: 196
+    falsification: >
+      RETIRE if mean R is not positive over 196 trades, or if the
+      flow-confirmation arm shows no advantage over the unconfirmed arm. Also
+      retire if more than 60% of signals are rejected by the cost gate: a
+      strategy that cannot be expressed in affordable options is not a strategy
+      for this fund, however sound the statistics.
+
+  - id: flow_vpin_expansion
+    name: "Flow toxicity spike as a volatility-expansion trigger"
+    family: order_flow
+    tier: IDEA
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Easley, Lopez de Prado & O'Hara (2012), 'Flow Toxicity and Liquidity in a High-Frequency World', Review of Financial Studies 25(5):1457-1493. SSRN 1695596"
+        finding: "VPIN, a volume-clock measure of order imbalance, rose ahead of the 2010 Flash Crash and is proposed as an early warning for liquidity-induced volatility."
+      - cite: "Andersen & Bondarenko (2014), 'VPIN and the Flash Crash', Journal of Financial Markets; see also 'The Trouble with VPIN'"
+        finding: >
+          CRITIQUE, and it is serious. VPIN's apparent predictive power is
+          largely attributable to its construction: it is highly correlated with
+          contemporaneous volatility and trading volume, and its forecasting
+          performance does not survive proper controls. The authors conclude
+          VPIN is not a reliable early-warning indicator.
+    mechanism: >
+      Claimed: informed order flow precedes volatility expansion, and long
+      options profit from expansion regardless of direction. The critique holds
+      that VPIN measures volatility rather than predicting it, which would make
+      this circular.
+    inputs:
+      available: [footprint, bid_vol, ask_vol, volume]
+      new: [vpin, rv_intraday]
+    params:
+      VPIN_BUCKET_VOL: {value: 50, method: percentile, note: "Volume per bucket set so a typical session yields about 50 buckets."}
+      VPIN_PCTILE_ENTRY: {value: 90, method: percentile, note: "Against a trailing 60-session VPIN distribution, not the session's own."}
+    entry_rule: |
+      # Deliberately NOT a directional rule. VPIN is unsigned.
+      vpin_p = percentile_rank(vpin, trailing_60_sessions)
+      expansion_expected = vpin_p >= VPIN_PCTILE_ENTRY
+      # Direction must come from a DIFFERENT family. This is a gate, not a signal.
+      permit_size_increase = expansion_expected
+    exit_rule: "Not applicable. This is a conditioner on other strategies' sizing, never a standalone entry."
+    options_translation:
+      side: "None. Does not generate entries."
+      strike: "n/a"
+    regime_filter:
+      - "May NEVER generate a trade on its own. It may only widen the size band of a strategy that has already fired, and only after the orthogonality test below passes."
+    claimed_edge: {win_rate: null, mean_r: null}
+    sample_target: null
+    falsification: >
+      Before VPIN is used for anything, run the Andersen-Bondarenko test on the
+      fund's own data: regress next-period realized volatility on VPIN AND on
+      contemporaneous volume and contemporaneous realized volatility together.
+      If VPIN's coefficient is not significant after those controls, RETIRE and
+      do not use it as a conditioner. The expected outcome, given the published
+      critique, is that it fails this test.
+    notes: >
+      Registered at IDEA tier with the critique attached because the fund will
+      encounter VPIN repeatedly in trading literature where the critique is
+      usually omitted. The entry exists so that when an agent proposes VPIN, the
+      answer is already written down with the test attached.
+
+# ---------------------------------------------------------------------------
+# FAMILY B — VOLUME PROFILE AND MARKET PROFILE
+# ---------------------------------------------------------------------------
+
+  - id: vp_value_area_acceptance
+    name: "Value area break with acceptance confirmation"
+    family: volume_profile
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Steidlmayer & Koy, 'Markets and Market Logic' (1986); Dalton, Jones & Dalton, 'Mind Over Markets' (1990/2013)"
+        finding: "Market Profile's core claim: price leaving the value area either finds acceptance outside it (trend continues) or is rejected back inside (the break fails). The distinction is time and volume spent outside, not the break itself."
+      - cite: "StrikeATM Nifty opening-range-breakout backtest, 806 sessions Jan 2023 - May 2026"
+        finding: >
+          CRITICAL NEGATIVE EVIDENCE. Without a trailing exit, 83% of Nifty
+          breakout trades closed back INSIDE the range. All nine tested ORB
+          variants lost money, with win rates of 14-34% and a Sharpe of -1.39
+          on the most popular version. Caveat: the source is commercial
+          marketing for a paid course, so treat the magnitudes as indicative
+          rather than precise; the direction is consistent across all nine
+          variants and all four years, which is harder to dismiss.
+    mechanism: >
+      A break without acceptance is a failed auction probe, which the Nifty
+      evidence says is the common case. The claim is not that breaks work; it
+      is that ACCEPTANCE separates the minority that do. Acceptance is
+      measurable: time outside, volume outside, and whether the profile is
+      building a new node out there rather than leaving a thin tail.
+    inputs:
+      available: [poc, vah, val, maturity, buckets, delta, footprint, cvd, ofi, profile_source, poc_strength]
+      new: []
+    params:
+      ACCEPT_MIN_MIN: {value: 10, method: minutes, note: "Minimum time outside the value area before acceptance can be claimed. A single bar poking out is a probe."}
+      ACCEPT_MIN_VOL_PCTILE: {value: 60, method: percentile, note: "Volume accumulated outside must exceed the 60th percentile of per-bucket session volume. This is the test for a node forming, which is what separates acceptance from a tail."}
+      ACCEPT_MIN_MATURITY: {value: 0.25, method: ratio, note: "Equals PROFILE_MIN_MATURITY. Before this, the value area is not a level and the whole premise is void."}
+    entry_rule: |
+      above = price > vah
+      below = price < val
+      time_ok = minutes_continuously_outside >= ACCEPT_MIN_MIN
+      vol_ok  = volume_outside_pctile >= ACCEPT_MIN_VOL_PCTILE
+      flow_ok = sign(cvd_slope) == (1 if above else -1)
+      mature  = maturity >= ACCEPT_MIN_MATURITY
+      long_ce = above and time_ok and vol_ok and flow_ok and mature
+      long_pe = below and time_ok and vol_ok and flow_ok and mature
+    exit_rule: >
+      Hold while price stays outside and CVD slope keeps its sign. Exit on
+      re-entry into the value area (the acceptance thesis is falsified in real
+      time), on CVD slope reversal, or on the time stop. Target the next LVN or
+      naked POC in the direction of travel rather than a fixed point count.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 30
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked when profile_source is not FOOTPRINT: an approximated value area is not a level to trade a break of."
+      - "Blocked when PROFILE_QUALITY_LOW or POC_WEAK."
+      - "Blocked on D-shaped days unless the break also clears the previous session's value area."
+    claimed_edge: {win_rate: 0.40, mean_r: 0.35}
+    sample_target: 349
+    falsification: >
+      RETIRE if the acceptance filter shows no separation: specifically if
+      accepted breaks do not beat unaccepted breaks by at least 0.3R over 349
+      trades. Given the 83% failure rate in the baseline evidence, the
+      unaccepted arm should be clearly negative; if it is not, the acceptance
+      construct is measuring nothing and this reduces to the baseline that
+      already lost money over 806 sessions.
+    notes: >
+      This is the most important entry in the registry, because the baseline it
+      must beat has already been measured and it LOST. That makes the
+      comparison unusually honest: the fund is not asking whether breakouts
+      work, it is asking whether its own acceptance machinery can rescue a
+      strategy that is known to fail without it.
+
+  - id: vp_naked_poc_magnet
+    name: "Naked POC as a target, not an entry"
+    family: volume_profile
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Dalton, Jones & Dalton, 'Mind Over Markets'; and the fund's own orderflow_knowledge primitive `prior_session_levels`"
+        finding: "An untouched POC from a prior session marks a price where heavy two-sided trade occurred and has not since been revisited. The claim is that unfinished business attracts price."
+    mechanism: >
+      Heavy volume at a price means many participants hold positions struck
+      there. Those positions create resting interest on a return, which is a
+      liquidity magnet rather than a directional forecast.
+    inputs:
+      available: [naked_pocs, distance_pts, poc_strength, footprint, cvd, delta_poc]
+      new: []
+    params:
+      NPOC_MAX_DIST_ATR: {value: 1.0, method: atr_multiple, note: "Only targets within 1 ATR are reachable inside a session. A magnet 3 ATR away is a fact about the chart, not a target."}
+      NPOC_MIN_AGE_SESSIONS: {value: 2, method: count, note: "A POC from yesterday has not yet demonstrated that it is being avoided."}
+    entry_rule: |
+      # NOT an entry signal. A target selector.
+      eligible = [p for p in naked_pocs
+                  if distance_pts(p) <= NPOC_MAX_DIST_ATR * atr
+                  and age_sessions(p) >= NPOC_MIN_AGE_SESSIONS]
+      target = nearest_in_trade_direction(eligible)
+    exit_rule: "Take profit on touch of the naked POC rather than running the trailing exit, when a naked POC was the registered target at entry."
+    options_translation:
+      side: "Inherits the parent strategy's side."
+      strike: "Inherits."
+    regime_filter:
+      - "May not generate an entry. Target selection only."
+    claimed_edge: {win_rate: null, mean_r: 0.15, note: "Claimed as an INCREMENT to the parent strategy's R, not a standalone edge."}
+    sample_target: 785
+    falsification: >
+      RETIRE if trades exiting at a naked POC target do not beat the same
+      strategies' trailing exits by 0.15R over 785 trades. 785 is large because
+      the claimed increment is small; that is the correct consequence of
+      claiming a small effect, not a reason to claim a bigger one.
+    notes: >
+      Registered as a target selector because that is what the evidence
+      supports. The Strategies Desk directive to spend the discovery budget on
+      EXIT rules rather than entries points directly here.
+
+  - id: vp_lvn_traversal
+    name: "Low-volume node traversal"
+    family: volume_profile
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Dalton, Jones & Dalton, 'Mind Over Markets'; Steidlmayer"
+        finding: "Prices move quickly through low-volume nodes because little trade was willing there; LVNs are rejection areas rather than acceptance areas."
+    mechanism: >
+      An LVN is a price range the auction previously passed through without
+      building interest. On a return there is little resting liquidity, so the
+      same aggressive flow travels further. This is the Cont-Kukanov-Stoikov
+      depth mechanism located by the profile rather than measured in the live
+      book, which makes the two strategies related but independently testable.
+    inputs:
+      available: [buckets, poc, vah, val, naked_pocs, footprint, ofi, cvd, distance_pts]
+      new: []
+    params:
+      LVN_MULT: {value: 0.4, method: ratio, note: "Already defined in the Indicators Desk. Reuse, do not redefine."}
+      LVN_ENTRY_BUFFER_PTS: {value: 5, method: fixed_points, note: "Enter as price enters the LVN edge, not after it has crossed."}
+    entry_rule: |
+      in_lvn   = current_price within an LVN zone from the Indicators Desk
+      flow_dir = sign(cvd_slope)
+      long_ce  = in_lvn and flow_dir > 0 and ofi > 0
+      long_pe  = in_lvn and flow_dir < 0 and ofi < 0
+    exit_rule: >
+      Target the far edge of the LVN plus the next HVN edge, since the thesis is
+      that price does not stop inside the node. Exit immediately if price stalls
+      inside the LVN for more than LVN_STALL_MIN minutes: stalling inside a
+      low-volume node falsifies the premise and is a warning that a new node is
+      forming there.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 15
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked when profile_source is not FOOTPRINT."
+      - "Blocked when the LVN is narrower than MIN_TARGET_PTS: there is no room to make the trade worth its costs."
+    claimed_edge: {win_rate: 0.45, mean_r: 0.35}
+    sample_target: 349
+    falsification: >
+      RETIRE if time-in-LVN is not shorter than time-in-HVN for comparable
+      moves, measured directly from the footprint over 60 sessions. That
+      measurement is available BEFORE any trade is taken and should be run
+      first: if price does not actually traverse LVNs faster on Nifty, the
+      mechanism is absent and no amount of trading will supply it.
+    notes: >
+      The pre-trade measurement makes this cheap to falsify. Run it during
+      backfill validation rather than spending 349 trades to learn it.
+
+  - id: vp_ib_extension
+    name: "Initial Balance extension with flow confirmation"
+    family: volume_profile
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Dalton, Jones & Dalton, 'Mind Over Markets' — Initial Balance and range extension; day-type taxonomy"
+        finding: "The first hour's range frames the session. Extension beyond it, with continued one-sided activity, characterises trend days; failed extension characterises rotational days."
+      - cite: "StrikeATM Nifty ORB backtest (see vp_value_area_acceptance)"
+        finding: "A 15-minute opening range on Nifty produced losses across all nine variants. The IB at 60 minutes is a different and less-tested construct, but the burden of proof is raised by this result."
+    mechanism: >
+      A session that extends its first-hour range on sustained one-sided flow is
+      an auction searching for a price it has not found. The IB at 60 minutes is
+      wider and better populated than a 15-minute opening range, so the
+      extension is a stronger statement — but the Nifty ORB evidence means this
+      must be treated as the same family of claim, not an unrelated one.
+    inputs:
+      available: [candles, cvd, ofi, poc, vah, val, maturity, footprint]
+      new: [ib_high, ib_low]
+    params:
+      IB_WINDOW_MIN: {value: 60, method: minutes, note: "09:15-10:15. Deliberately NOT 15 minutes: the 15-minute version is the measured loser."}
+      IB_EXT_MIN_PTS: {value: 10, method: fixed_points, provisional: true, note: "Extension must exceed the IB edge by this much. Fit from the distribution of IB-edge overshoots that failed."}
+      IB_FLOW_PCTILE: {value: 70, method: percentile, note: "CVD slope must exceed the 70th percentile. Extension on weak flow is the failure mode the ORB evidence describes."}
+    entry_rule: |
+      ext_up   = price > ib_high + IB_EXT_MIN_PTS
+      ext_down = price < ib_low  - IB_EXT_MIN_PTS
+      flow_ok  = percentile_rank(abs(cvd_slope), session) >= IB_FLOW_PCTILE
+      long_ce  = ext_up   and flow_ok and cvd_slope > 0
+      long_pe  = ext_down and flow_ok and cvd_slope < 0
+    exit_rule: >
+      Hold while CVD slope keeps its sign and price holds beyond the IB edge.
+      Exit on re-entry into the IB, on CVD slope reversal, or on the time stop.
+      Target the next naked POC or LVN; failing both, 2x the IB width from the
+      broken edge.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 30
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked before 10:15 IST: the IB does not exist yet and an incomplete IB is not a narrower IB, it is a different construct."
+      - "Blocked when the IB is wider than IB_MAX_WIDTH_ATR (default 1.5 ATR): a session that has already covered its expected range has no extension left to give."
+      - "Blocked on expiry day."
+    claimed_edge: {win_rate: 0.38, mean_r: 0.35}
+    sample_target: 349
+    falsification: >
+      RETIRE if mean R is not positive over 349 trades. Also retire if the
+      flow filter shows no separation from unfiltered IB extension, because
+      unfiltered range extension on Nifty is the strategy family that lost
+      money across 806 sessions and nine variants. If the filter adds nothing,
+      this is that strategy with extra steps.
+
+# ---------------------------------------------------------------------------
+# FAMILY C — FOOTPRINT (requires the stored grid, orderflow_knowledge v7)
+# ---------------------------------------------------------------------------
+
+  - id: fp_unfinished_auction_return
+    name: "Return to an unfinished auction"
+    family: footprint
+    tier: HYPOTHESIS
+    auction_relation: PER_TRADE
+    literature:
+      - cite: "Jones, 'Trading Order Flow' (owner's licensed copy), chapter on software-based trade location; encoded as orderflow_knowledge v7 primitive `unfinished_auction`"
+        finding: "A bar extreme that traded volume on both bid and ask did not complete its auction. The claim is that price returns to finish it."
+    mechanism: >
+      At a completed extreme, one side stopped participating. At an unfinished
+      extreme, both sides were still active when the bar ended, which means
+      resting interest remained unfilled. Unfilled interest is a reason for
+      price to return that does not depend on anyone's forecast.
+    inputs:
+      available: [footprint, bid_vol, ask_vol, delta_poc, cvd, ofi, naked_pocs, distance_pts]
+      new: []
+    params:
+      UNFINISHED_MIN_BOTH: {value: 40, method: percentile, provisional: true, note: "Defined in orderflow_knowledge v7. Reuse."}
+      UA_MAX_DIST_ATR: {value: 0.8, method: atr_multiple, note: "Only unfinished extremes within reach this session."}
+      UA_REQUIRE_FLOW: {value: true, method: boolean, note: "Require CVD slope pointing toward the unfinished level. Without it this is a pure mean-reversion bet, which long options are poorly suited to express."}
+    entry_rule: |
+      target_ua = nearest unfinished auction level within UA_MAX_DIST_ATR
+      toward    = sign(target_ua.price - current_price)
+      flow_ok   = sign(cvd_slope) == toward or not UA_REQUIRE_FLOW
+      long_ce   = toward > 0 and flow_ok
+      long_pe   = toward < 0 and flow_ok
+    exit_rule: >
+      Take profit on touch of the unfinished extreme. Exit early on CVD slope
+      reversal or absorption firing against the position. The level is the
+      target, so a touch is a complete thesis and the position closes.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 25
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked when FOOTPRINT_QUALITY_LOW."
+      - "Blocked when the unfinished level is closer than MIN_TARGET_PTS."
+    claimed_edge: {win_rate: 0.50, mean_r: 0.30}
+    sample_target: 349
+    falsification: >
+      MEASURE FIRST, DO NOT TRADE FIRST. Over the 60-session backfill, compute
+      the share of unfinished extremes that price trades back through within the
+      same session and within two sessions, and compare it against the same rate
+      for an arbitrary price at equal distance. If the unfinished extremes do
+      not beat the arbitrary baseline, the premise is false and this retires
+      without a single trade. This measurement is also the gate on the b9 weight
+      of 0.12 in orderflow_knowledge v7, so one study resolves two open items.
+    notes: >
+      The highest claimed win rate in the registry, which means it carries the
+      highest risk of being a story. The pre-trade measurement is mandatory for
+      exactly that reason.
+
+  - id: fp_delta_divergence_reversal
+    name: "Bar delta divergence at a profile level"
+    family: footprint
+    tier: HYPOTHESIS
+    auction_relation: AGAINST
+    literature:
+      - cite: "orderflow_knowledge v7 primitives `bar_delta_divergence` and `level_defence`; Jones, 'Trading Order Flow'"
+        finding: "A new price extreme achieved on materially less aggressive participation than the prior extreme indicates the move is being driven by fewer and smaller participants."
+    mechanism: >
+      Price can make a new high while the aggression producing it falls. That
+      gap means the move is being carried by less committed flow, which is a
+      reason for it to fail — but only where there is something at that price to
+      fail against. Divergence in open space is a statistic; divergence at a
+      value-area edge or naked POC is a confrontation.
+    inputs:
+      available: [footprint, delta_i, cvd, orderflow_divergence, vah, val, poc, naked_pocs, delta_poc_divergence]
+      new: []
+    params:
+      BAR_DIV_RATIO: {value: 0.6, method: ratio, provisional: true, note: "From orderflow_knowledge v7. Reuse."}
+      DIV_REQUIRE_LEVEL: {value: true, method: boolean, note: "The divergent extreme must sit within DIV_LEVEL_TOL_PTS of a published level. This condition is the mechanism and removing it removes the strategy."}
+      DIV_LEVEL_TOL_PTS: {value: 10, method: fixed_points}
+    entry_rule: |
+      div_at_level = bar_delta_divergence fires
+                     and distance_to_nearest_published_level <= DIV_LEVEL_TOL_PTS
+      long_pe = div_at_level and bar_bear_divergence
+      long_ce = div_at_level and bar_bull_divergence
+    exit_rule: >
+      Target the POC, or the opposite value-area edge if the POC is nearer than
+      MIN_TARGET_PTS. Exit on a new extreme made WITH increasing delta, which
+      directly falsifies the divergence.
+    options_translation:
+      side: "PE on bearish divergence, CE on bullish"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 25
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked in a strong trend, per orderflow_knowledge exclusion `divergence_in_strong_trend`: divergence fires repeatedly and fails repeatedly in a trending auction."
+      - "Blocked when FOOTPRINT_QUALITY_LOW."
+    claimed_edge: {win_rate: 0.42, mean_r: 0.35}
+    sample_target: 349
+    falsification: >
+      RETIRE if divergences at levels do not beat divergences in open space by
+      at least 0.25R over 349 trades. The existing exclusion for strong trends
+      means this strategy is already narrow; if the level condition adds nothing
+      on top, there is nothing left.
+
+  - id: conf_absorption_at_naked_poc
+    name: "Absorption at a naked POC (cross-family confluence)"
+    family: confluence
+    tier: HYPOTHESIS
+    auction_relation: AGAINST
+    literature:
+      - cite: "orderflow_knowledge primitives `absorption` and `prior_session_levels`, plus `confluence_rules`"
+        finding: "The book's position is that order-flow signals are weak alone and strong at location. This is the registry's test of that claim as a standalone proposition."
+    mechanism: >
+      Absorption says a large aggressor is being filled without moving price. A
+      naked POC says many participants are struck at this price. Together they
+      say a large participant is being absorbed exactly where resting interest
+      is known to be concentrated, which is a specific and falsifiable claim
+      rather than a confluence of vague indicators.
+    inputs:
+      available: [footprint, bid_vol, ask_vol, naked_pocs, distance_pts, cvd, ofi, max_level_qty, delta_poc, poc_strength]
+      new: []
+    params:
+      CONF_LEVEL_TOL_PTS: {value: 7, method: fixed_points, note: "Tighter than DIV_LEVEL_TOL_PTS. Absorption is a price-specific event and a 20-point tolerance would make the confluence meaningless."}
+      CONF_MIN_PRIMITIVES: {value: 2, method: count, note: "Absorption plus the level. Requiring three or more produces too few signals to reach the sample target in a reasonable time, which is itself a constraint on how specific a strategy can afford to be."}
+    entry_rule: |
+      absorb_here = absorption fires
+                    and min_distance_to(naked_pocs) <= CONF_LEVEL_TOL_PTS
+      # Absorption at a level implies the ABSORBING side wins.
+      long_ce = absorb_here and absorbed_aggressor == SELL
+      long_pe = absorb_here and absorbed_aggressor == BUY
+    exit_rule: >
+      Hold while CVD slope favours the absorbing side. Exit on a sweep through
+      the level (absorption failed and the level is gone), on CVD reversal, or
+      on the time stop.
+    options_translation:
+      side: "CE when sellers are absorbed, PE when buyers are absorbed"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 25
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked in the last CLOSE_BLACKOUT_MIN minutes, per exclusion `end_of_session_absorption`: late-session absorption is position squaring, not intent."
+      - "Blocked when FOOTPRINT_QUALITY_LOW."
+    claimed_edge: {win_rate: 0.50, mean_r: 0.40}
+    sample_target: 196
+    falsification: >
+      RETIRE if absorption-at-level does not beat absorption-anywhere by at
+      least 0.3R over 196 trades. This is the registry's direct test of the
+      book's central claim, so a null result here has implications well beyond
+      this one entry and must be reported to the Memory Desk as a finding about
+      the knowledge base rather than a failed strategy.
+
+# ---------------------------------------------------------------------------
+# FAMILY D — INTRADAY SEASONALITY
+# ---------------------------------------------------------------------------
+
+  - id: seas_intraday_momentum
+    name: "Market intraday momentum (first half-hour to last half-hour)"
+    family: seasonality
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Gao, Han, Li & Zhou (2018), 'Market Intraday Momentum', Journal of Financial Economics. SSRN 2440866"
+        finding: >
+          The return from the previous close through the first half-hour
+          predicts the last half-hour return on SPY, 1993-2013, and in ten other
+          heavily traded domestic and international ETFs. Stronger on high-
+          volatility days, high-volume days, recession days and macro release
+          days. Mechanisms offered: infrequent portfolio rebalancing
+          (Bogousslavsky 2016) and late-arriving news near the close.
+      - cite: "Independent replications (Dead Signals Lab; Temperance Capital, 2024-2025)"
+        finding: >
+          CAUTION. Replications report the effect holding on SPY for 2000-2012
+          and being approximately FLAT for 2013-2019. The original sample ends
+          in 2013. An effect that decayed on its home instrument after
+          publication is a weak prior for a different market a decade later.
+    mechanism: >
+      Institutions that cannot rebalance continuously concentrate execution at
+      the open and the close. If the morning's imbalance reflects a rebalancing
+      need that is not complete, the remainder arrives near the close in the
+      same direction. The mechanism is an execution constraint, which is the
+      kind that can persist, but it is also the kind that competitors arbitrage.
+    inputs:
+      available: [candles, volume, cvd, previous_session, premium_mid, theta, delta]
+      new: [r1_return, r1_sigma]
+    params:
+      R1_WINDOW: {value: "09:15-09:45", method: clock, note: "First window is 09:15-09:45. The LAST window must be derived from the actual session end read from exchange config: it was 15:00-15:30, and from 7 Dec 2026 it is 15:15-15:45 on non-expiry days while expiring index contracts still stop at 15:30. Do NOT transliterate the paper's US clock times, and do NOT hardcode the Indian ones either."}
+      ENTRY_WINDOW: {value: "15:00", method: clock}
+      R1_MIN_SIGMA: {value: 0.75, method: ratio, note: "|r1| must exceed 0.75 of its trailing 60-session standard deviation. The paper's effect concentrates in large first-half-hour moves; a near-zero r1 carries no signal."}
+      R1_VOL_PCTILE: {value: 60, method: percentile, note: "Session volume to 09:45 above the 60th percentile. The paper reports the effect is stronger on high-volume days, and this is the fund's version of that condition."}
+    entry_rule: |
+      r1      = (price_0945 / previous_close) - 1
+      r1_z    = r1 / r1_sigma
+      vol_ok  = percentile_rank(volume_to_0945, trailing_60) >= R1_VOL_PCTILE
+      strong  = abs(r1_z) >= R1_MIN_SIGMA
+      at 15:00 IST:
+        long_ce = strong and vol_ok and r1 > 0
+        long_pe = strong and vol_ok and r1 < 0
+    clock_conflict_fix: >
+      CORRECTED 2026-11-27. This entry held to 15:25, but the Execution Desk's orderly
+      flatten starts at 15:23 (FLAT_START_TIME) and expiring contracts must be flat by 15:00
+      (EXPIRY_FLAT_TIME). It now holds to 15:23 at the latest; expiry days stay blocked by
+      the regime filter below, so the 15:00 rule never binds. Note what this costs: the paper's predicted window
+      is the LAST half-hour (15:15-15:45 on non-expiry days from 7 Dec 2026); the fund can
+      hold only 15:00-15:23 of it, so the test below measures a truncated window and
+      should be read that way. Baltussen, Da, Lammers & Martens (2021, JFE) tie the effect to
+      gamma-hedging demand, which links it to opt_gamma_regime once that sign is resolved.
+    exit_rule: >
+      Hold to 15:23 (FLAT_START_TIME) or the time stop, whichever comes first, then close. This is
+      the one strategy in the registry with a CLOCK exit rather than a flow
+      exit, because the claimed effect is itself about a clock window. Flow
+      exits still apply as overrides: a reversal signal closes the position
+      early, the clock does not keep it open.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65. Theta in the final 30 minutes is severe, so compute theta_pct against the 25% same-day cap and expect frequent rejection."
+      time_stop_min: 25
+      min_target_pts: 15
+    regime_filter:
+      - "Blocked on expiry day: terminal-hour behaviour on expiry is dominated by settlement mechanics, not rebalancing flow. See exclusions.expiry_day_long_premium."
+      - "Blocked when the close-blackout rule would prevent a clean exit."
+    claimed_edge: {win_rate: 0.45, mean_r: 0.30}
+    sample_target: 349
+    falsification: >
+      RETIRE if mean R is not positive over 349 trades. Note that one trade per
+      session maximum means 349 trades is roughly 17 months of sessions, which
+      is far longer than any other entry in this registry. Run the backtest on
+      the 3-year 1-minute archive FIRST and treat a negative backtest as
+      disqualifying before any paper trading begins. Given the published
+      post-2013 decay, the prior probability of failure here is high.
+    notes: >
+      Registered despite the decay evidence because the backtest is nearly free:
+      the fund already holds 1-minute candles, the signal needs two prices per
+      day, and 806-plus sessions can be evaluated in minutes. A strategy that
+      can be falsified from existing data before risking anything belongs in the
+      registry even when the expected answer is no.
+
+# ---------------------------------------------------------------------------
+# FAMILY E — OPTIONS DATA
+# ---------------------------------------------------------------------------
+
+  - id: opt_vrp_timing
+    name: "Variance risk premium as a long-premium filter"
+    family: options
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Carr & Wu (2009), 'Variance Risk Premiums', Review of Financial Studies 22(3):1311-1341"
+      - cite: "Bollerslev, Tauchen & Zhou (2009), 'Expected Stock Returns and Variance Risk Premia', Review of Financial Studies 22(11):4463-4492"
+        finding: >
+          Implied variance exceeds subsequent realized variance on average, and
+          by a large and persistent margin. The difference is a risk premium
+          paid by option BUYERS to option sellers.
+    mechanism: >
+      This entry is a filter, and its direction is the opposite of what a naive
+      reading suggests. The literature says long premium is structurally
+      EXPENSIVE on average. The fund buys options exclusively, so it pays this
+      premium on every trade. The only defensible response is to buy when the
+      premium is unusually small or negative, and to stand aside when it is
+      unusually large.
+    inputs:
+      available: [premium_mid, vega, theta, greeks, "3y ATM IV history", "252d India VIX"]
+      new: [rv_intraday]
+    params:
+      VRP_LOOKBACK_D: {value: 252, method: days}
+      VRP_BLOCK_PCTILE: {value: 75, method: percentile, note: "When VRP = IV - RV sits above its 75th percentile, block or halve size. The fund is being charged an unusually high price for the thing it is buying."}
+      VRP_FAVOUR_PCTILE: {value: 25, method: percentile, note: "Below the 25th percentile, permit the full size band."}
+    entry_rule: |
+      # Not an entry. A size and permission modifier on every long-option trade.
+      vrp   = iv_atm - rv_intraday_annualised
+      vrp_p = percentile_rank(vrp, VRP_LOOKBACK_D)
+      if vrp_p >= VRP_BLOCK_PCTILE: size_multiplier = 0.5 and flag VRP_EXPENSIVE
+      if vrp_p <= VRP_FAVOUR_PCTILE: size_multiplier = 1.0
+    exit_rule: "n/a — modifier."
+    options_translation:
+      side: "None. Applies to all."
+      strike: "n/a"
+    regime_filter:
+      - "Requires rv_intraday from a RANGE-BASED estimator (Yang-Zhang or Garman-Klass). A close-to-close RV on intraday data understates volatility and will systematically overstate VRP, which would bias this filter toward blocking trades that are in fact fairly priced."
+    claimed_edge: {win_rate: null, mean_r: 0.15, note: "Claimed as an increment across all strategies, from avoiding the most expensive quartile."}
+    sample_target: 785
+    falsification: >
+      RETIRE if trades taken in the top VRP quartile do not underperform trades
+      in the bottom quartile by at least 0.15R over 785 trades. This is
+      measurable retrospectively from the 3-year IV archive combined with
+      realized outcomes, so run the historical version before committing to the
+      live filter.
+    notes: >
+      The most important structural entry in the registry. A fund that buys
+      options exclusively is on the paying side of a documented, large and
+      persistent risk premium. Nothing in this file overcomes that; this filter
+      only avoids its worst quartile. Any agent proposing that long options are
+      cheap should be referred here.
+
+  - id: opt_iv_percentile_entry
+    name: "IV percentile entry gate"
+    family: options
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Standard practice; grounded in the mean-reverting behaviour of implied volatility documented across index option markets"
+        finding: "Index implied volatility mean-reverts. Buying when IV is already elevated exposes a long position to volatility crush independent of direction."
+    mechanism: >
+      A long option is long vega. Entering when IV sits high in its own
+      distribution means the vega leg is positioned against mean reversion, so
+      the position can be right on direction and still lose.
+    inputs:
+      available: ["3y ATM IV", "1y ATM +/-5 strikes", "252d India VIX", vega, premium_mid, greeks]
+      new: []
+    params:
+      IVP_WINDOW_D: {value: 252, method: days, note: "Per Options Desk Section 2.6."}
+      IVP_BLOCK: {value: 80, method: percentile, note: "Above the 80th percentile, block new long premium unless the strategy is jump-driven, where expanding IV is the thesis rather than a cost."}
+      VIX_DISAGREE_PCTILE: {value: 25, method: percentile, note: "Per Options Desk Section 2.6. If the ATM IV percentile and the India VIX percentile disagree by more than this, flag IVP_WINDOW_UNREPRESENTATIVE and fall back to the VIX percentile, which has the longer and cleaner history."}
+    entry_rule: |
+      ivp      = percentile_rank(iv_atm, IVP_WINDOW_D)
+      vixp     = percentile_rank(india_vix, IVP_WINDOW_D)
+      disagree = abs(ivp - vixp) > VIX_DISAGREE_PCTILE
+      effective_ivp = vixp if disagree else ivp
+      block_entry = effective_ivp >= IVP_BLOCK and strategy.family != 'order_flow_jump'
+    exit_rule: "n/a — gate."
+    options_translation:
+      side: "None. Applies to all."
+      strike: "n/a"
+    regime_filter: []
+    claimed_edge: {win_rate: null, mean_r: 0.10}
+    sample_target: 785
+    falsification: >
+      RETIRE if entries above the 80th IV percentile do not underperform
+      entries below the 50th by at least 0.10R over 785 trades. Measurable
+      retrospectively from the IV archive; do that first.
+    notes: >
+      Overlaps with opt_vrp_timing and the two are NOT independent: IV
+      percentile is one of VRP's two terms. Do not treat them as two separate
+      confirmations of the same condition. If both are promoted, combine them
+      into one gate rather than stacking two multipliers, which would
+      double-count and could halve size twice for one underlying fact.
+
+  - id: opt_oi_wall_break
+    name: "Open-interest wall break with flow confirmation"
+    family: options
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Ni, Pearson & Poteshman (2005), 'Stock price clustering on option expiration dates', Journal of Financial Economics 78(1):49-87"
+        finding: "Option positioning influences underlying prices near strikes with large open interest, through hedging rebalancing by those short the options."
+      - cite: "Options Desk Section 4 (OI walls, concentration test, level lifecycle)"
+        finding: "The fund already computes OI walls with a concentration test and a six-state lifecycle. This entry trades the BREAK state."
+    mechanism: >
+      A strike carrying concentrated open interest is a price where hedgers must
+      transact to stay neutral. While price sits below a large call wall, that
+      hedging dampens movement. When the wall breaks, the same hedging reverses
+      sign and amplifies, which is why breaks of concentrated strikes extend
+      rather than drift.
+    inputs:
+      available: [strike_price, oi, oich, oichp, max_pain, option_type, cvd, ofi, footprint, gamma, volume]
+      new: []
+    params:
+      WALL_MIN_CONCENTRATION: {value: 2.0, method: ratio, note: "Strike OI divided by mean OI across the near strikes. Defined in Options Desk Section 4; reuse."}
+      WALL_BREAK_BUFFER_PTS: {value: 10, method: fixed_points}
+      WALL_FLOW_CONFIRM: {value: true, method: boolean}
+    entry_rule: |
+      wall    = strike with oi_concentration >= WALL_MIN_CONCENTRATION
+      broke   = break_confirm(wall) == BROKEN   # Options 4.9: beyond by WALL_BREAK_BUFFER_PTS AND defending OI unwinding; PIERCED_NOT_BROKEN never qualifies. Merged with Options playbook S1 (2026-11-27) before any trade, so pre-registration holds
+      flow_ok = sign(cvd_slope) == sign(price - wall.strike) or not WALL_FLOW_CONFIRM
+      long_ce = broke and price > wall.strike and flow_ok
+      long_pe = broke and price < wall.strike and flow_ok
+    exit_rule: >
+      Target the next OI wall in the direction of travel, or a naked POC if
+      nearer. Exit on return inside the broken wall, on CVD reversal, or on the
+      time stop.
+    options_translation:
+      side: "CE on upside break, PE on downside"
+      strike: "delta 0.50-0.65 (Options S1 band). Do NOT buy the broken strike itself: its OI concentration means its own pricing reflects the positioning being unwound."
+      time_stop_min: 30
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked on expiry day. Pinning dominates and the mechanism inverts."
+      - "Blocked when OI data is older than OI_STALE_MIN: NSE OI updates are not tick-by-tick and a stale wall is a phantom level."
+    claimed_edge: {win_rate: 0.42, mean_r: 0.35}
+    sample_target: 349
+    falsification: >
+      RETIRE if mean R is not positive over 349 trades, or if wall breaks do not
+      outperform breaks of non-concentrated strikes at the same distance. The
+      second test isolates the concentration mechanism from ordinary level
+      breaking.
+
+  - id: opt_gamma_regime
+    name: "Gamma regime gate (GEX, sign convention resolved empirically)"
+    family: options
+    tier: IDEA
+    auction_relation: NOT_AN_ENTRY
+    blocked: true
+    blocked_reason: >
+      BLOCKED PENDING ONE TEST, not pending a decision. The gamma SIGN
+      CONVENTION is unvalidated and v3 is held at 0 in Options Desk 4.8 for
+      that reason. A gate built on an inverted sign would systematically
+      recommend the opposite of what it should, which is worse than no gate.
+      UNBLOCK PATH is now specified and costs no trades: Options Desk 4.4.8
+      regresses realized intraday range on NetGEX percentile under each
+      convention, over the stored archive, with India VIX, prior range and time
+      to expiry as controls. Adopt whichever convention's predicted
+      volatility relationship actually appears. Also resolve OI_UNIT first
+      (Options Desk 4.4.9) - a contracts-versus-units error scales every GEX
+      figure by 65x and percentile gating would hide it completely.
+    india_structural_note: >
+      The US convention (dealers long calls, short puts) rests on covered-call
+      and protective-put flow that does NOT describe this market. SEBI's FY26
+      study of individual traders found 93% are ONLY options buyers and just
+      2.1% are majorly sellers. If retail is long both legs, writers are short
+      gamma on BOTH legs, dealer gamma is negative at every price, and there may
+      be NO gamma flip level at all - the regime would be permanently
+      amplifying and the useful question becomes how MUCH short gamma and WHERE
+      it concentrates. Four reasons not to adopt that yet: SEBI's sample
+      excludes prop, FPI and institutions; it covers the whole EDS rather than
+      index options; trader counts are not gamma (the 2.1% of sellers did
+      roughly 25x the turnover per trader); and writers hedge each other.
+      Compute DEALER_LONG_CALLS_SHORT_PUTS, DEALER_SHORT_BOTH and
+      OI_CHANGE_INFERRED in parallel and let 4.4.8 choose.
+    literature:
+      - cite: "Barbon & Buraschi, 'Gamma Fragility' (working paper)"
+      - cite: "Baltussen, Da, Lammers & Terhaar, and the practitioner GEX literature (SqueezeMetrics)"
+        finding: >
+          Where dealers are net long gamma, their hedging is counter-trend and
+          suppresses realized volatility. Where they are net short gamma, it is
+          pro-trend and amplifies. The crossover is the gamma flip level.
+    mechanism: >
+      Long options need movement. In a positive-gamma regime, dealer hedging
+      actively works against movement, so the fund is buying the one thing the
+      dominant flow is suppressing. The gate is not directional; it is about
+      whether the environment pays for optionality at all.
+    inputs:
+      available: [gamma, gamma_norm, oi, strike_price, option_type, max_pain]
+      new: [gex_total, gamma_flip_price]
+    params:
+      GEX_SUPPRESS_PCTILE: {value: 70, method: percentile, note: "Above this, halve size on every non-jump strategy."}
+    entry_rule: |
+      # Gate only, and currently inert.
+      gex_p = percentile_rank(gex_total, trailing_60_sessions)
+      if gex_p >= GEX_SUPPRESS_PCTILE and price > gamma_flip_price:
+          size_multiplier = 0.5 and flag GAMMA_SUPPRESSIVE
+    exit_rule: "n/a"
+    options_translation: {side: "None.", strike: "n/a"}
+    regime_filter:
+      - "BLOCKED. Do not compute, publish, or act on this until the sign convention is validated."
+    claimed_edge: {win_rate: null, mean_r: null}
+    sample_target: null
+    falsification: >
+      Run Options Desk 4.4.8 over the archive FIRST - no trades, no exposure.
+      If no convention produces its predicted relationship between NetGEX and
+      realized intraday range at significance after controls, set
+      GEX_SIGN_CONVENTION = NONE, keep v3 = 0, keep every gamma field labelled
+      UNVALIDATED_CONVENTION, and RETIRE this entry. A measured null is a real
+      result: it says Indian index gamma positioning is not recoverable from
+      public OI, which is worth knowing and worth not trading on. If a
+      convention DOES survive, this promotes to HYPOTHESIS as a REGIME GATE
+      only - it sizes and permits, it never generates a direction - and its
+      falsification becomes whether gating on it beats not gating by 0.15R over
+      785 trades.
+    notes: >
+      The owner asked for this specifically, noting that institutional
+      participants trade on gamma regime. That is true in US index markets,
+      where the dealer-positioning premise holds. The honest position here is
+      that the MECHANISM is real and well documented - short-gamma hedging
+      amplifies moves, long-gamma hedging suppresses them - while the INPUT
+      (who holds what) is not observable from Indian public OI without the
+      test in 4.4.8. So this is not registered as folklore to be dismissed;
+      it is registered as a real mechanism whose sign must be measured before
+      it can be used. If the test resolves it, a negative-gamma regime is
+      exactly the environment this long-options fund wants, and the gate
+      becomes one of the more valuable things in the registry. If it does not,
+      nothing is lost but the study.
+
+  - id: exit_trend_continuation
+    name: "TCS-gated exit: hold through pullbacks, not through reversals"
+    family: exit_rule
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Lo & MacKinlay (1988) variance ratio; Kaufman efficiency ratio; standard survival analysis (hazard rates)"
+        finding: >
+          There is no credible academic literature on 'pullback versus reversal' as
+          such, because it is not a well-posed question. The rigorous equivalents
+          are trend-persistence measures and the hazard rate of trend termination,
+          both of which are estimated from the instrument's OWN history rather than
+          transferred from a paper.
+      - cite: "Execution Desk Section 15"
+        finding: "Six-layer discrimination: swing structure, multi-horizon flow separation, effort asymmetry, measured pullback-depth likelihood ratio, measured hazard rate, and the theta-versus-wait test."
+    mechanism: >
+      A pullback and a reversal look identical over a short window: both flip CVD
+      slope, both rebuild opposing depth. They differ on three measurable axes -
+      whether prior swing structure holds, whether the SLOW flow series turns as
+      well as the fast one, and whether the retracement carries less force than the
+      impulse that preceded it. Measuring those separately recovers a distinction
+      that a single-window reversal detector cannot make.
+    inputs:
+      available: [cvd, ofi, delta_i, footprint, candles, delta, gamma, theta, premium_mid, round_trip_cost_per_lot, atr]
+      new: [swing_state, swing_confirmed_levels, cvd_slow_slope, trend_lr_table, trend_hazard_table]
+    params:
+      TCS_HOLD: {value: 0.55, method: score, provisional: true}
+      TCS_EXIT: {value: 0.35, method: score, provisional: true}
+      SWING_ATR_MULT: {value: 0.75, method: atr_multiple, provisional: true,
+        note: "Sets how much noise counts as a swing. Instrument-specific; must be fitted."}
+      PULLBACK_VOL_RATIO: {value: 0.60, method: ratio, note: "Unitless, so it may transfer."}
+      MAX_REENTRIES_PER_TREND: {value: 1, method: count, note: "Anti-scalping guard. A second re-entry on one trend is refused regardless of arithmetic."}
+    entry_rule: "n/a - this is an exit rule, not an entry."
+    exit_rule: |
+      TCS = Π cᵢ^wᵢ   over [structure, slow_flow, effort, depth_LR, maturity]
+                      weights [0.35, 0.25, 0.20, 0.10, 0.10]
+      TCS >= TCS_HOLD  -> dampen reversal votes by (1 - TCS), hold
+      TCS <  TCS_EXIT  -> exit on next reversal vote, no dampening
+      Precedence: hard halt > structure break > theta test > TCS.
+      The theta test outranks a high TCS deliberately.
+    options_translation:
+      side: "Inherits the parent trade."
+      strike: "n/a"
+      note: "The theta-versus-wait test in Section 15.6 has no equivalent in the trend literature, because that literature assumes a linear instrument. An option buyer pays theta for the whole wait, so a pullback a futures trader should sit through can be the wrong thing for this fund to sit through."
+    regime_filter:
+      - "Blocked when ATR is unavailable: falls back to Section 8 exits alone, flagged TREND_ENGINE_OFFLINE."
+      - "w4 and w5 set to 0 until the LR curve and hazard table are built from the archive."
+    claimed_edge: {win_rate: null, mean_r: 0.25, note: "Claimed as an increment over the ungated Section 8 exit rules."}
+    sample_target: 785
+    falsification: >
+      Run both exit rules in parallel in PAPER: one sized, one shadow-logged.
+      RETIRE if TCS-gated exits do not beat ungated exits by 0.20R over 785 trades.
+      Separately retire the re-entry branch if re-entries underperform plain holds
+      over 60 instances. MEASURE FIRST: the pullback-depth likelihood ratio and the
+      hazard table are both computable from the 3-year archive before any trade, and
+      if either shows no separation its weight goes to zero before paper trading.
+    notes: >
+      The Strategies Desk directive is to spend the discovery budget on EXIT rules
+      rather than entries. This is that work. Expect the depth LR to be weakly
+      informative: depth alone discriminates poorly in most markets, and a component
+      measured as uninformative and then weighted at zero is a success of the
+      process, not a failure of it.
+
+  - id: seas_closing_hour_carry
+    name: "Closing-hour positioning carried into the next session"
+    family: seasonality
+    tier: ANALYSIS_ONLY
+    auction_relation: NOT_AN_ENTRY
+    owner_rule: >
+      The previous session's closing hour is ANALYSIS INPUT ONLY by owner instruction.
+      It may never inform a trading decision for the current session - not as a bias,
+      not as a size multiplier, not as a tie-breaker, not as confirmation on a trade
+      that fired for other reasons. The archive test below still runs as RESEARCH; a
+      positive result does NOT unlock directional use. Only the owner can change that.
+    literature:
+      - cite: "Lou, Polk & Skouras (2019), 'A Tug of War: Overnight Versus Intraday Expected Returns', Journal of Financial Economics 134(1):192-213"
+        finding: >
+          CONFIRMS that institutions concentrate at the close: large trades cluster
+          near the close, small trades near the open. But the central result CUTS
+          AGAINST naive continuation - overnight and intraday returns are
+          persistently OPPOSITE, with three-factor alphas of +3.47% overnight
+          against -3.02% intraday for the same portfolios (t = 16.83, -9.74),
+          persisting at lags to 60 months. Mechanism: clientele demand pressure
+          pushed back by the opposing clientele.
+      - cite: "NSE market-structure change effective 7 December 2026"
+        finding: >
+          Index expiry settlement becomes the underlying index VWAP over 15:00-15:30;
+          daily derivatives settlement is a 15:15-15:45 VWAP; a Closing Auction
+          Session runs 15:30-15:40; non-expiring index derivatives trade to 15:45
+          while expiring index contracts stop at 15:30. This is a MECHANICAL reason
+          the closing window matters, independent of any behavioural story.
+    mechanism: >
+      Two competing mechanisms, and the registry does not assume either.
+      H_continue: large participants position into the close and the move extends.
+      H_reverse: closing flow is demand-driven rather than information-driven, so
+      the opposing clientele partially reverses it. The literature leans toward
+      H_reverse. It is also US equity, cross-sectional, monthly, whereas this is an
+      Indian index at a daily horizon, so the transfer is uncertain in both
+      directions.
+    inputs:
+      available: [cvd, delta_i, footprint, poc, vah, val, vwap, naked_pocs, oich, max_pain, previous_session, candles]
+      new: [session_close_analysis, close_delta_pctile, settle_window_cvd]
+    params:
+      CLOSE_WINDOW_MIN: {value: 60, method: minutes, note: "Measured back from ACTUAL derivatives session end, read from exchange config, not from a hardcoded 15:30."}
+      CLOSE_ONE_SIDED_PCTILE: {value: 80, method: percentile, note: "Against a trailing 60-session signed distribution."}
+    entry_rule: |
+      # NEVER an entry. ANALYSIS_ONLY by owner rule, permanently.
+      close_delta_pctile = signed_percentile_rank(close_delta, trailing_60)
+      one_sided = abs(close_delta_pctile) >= CLOSE_ONE_SIDED_PCTILE
+      # Direction is never used. The flag exists so the morning briefing can DESCRIBE
+      # how the prior session ended, in words, without acting on it.
+    exit_rule: "n/a"
+    options_translation:
+      side: "None while unvalidated."
+      strike: "n/a"
+    regime_filter:
+      - "MAY NOT size, bias or direct a trade. EVER. This is an owner rule and is not contingent on the archive test."
+      - "May be used to SELECT LEVELS TO WATCH - unfinished auctions, naked POCs, open cluster zones - which stand on their own merits independent of any directional claim."
+    claimed_edge: {win_rate: null, mean_r: null, note: "Direction undetermined. Deliberately unstated."}
+    sample_target: 785
+    falsification: >
+      RESEARCH ONLY - the result changes what the fund KNOWS, never what it DOES.
+      Falsifiable from the existing archive with NO trades. Compute
+      close_delta_pctile for every past session from the 3-year 1-minute candles,
+      then regress the next session's first-hour return on it. A coefficient
+      indistinguishable from zero kills BOTH hypotheses, and the closing-hour row
+      reverts to level-carrying only. Run this before any paper trading.
+    notes: >
+      Expected outcome: the directional hypothesis fails and the level carry-forward
+      survives. Build it for the second reason. Between 09:15 and roughly 10:15
+      today's value area is meaningless (maturity < 0.25), so previous-day levels,
+      naked POCs, unfinished auctions and open cluster zones are among the only
+      levels with standing - and that value does not depend on the direction
+      question resolving at all.
+
+  - id: gate_context_precondition
+    name: "Context Gate: auction state, matching level, multi-bar development"
+    family: gate
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Steidlmayer & Koy, 'Markets and Market Logic'; Dalton, Jones & Dalton, 'Mind Over Markets' - Auction Market Theory"
+        finding: "A market alternates between balance (two-sided rotation, value stable) and imbalance (directional, value migrating). What is tradeable differs completely between the two states."
+      - cite: "orderflow_knowledge.yaml confluence_rules; Jones, 'Trading Order Flow'"
+        finding: "The book's position is that order-flow signals are weak alone and strong at location. This entry applies that as a GATE rather than as a weighting."
+    mechanism: >
+      A fired detector is a local observation that carries almost no information
+      about what to do next. The same absorption print means "buyers are
+      defending" at support in an imbalanced market and means nothing in the
+      middle of a balanced range. Three things supply the meaning: whether the
+      auction is balanced or imbalanced, whether the signal sits at a level whose
+      ROLE matches the trade direction, and whether the concept actually developed
+      across bars rather than printing once.
+    inputs:
+      available: [footprint, cvd, ofi, poc, vah, val, maturity, naked_pocs, max_pain, oi, gamma]
+      new: [auction_state, er, er_pctile, lvn_decision_price, development_state, bars_seen, confirmed]
+    params:
+      CONTEXT_LEVEL_TOL_PTS: {value: 10, method: fixed_points, provisional: true}
+      CONTEXT_BAND_PTS: {value: 10, method: fixed_points, provisional: true,
+        note: "Recurrence counts only within this band of the original price. Without it, absorption at two different prices increments one counter and confirms a process that never happened."}
+      ER_IMBALANCE_PCTILE: {value: 65, method: percentile, provisional: true}
+      ER_BALANCE_PCTILE: {value: 35, method: percentile, provisional: true,
+        note: "The gap between 35 and 65 is deliberately left UNDEFINED. An auction that is neither clearly rotating nor clearly travelling is not a state to trade on."}
+      STALE_BARS: {value: 10, method: bars}
+    entry_rule: |
+      # A GATE, not an entry. Runs BEFORE the ECS is computed.
+      context_ok = auction_state_permits(trade_direction)
+                   and at_matching_level(signal_price, trade_direction)
+                   and development_state == CONFIRMED
+      if not context_ok: NO_TRADE, name the failing test, DO NOT compute ECS
+    exit_rule: "n/a - gate."
+    options_translation:
+      side: "None. Permits or refuses; never generates direction."
+      strike: "n/a"
+    regime_filter:
+      - "BALANCE refuses long premium outright. A high-conviction signal inside a balanced range is a high-conviction signal to do nothing."
+      - "TRANSITION (B-shape) permits trades ONLY at lvn_decision_price."
+      - "UNDEFINED refuses new entries: 09:15 to ~09:45 and anything matching no rule. Before maturity >= 0.25 the early machine (Indicators 6.7.4) decides from prior-day value."
+      - "Direction relative to the auction follows each strategy's declared auction_relation (Execution 3.A.1b): WITH trades the imbalance's direction; AGAINST needs confirmed exhaustion-type evidence at a level and |vwap_z| >= 2."
+    claimed_edge: {win_rate: null, mean_r: 0.30, note: "Claimed as an increment over entries taken on confirmed signals WITHOUT the gate."}
+    sample_target: 349
+    falsification: >
+      SHADOW-LOG every signal the gate rejected, with what the trade would have
+      done. RETIRE if rejected signals would have performed as well as taken ones
+      over 349 instances. The expected failure mode if this is wrong is that the
+      gate removes winners and losers in equal proportion - cutting trade count
+      without improving expectancy - which is visible in the shadow log and
+      should be CHECKED AT 100 instances rather than waiting for 349.
+    notes: >
+      The reduction in candidates is the point, not a side effect. A detector
+      firing 40 times a session produces 40 entry candidates without this gate
+      and perhaps three confirmed processes with it. The detectors were never
+      meant to be entry triggers; treating each firing as actionable is the
+      fastest route to the scalping machine the mandate forbids.
+      An over-tight gate is INVISIBLE from inside the system - it looks exactly
+      like a quiet market - so signals_fired, signals_confirmed,
+      context_rejections by failing test, and entries_taken are published every
+      session. Above 95% rejection means the gate is too tight or the detectors
+      too loose; below 50% means it is not working. Zero entries for five
+      consecutive sessions goes to the owner.
+
+  # --------------------------------------------------------------------------
+  # Added 2026-11-27 — style coverage (momentum, mean reversion, trend following,
+  # breakout) and the runner exit. Each consumes a trial; N was 28, and is 29 after opt_writer_squeeze (2026-11-28).
+  # --------------------------------------------------------------------------
+
+  - id: tf_trend_pullback
+    name: "Trend pullback continuation"
+    family: trend_following
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Baltussen, Da, Lammers & Martens (2021), 'Hedging demand and market intraday momentum', Journal of Financial Economics 142(1)"
+        finding: "Market intraday momentum across 60+ futures, 1974-2020, linked to short-gamma hedging that trades in the direction of the move."
+      - cite: "Options Desk S2 (trend pullback); Execution Desk §15 (swing structure, effort asymmetry)"
+        finding: "Pullbacks inside a trend on lower effort than the impulse are profit-taking, not reversal."
+    mechanism: >
+      In an established intraday trend, the participants driving it are still positioned.
+      A pullback on less volume and delta than the impulse is the trend pausing, not
+      ending. Entering as the pullback resumes buys the trend at a better price with a
+      structural stop under the pullback, which is a far better R than chasing the impulse.
+    inputs:
+      available: [trend_state, auction_state, vwap, vwap_slope, vwap_z, swing_points, effort_asymmetry, absorption, stacked_imbalance, atr]
+      new: []
+    params:
+      PB_MAX_EFFORT_RATIO: {value: 0.60, method: ratio, provisional: true, note: "Execution §15.4 PULLBACK_VOL_RATIO / PULLBACK_DELTA_RATIO. Reuse, do not redefine."}
+      PB_ZONE: {value: "VWAP to +1 sigma band, or the last confirmed swing, or an HVN", method: rule}
+    entry_rule: |
+      long_ce = trend_state == UPTREND and auction_state == IMBALANCE_UP and vwap_slope > 0
+                and price pulled back into PB_ZONE within CONTEXT_LEVEL_TOL_PTS
+                and pullback volume and |delta| <= PB_MAX_EFFORT_RATIO x the impulse's
+                and a CONFIRMED absorption or stacked buy imbalance at the pullback level
+                and a 1-minute close back above the pullback's first lower high
+      long_pe = mirror
+    exit_rule: >
+      Structural stop beyond the pullback extreme, floored at d_noise. Standard exits; scale
+      out at 2R and hand the remainder to the runner trail. A close beyond the pullback
+      extreme is a structure break and exits (Execution §15.9).
+    options_translation:
+      side: "CE in an uptrend, PE in a downtrend"
+      strike: "delta 0.50-0.60"
+      time_stop_min: 40
+      min_target_pts: 15
+    regime_filter:
+      - "Requires auction_state IMBALANCE in the trade direction (WITH)."
+      - "Blocked when TREND_ENGINE_OFFLINE or STRUCTURE_INDETERMINATE."
+    claimed_edge: {win_rate: 0.45, mean_r: 0.30}
+    sample_target: 349
+    falsification: >
+      RETIRE if the expectancy lower bound is at or below zero at 349 trades, or if
+      shadow-logged pullbacks with effort ratio ABOVE 0.60 perform as well as those below it
+      — the effort condition is the mechanism, and if it does not separate, nothing is left.
+
+  - id: mr_vwap_extension_reversion
+    name: "Stretched move reverting toward VWAP after confirmed exhaustion"
+    family: mean_reversion
+    tier: HYPOTHESIS
+    auction_relation: AGAINST
+    literature:
+      - cite: "Grant, Wolf & Yu (2005), 'Intraday price reversals in the US stock index futures market: A 15-year study', Journal of Banking and Finance 29(5)"
+        finding: "Highly significant intraday reversals following large price changes at the open, 1987-2002. The paper also weighs transaction costs; treat the profitability of a futures reversal as unproven for a long option."
+      - cite: "orderflow_knowledge early_reversal_detection; primitives absorption, exhaustion, bar_delta_divergence, trapped_trader"
+        finding: "Reversal build-up is visible in flow before price turns."
+    mechanism: >
+      A move stretched two or more standard deviations from session VWAP has used up its
+      aggressive participants. When it stalls at a level with confirmed exhaustion or
+      absorption, responsive participants pull price back toward value. For a long option
+      this works only because the stretch makes the distance back to VWAP large by
+      construction, so the move can clear costs and theta. A small stretch reverting is a
+      scalp and is refused.
+    inputs:
+      available: [vwap, vwap_sigma, vwap_z_live, exhaustion, absorption, bar_delta_divergence, trapped_trader, published_levels, adx]
+      new: []
+    params:
+      MR_MIN_Z: {value: 2.0, method: ratio, provisional: true, note: "Equals RESPONSIVE_MIN_Z, Execution §3.A.1b"}
+      MR_MAX_ADX: {value: 30, method: fixed_points, provisional: true, note: "Same threshold as orderflow_knowledge divergence_in_strong_trend. In a runaway trend stretches stretch further."}
+    entry_rule: |
+      stretched_up = live vwap_z >= MR_MIN_Z
+      long_pe = stretched_up
+                and CONFIRMED exhaustion or absorption AT a matching level (resistance)
+                and at least one of: bar_bear_divergence, trapped_buyers, upside sweep
+                and distance(price, VWAP) >= max(MIN_TARGET_PTS, 1.5 x stop distance)
+                and adx < MR_MAX_ADX
+      long_ce = mirror below VWAP
+    exit_rule: >
+      Stop beyond the stretch extreme, floored at d_noise. Reaching VWAP completes this
+      thesis: close there UNLESS a fresh ECS for the same direction clears ECS_MIN_eff at
+      that moment, in which case normal management and the runner trail take over. This is
+      the one registered strategy whose reference target is also its thesis completion.
+    options_translation:
+      side: "PE after an upside stretch, CE after a downside stretch"
+      strike: "delta 0.45-0.60"
+      time_stop_min: 25
+      min_target_pts: 15
+    regime_filter:
+      - "AGAINST relation: IMBALANCE against the trade, or TRANSITION at the LVN, with the §3.A.1b requirements."
+      - "Blocked in BALANCE (the Context Gate refuses long premium there)."
+      - "Blocked once the gamma sign is validated and the regime is strongly NEGATIVE (moves amplify, not revert)."
+    claimed_edge: {win_rate: 0.45, mean_r: 0.30}
+    sample_target: 349
+    retrospective_test: >
+      Partly measurable from the 1-minute archive before any trade: how often a stretch of
+      vwap_z >= 2 that stalls for 3 bars returns to VWAP within the session time left,
+      against stretches that do not stall. Run it with the other retrospective tests (M3).
+    falsification: >
+      RETIRE if the expectancy lower bound is at or below zero at 349 trades, or if
+      stretches WITH confirmed exhaustion revert no more often than stretches without it.
+
+  - id: exit_runner_trail
+    name: "Tiered volatility trail on the runner after the 2R scale-out"
+    family: exit_rule
+    tier: HYPOTHESIS
+    auction_relation: NOT_AN_ENTRY
+    literature:
+      - cite: "Chuck LeBeau, exit design (profit-protection and profit-maximising exits): tighten from about twice the initial risk or four ATRs; the bigger the profit, the tighter the exit"
+        finding: "Practitioner standard, not a peer-reviewed result."
+      - cite: "Kaminski & Lo (2014), 'When do stop-loss rules stop losses?', Journal of Financial Markets 18"
+        finding: "Under a random walk a stop-loss rule always lowers expected return; with positive serial correlation it can add value. A trail helps exactly when the move is persistent."
+    mechanism: >
+      A trend that has paid 2R is, by selection, a persistent move. A volatility-scaled trail
+      hung from the best close keeps the position while the move persists and gives back a
+      bounded amount when it ends, tightening as the open profit grows so a large gain cannot
+      round-trip.
+    rule: "Execution §8.6A"
+    claimed_edge: {mean_r: 0.30, note: "Per runner, against original stop plus judgement exits only"}
+    sample_target: 349
+    falsification: >
+      Shadow-log both arms on every runner. RETIRE the trail (keep judgement exits only) if
+      it does not add at least 0.3R per runner over 349 runners. Runners are a subset of
+      trades, so this takes the longest of any entry here — check at 100 and report.
+
+  # --------------------------------------------------------------------------
+  # Added 2026-11-28 — writer positioning (Options §4.11) and IV walls (§4.12).
+  # One new trigger; every other use goes through existing inputs. N is now 29.
+  # --------------------------------------------------------------------------
+
+  - id: opt_writer_squeeze
+    name: "Writer squeeze ahead of a wall break"
+    family: options
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    literature:
+      - cite: "Bollen & Whaley (2004), 'Does net buying pressure affect the shape of implied volatility functions?', Journal of Finance 59(2)"
+        finding: "Changes in implied volatility are directly related to net buying pressure from public order flow - the basis for reading who is the aggressor from IV relative to ATM."
+      - cite: "Garleanu, Pedersen & Poteshman (2009), 'Demand-Based Option Pricing', Review of Financial Studies 22(10)"
+        finding: "Demand pressure in an option raises its price in proportion to the variance of its unhedgeable part."
+    mechanism: >
+      Writers who sold calls at a strike above price are short gamma there. When price
+      approaches and their premium rises well above their average entry, they buy back.
+      Buying back lifts the option's IV (covering is buying pressure) and unwinds their
+      delta hedges, which is buying in the underlying. The forced flow arrives before the
+      wall breaks; the break, when it comes, is the payoff. Mirror for put writers.
+    inputs:
+      available: [oi, oich, iv, vega, mid, cvd, auction_state, expected_move]
+      new: [writer_inventory_Q_w, writer_cost_basis_C_w, writer_stress, cover_rate, iv_rel_change, nwb]
+    params:
+      STRESS_HIGH: {value: 0.30, method: ratio, provisional: true, note: "Premium 30% above writers' average entry"}
+      COVER_MIN: {value: 0.05, method: ratio, provisional: true, note: "Share of writer inventory bought back within OI_WINDOW_MIN"}
+      SQZ_DIST_EM: {value: 0.5, method: ratio, provisional: true, note: "Wall within half the holding-period expected move"}
+    entry_rule: |
+      wall    = writer_wall_call                    (Options 4.11.4)
+      long_ce = stress(wall) >= STRESS_HIGH
+                and cover_rate(wall) >= COVER_MIN and iv_rel_change(wall) > 0     covering, not buyers leaving
+                and 0 < wall - price <= SQZ_DIST_EM x EM_for_holding_period
+                and nwb > 0 and cvd_slope > 0
+      long_pe = mirror on writer_wall_put
+    exit_rule: >
+      Standard exit stack; scale out at 2R; runner trail. Thesis failure: writers re-add at
+      the wall (WRITING with iv_rel_change < 0) -> exit. A 1-minute close back below the
+      entry swing is a structure break and exits.
+    options_translation:
+      side: "CE when call writers are squeezed, PE when put writers are"
+      strike: "delta 0.50-0.65; never the wall strike itself (its IV is being lifted by the covering)"
+      time_stop_min: 30
+      min_target_pts: 20
+    regime_filter:
+      - "Requires auction_state IMBALANCE in the trade direction, or TRANSITION at the LVN (WITH)."
+      - "Blocked when OI is older than OI_STALE_MIN or SMILE_UNFIT (iv_rel_change unreliable)."
+      - "Blocked on expiry day after EXPIRY_CUTOFF_TIME."
+    claimed_edge: {mean_r: 0.30, note: "Against matched wall approaches without writer stress"}
+    sample_target: 349
+    falsification: >
+      Retrospective first (M3), from stored chain snapshots: forward 15- and 30-minute
+      underlying returns after WRITERS_SQUEEZED at the nearest wall versus matched
+      approaches without stress. No separation -> RETIRE before paper. Live: RETIRE if it
+      does not beat opt_oi_wall_break entries on the same levels by 0.2R over 349 trades.
+
+  # --------------------------------------------------------------------------
+  # STYLE COVERAGE — the four classic quant styles, and where each lives
+  # --------------------------------------------------------------------------
+  # momentum:        seas_intraday_momentum, flow_jump_followthrough,
+  #                  flow_ofi_thin_book, Options S1 (momentum breakout),
+  #                  opt_writer_squeeze (writers' forced covering)
+  # mean_reversion:  mr_vwap_extension_reversion, fp_delta_divergence_reversal,
+  #                  conf_absorption_at_naked_poc, vp_naked_poc_magnet (as a
+  #                  target), book setups imbalance_at_extreme, divergence_reversal,
+  #                  trapped_reversal, sweep_reversal
+  # trend_following: tf_trend_pullback, exit_trend_continuation, exit_runner_trail,
+  #                  Options S2 (trend pullback)
+  # breakout:        opt_oi_wall_break, vp_value_area_acceptance, vp_ib_extension,
+  #                  book setup retest_entry; EXCLUDED: unfiltered_breakout
+  #                  (Nifty ORB, 806 sessions, all nine variants losing)
+  # Every style is gated identically: Context Gate, ECS, EV, anti-scalping, Risk.
+  # A style is a label for coverage, never a reason to relax a gate.
+
+# ============================================================================
+# NEGATIVE REGISTRY — conditions under which the fund does not buy premium
+#
+# These carry as much weight as the strategies. Several are backed by stronger
+# evidence than anything in the positive registry, because a documented loss is
+# a cleaner result than a documented gain.
+# ============================================================================
+exclusions:
+
+  - id: unfiltered_breakout
+    rule: "No entry on a range or value-area break without the acceptance test in vp_value_area_acceptance."
+    evidence: >
+      Nifty opening-range breakout, 806 sessions January 2023 to May 2026, nine
+      variants across spot and option signals, ITM4 and OTM4 strikes, five exit
+      rules each. ALL NINE LOST, from Rs 70,676 to Rs 2,00,213 per lot. Win
+      rates 14-34%. The most popular variant: 806 trades, 25% win rate,
+      Sharpe -1.39. It lost in 2023, 2024, 2025 and January-May 2026. Exits
+      fitted on 2023-24 and tested on 2025-26 lost on all eight variants.
+      Without a trailing exit, 83% of trades closed back inside the range.
+    source_caveat: >
+      The study is commercial marketing for a paid course and its scoring
+      system is proprietary. Treat the rupee magnitudes as indicative. The
+      consistency across nine variants, four years and two signal sources is
+      the part that is hard to explain away, and it agrees with the general
+      finding that most breakouts fail.
+    strength: strong
+
+  - id: expiry_day_long_premium
+    rule: "No new long premium on expiry day after EXPIRY_CUTOFF_TIME (14:00 IST), and none at any time on expiry day when price sits within EXPIRY_PIN_TOL_PTS of max_pain."
+    evidence: >
+      Theta on expiry day is the dominant term in an option's price and the
+      Options Desk already caps theta_pct at 25% for same-day holds, a cap
+      expiry-day options routinely exceed. Separately, Ni, Pearson & Poteshman
+      (2005) document price clustering at high-open-interest strikes on
+      expiration dates. Pinning means low realized movement, which is the one
+      thing a long option cannot survive.
+    operational_note: >
+      Nifty weekly expiry is TUESDAY, and monthly is the last Tuesday. NSE
+      moved it from Thursday in September 2025. Bank Nifty weeklies were
+      discontinued in November 2024 following SEBI's limit on weekly index
+      options, leaving Nifty 50 as NSE's only weekly. Sensex weeklies on BSE are
+      Thursday. If expiry falls on a holiday it moves to the previous trading
+      day. This RESOLVES Options Desk assumption V2 as of this compile date, but
+      V2's instruction stands unchanged and is more important than the fact:
+      READ THE EXPIRY FROM THE API's date and expiry fields and the symbol
+      master. NEVER HARDCODE A WEEKDAY. This schedule has changed twice in two
+      years and will change again.
+    strength: strong
+
+  - id: balanced_profile_long_premium
+    rule: "No long premium on a D-shaped balanced profile day unless the entry is a break that also clears the previous session's value area."
+    evidence: "orderflow_knowledge market_adaptations classifies D-shaped days as hostile to long options. A two-sided rotational auction produces mean reversion, and long options need directional travel exceeding the premium paid."
+    strength: moderate
+
+  - id: high_vrp_entry
+    rule: "Halve size when VRP sits above its 75th percentile; see opt_vrp_timing."
+    evidence: "Carr & Wu (2009); Bollerslev, Tauchen & Zhou (2009). Implied variance exceeds subsequent realized variance persistently and materially. The fund is always on the paying side."
+    strength: strong
+
+  - id: high_iv_percentile_entry
+    rule: "Block new long premium above the 80th IV percentile, except for jump-driven entries where IV expansion is the thesis."
+    evidence: "Index IV mean-reverts; a long position entered at high IV is positioned against that reversion on its vega leg."
+    strength: moderate
+
+  - id: scalping_drift
+    rule: "Any strategy whose realized median hold falls below MIN_TIME_STOP_MIN, or whose realized median target falls below MIN_TARGET_PTS, is suspended pending review regardless of its profitability."
+    evidence: >
+      A mandate constraint, not an empirical one. The fund is a day-trading
+      system and not a scalping machine. Enforced by the Execution Desk
+      anti-scalping gate and its drift monitor, and by the Risk Desk escalation
+      path. A profitable strategy that drifts into scalping is still suspended:
+      the constraint is the owner's, and profitability does not override it.
+    strength: mandate
+
+  - id: unavailable_structures
+    rule: "Any strategy requiring a short leg, a spread, written premium, or delta-hedged gamma is not registrable."
+    evidence: >
+      Hard constraint. This excludes most of the institutional volatility
+      literature, including dispersion trading, variance swap replication,
+      gamma scalping, calendar and diagonal structures, risk reversals, and
+      every form of premium selling. Agents will encounter these constantly in
+      the literature; they are out of scope and no amount of expected value
+      makes them registrable.
+    strength: mandate
+
+# ============================================================================
+# BASELINES — what every strategy must beat
+# ============================================================================
+baselines:
+
+  - id: baseline_do_nothing
+    description: "Zero trades, zero cost, zero return."
+    purpose: >
+      The honest comparator. A strategy with positive expectancy before costs
+      and negative after it loses to doing nothing, and the Execution Desk's
+      MIN_GAIN_COST_MULT of 5.0 exists to enforce that comparison at the point
+      of entry rather than in a monthly review.
+
+  - id: baseline_designated_reduced_size
+    description: >
+      Per the owner's instruction, if strict gates leave zero strategies at LIVE
+      the fund runs a designated baseline at reduced size rather than halting.
+    selection: >
+      The designated baseline is the highest lower-confidence-bound strategy at
+      PAPER tier, sized at BASELINE_SIZE_MULT (default 0.25) of normal. It is
+      NOT the highest mean-R strategy: LCB ranking is what prevents a strategy
+      with 15 trades and a lucky 0.50R average from being chosen over one with
+      100 trades and 0.30R. Strategies Desk Section 10.3 has the worked example
+      where LCB ranks the latter higher (-0.016 against +0.100).
+    note: >
+      This baseline exists so that an empty LIVE roster does not mean an idle
+      fund, but it is explicitly a reduced-conviction mode. It is not evidence
+      and it does not accumulate promotion credit at full weight.
+
+# ============================================================================
+# PROMOTION PATH
+# ============================================================================
+promotion:
+  idea_to_hypothesis:
+    - "A stated mechanism in terms of participant behaviour, not a correlation."
+    - "Every input mapped to a field that exists or has a named owner and a build task."
+    - "A falsification criterion written before the first trade."
+    - "A sample target derived from the claimed effect size by the arithmetic in `sample_size`."
+
+  hypothesis_to_paper:
+    - "Where the falsification criterion is retrospectively measurable, that measurement RUN FIRST and passed. Seven entries in this registry can be falsified from existing data before a single trade: flow_queue_imbalance, flow_vpin_expansion, vp_lvn_traversal, fp_unfinished_auction_return, seas_intraday_momentum, opt_vrp_timing, opt_iv_percentile_entry. Run all seven before paper trading anything."
+    - "Positive expectancy on the TRAIN partition after full costs."
+    - "No look-ahead: confirmed by the Training Desk's partition audit."
+
+  paper_to_live:
+    - "Sample target reached on out-of-sample PAPER trades."
+    - "p-value clearing the Benjamini-Hochberg threshold at the registry's full trial count, which is 29 (23 registry + 6 book setups): p <= 0.00345 for the top rank."
+    - "Sharpe exceeding 2.059 x SD(SR), with SD(SR) estimated from the fund's own trade distribution and not from theory, per `sample_size.multiple_testing`."
+    - "Single-use TEST partition passed. Once spent, it cannot be reused for this strategy under any circumstances."
+    - "Owner acknowledgement, for the first three months of live operation."
+
+  retirement_triggers:
+    - "Falsification criterion met."
+    - "Rolling 60-trade expectancy negative while the strategy is LIVE."
+    - "Realized hold or target drifting below the anti-scalping floors."
+    - "An input field becoming unavailable or changing definition, which invalidates the record rather than merely pausing it."
+
+# ============================================================================
+# OPEN QUESTIONS — resolve before the affected strategies trade
+# ============================================================================
+open_questions:
+
+  tick_regime:
+    question: "Is Nifty futures a large-tick or small-tick instrument in the Gould-Bonart sense?"
+    why_it_matters: >
+      Their out-of-sample AUC for best-quote queue imbalance was 0.752-0.805 for
+      large-tick instruments and only 0.581-0.642 for small-tick, with fitted
+      slopes of 2.03-2.73 against 0.50-0.85. That is the difference between a
+      usable signal and noise, and it decides whether flow_queue_imbalance is
+      ever traded. It also tells the fund whether to weight best-quote imbalance
+      or multi-level OFI more heavily in F_book generally, which affects three
+      other strategies.
+    diagnostic: >
+      Over 20 sessions measure (a) the share of time the spread is exactly one
+      tick, and (b) the median best-queue size relative to typical one-minute
+      traded volume. Large-tick behaviour means the spread is pinned at one tick
+      most of the time with long queues. Nifty's tick is 0.05 on a level near
+      25,000, which is a very small RELATIVE tick and argues for small-tick
+      classification, but relative tick size is not the operative test and the
+      instrument is liquid enough that the spread may well be pinned. Measure
+      it; do not reason about it.
+    blocks: [flow_queue_imbalance]
+    cost: "20 sessions of already-collected depth data. No trades."
+
+  rv_estimator:
+    question: "Is the Options Desk's realized volatility a range-based estimator or close-to-close?"
+    why_it_matters: >
+      Close-to-close RV on intraday data understates true volatility because it
+      discards the path. That would systematically overstate VRP = IV - RV and
+      bias opt_vrp_timing toward blocking trades that are fairly priced. Use
+      Yang-Zhang, or Garman-Klass if the overnight gap is handled separately.
+    blocks: [opt_vrp_timing]
+    cost: "One code review."
+
+  gamma_sign:
+    question: "Is the fund's computed gamma exposure sign convention correct?"
+    why_it_matters: "A gate on an inverted sign gives exactly the wrong answer every time. v3 is already held at 0 in Options Desk level scoring for this reason."
+    blocks: [opt_gamma_regime]
+    cost: "One worked example with known positioning."
+
+  expired_symbols:
+    question: "Does the Fyers Prime plan return data for EXPIRED option symbols? (Options Desk assumption V10.)"
+    why_it_matters: >
+      The entire IV backfill depends on it, and through that opt_vrp_timing and
+      opt_iv_percentile_entry. Symbol-string construction for expired contracts
+      is the likely obstacle.
+    blocks: [opt_vrp_timing, opt_iv_percentile_entry]
+    cost: "One test request. Five minutes. Still outstanding."
+
+# ============================================================================
+# EXPECTED SURVIVAL — the honest number
+# ============================================================================
+expected_survival:
+  registered: 23
+  plus_book_setups: 6
+  total_trials: 29
+
+  expectation: >
+    Two to four of these twenty-nine will reach LIVE. That is not pessimism; it
+    is what the multiple-testing arithmetic implies. With 29 trials, the best
+    performer will show a Sharpe about 2.06 standard deviations above zero from
+    noise alone, and the Benjamini-Hochberg threshold at q = 0.10 requires the
+    top-ranked strategy to clear p <= 0.00345.
+
+  likely_failures_and_why:
+    - "flow_queue_imbalance — expected to retire WITHOUT TRADING on the tick-regime diagnostic. A one-step-ahead predictor also conflicts with a no-scalping mandate."
+    - "flow_vpin_expansion — the Andersen-Bondarenko critique is specific, well-targeted, and more likely right than wrong."
+    - "opt_gamma_regime — most likely measuring a US dealer-intermediated market structure that India's far more retail-driven options market does not share."
+    - "seas_intraday_momentum — published replications show the effect flat on its home instrument after 2013; a decade-later transfer to a different market is a weak prior."
+    - "vp_ib_extension — the same family of claim as the strategy that lost across 806 Nifty sessions and nine variants."
+
+  where_the_edge_is_most_likely:
+    - "conf_absorption_at_naked_poc — the only entry whose mechanism combines two independent sources of evidence at one price, and the fund's own architecture is built to see it."
+    - "vp_value_area_acceptance — the only entry with a MEASURED negative baseline to beat, which makes the test unusually honest."
+    - "opt_vrp_timing — not an edge but a cost reduction, and cost reduction is the most reliable improvement available to a fund that buys premium exclusively."
+    - "fp_unfinished_auction_return — testable from the backfill before any capital moves."
+
+  the_thing_to_remember: >
+    A registry of sixteen strategies where fourteen fail is a SUCCESS. The
+    failures are what make the survivors credible. A registry where twelve
+    succeed means the validation is broken, and that outcome should be treated
+    as a bug report against the Training Desk rather than good news.
