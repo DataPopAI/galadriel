@@ -5,6 +5,7 @@ description = "Galadriel: AI-managed Nifty 50 options-buying fund (long CE/PE on
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "psycopg[binary]>=3.2,<4",
     "pydantic>=2.9,<3",
     "pyyaml>=6.0.2,<7",
 ]
@@ -63,4 +64,5 @@ markers = [
     "golden: values copied from the specs",
     "replay: replays a recorded session",
     "chaos: fault injection",
+    "db: needs a disposable Postgres with pgvector (GALADRIEL_TEST_DSN)",
 ]

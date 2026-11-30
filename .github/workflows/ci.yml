@@ -33,6 +33,30 @@ jobs:
       - name: Tests
         run: uv run pytest
 
+  db:
+    # Phase 2: migrations apply from empty; mode immutability, append-only logs and access rules hold.
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: galadriel_ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: galadriel_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U galadriel_ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      GALADRIEL_TEST_DSN: postgresql://galadriel_ci:ci@127.0.0.1:5432/galadriel_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Database tests
+        run: uv run pytest -m db -v
+
   web:
     runs-on: ubuntu-24.04
     defaults:

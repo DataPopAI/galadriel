@@ -1,0 +1,342 @@
+"""Phase 2 database tests (BUILD_PLAN 2.1-2.7).
+
+Run against a disposable Postgres with pgvector: set GALADRIEL_TEST_DSN to a role that may create
+schemas and roles (CI uses a pgvector service container). The fixture wipes schema `galadriel`
+and the two Galadriel roles, then applies every migration from empty — which is itself the exit
+gate's first half. Skipped when GALADRIEL_TEST_DSN is not set.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+
+from tools import migrate
+
+DSN = os.environ.get("GALADRIEL_TEST_DSN")
+pytestmark = [pytest.mark.db, pytest.mark.skipif(not DSN, reason="GALADRIEL_TEST_DSN not set")]
+
+ROLES = ("galadriel_engine", "galadriel_gateway")
+
+
+def _wipe(conn: psycopg.Connection) -> None:
+    conn.execute("DROP SCHEMA IF EXISTS galadriel CASCADE")
+    for role in ROLES:
+        exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
+        if exists:
+            conn.execute(f"DROP OWNED BY {role}")
+            conn.execute(f"DROP ROLE {role}")
+
+
+@pytest.fixture(scope="module")
+def db() -> Iterator[psycopg.Connection]:
+    assert DSN
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        _wipe(conn)
+        log: list[str] = []
+        pending = migrate.run(DSN, apply_pending=True, out=log)
+        assert [m.version for m in pending] == list(range(1, len(migrate.discover()) + 1)), log
+        yield conn
+
+
+@pytest.fixture
+def tx(db: psycopg.Connection) -> Iterator[psycopg.Connection]:
+    """Each test runs in a transaction that is rolled back."""
+    db.execute("BEGIN")
+    try:
+        yield db
+    finally:
+        db.execute("ROLLBACK")
+
+
+def _insert_trade(c: psycopg.Connection, trade_id: str = "T-20261201-001", mode: str = "PAPER", **over: Any) -> None:
+    row: dict[str, Any] = {
+        "trade_id": trade_id,
+        "mode": mode,
+        "fill_model": "PAPER_V1" if mode == "PAPER" else None,
+        "trade_group_id": f"G-{trade_id}",
+        "session_date": dt.date(2026, 12, 1),
+        "session_type": "NORMAL",
+        "strategy_id": "opt_oi_wall_break",
+        "strategy_version": 1,
+        "decision_id": f"D-{trade_id}",
+        "symbol": "NSE:NIFTY26DEC25500CE",
+        "option_type": "CE",
+        "strike": 25500,
+        "expiry": dt.date(2026, 12, 29),
+        "lots": 2,
+        "lot_size": 65,
+        "quantity": 130,
+        "entry_ts": dt.datetime(2026, 12, 1, 10, 42, tzinfo=dt.UTC),
+        "entry_price": 148.05,
+        "config_hash": "0" * 64,
+    }
+    row.update(over)
+    cols = ", ".join(row)
+    vals = ", ".join(["%s"] * len(row))
+    c.execute(f"INSERT INTO galadriel.trade_log ({cols}) VALUES ({vals})", list(row.values()))
+
+
+def _raises(c: psycopg.Connection, sql: str, needle: str, params: tuple[Any, ...] = ()) -> None:
+    c.execute("SAVEPOINT s")
+    with pytest.raises(psycopg.Error) as exc:
+        c.execute(sql, params)
+    c.execute("ROLLBACK TO SAVEPOINT s")
+    assert needle in str(exc.value), str(exc.value)
+
+
+# --- migrations -----------------------------------------------------------------------------
+
+
+def test_second_run_is_a_no_op(db: psycopg.Connection) -> None:
+    assert DSN
+    log: list[str] = []
+    assert migrate.run(DSN, apply_pending=True, out=log) == []
+    assert log == [f"up to date ({len(migrate.discover())} migrations)"]
+
+
+def test_edited_migration_is_refused(db: psycopg.Connection, tmp_path: Path) -> None:
+    assert DSN
+    for f in migrate.MIGRATIONS.glob("*.sql"):
+        shutil.copy(f, tmp_path / f.name)
+    first = sorted(tmp_path.glob("0001_*.sql"))[0]
+    first.write_text(first.read_text(encoding="utf-8") + "\n-- edited\n", encoding="utf-8")
+    with pytest.raises(migrate.MigrationError, match="edited after it was applied"):
+        migrate.run(DSN, apply_pending=False, folder=tmp_path)
+
+
+def test_missing_applied_migration_is_refused(db: psycopg.Connection, tmp_path: Path) -> None:
+    assert DSN
+    for f in sorted(migrate.MIGRATIONS.glob("*.sql"))[:-1]:
+        shutil.copy(f, tmp_path / f.name)
+    with pytest.raises(migrate.MigrationError, match="missing from migrations"):
+        migrate.run(DSN, apply_pending=False, folder=tmp_path)
+
+
+def test_numbering_must_be_contiguous(tmp_path: Path) -> None:
+    (tmp_path / "0001_a.sql").write_text("SELECT 1;", encoding="utf-8")
+    (tmp_path / "0003_c.sql").write_text("SELECT 1;", encoding="utf-8")
+    with pytest.raises(migrate.MigrationError, match="contiguous"):
+        migrate.discover(tmp_path)
+
+
+# --- the exit gate: mode is immutable -----------------------------------------------------------
+
+
+def test_exit_gate_mode_trigger_rejects_an_update_of_mode(tx: psycopg.Connection) -> None:
+    _insert_trade(tx)
+    _raises(
+        tx,
+        "UPDATE galadriel.trade_log SET mode = 'LIVE', fill_model = NULL WHERE trade_id = 'T-20261201-001'",
+        "MODE_IMMUTABLE",
+    )
+    tx.execute(
+        "INSERT INTO galadriel.trade_reasons (trade_id, mode, entry_reason, scores_entry, regime_entry) "
+        "VALUES ('T-20261201-001', 'PAPER', 'break confirmed', '{}', '{}')"
+    )
+    _raises(tx, "UPDATE galadriel.trade_reasons SET mode = 'LIVE' WHERE trade_id = 'T-20261201-001'", "MODE_IMMUTABLE")
+
+
+def test_modes_land_in_separate_partitions(tx: psycopg.Connection) -> None:
+    _insert_trade(tx, "T-P", "PAPER")
+    _insert_trade(tx, "T-L", "LIVE")
+    paper = tx.execute("SELECT trade_id FROM galadriel.trade_log_paper").fetchall()
+    live = tx.execute("SELECT trade_id FROM galadriel.trade_log_live").fetchall()
+    assert paper == [("T-P",)]
+    assert live == [("T-L",)]
+
+
+def test_paper_needs_a_fill_model_and_live_has_none(tx: psycopg.Connection) -> None:
+    tx.execute("SAVEPOINT a")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert_trade(tx, "T-X", "PAPER", fill_model=None)
+    tx.execute("ROLLBACK TO SAVEPOINT a")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert_trade(tx, "T-Y", "LIVE", fill_model="PAPER_V1")
+
+
+def test_quantity_is_lots_times_lot_size(tx: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert_trade(tx, quantity=100)
+
+
+# --- append-only records ------------------------------------------------------------------------
+
+
+def test_closed_trade_is_frozen_and_trades_are_never_deleted(tx: psycopg.Connection) -> None:
+    _insert_trade(tx)
+    tx.execute(
+        "UPDATE galadriel.trade_log SET exit_ts = entry_ts + interval '25 minutes', exit_price = 228.00 "
+        "WHERE trade_id = 'T-20261201-001'"
+    )
+    _raises(tx, "UPDATE galadriel.trade_log SET net_pnl = 1 WHERE trade_id = 'T-20261201-001'", "TRADE_CLOSED")
+    _raises(tx, "DELETE FROM galadriel.trade_log WHERE trade_id = 'T-20261201-001'", "APPEND_ONLY")
+
+
+def test_entry_fields_cannot_change_on_an_open_trade(tx: psycopg.Connection) -> None:
+    _insert_trade(tx)
+    _raises(
+        tx,
+        "UPDATE galadriel.trade_log SET entry_price = 140 WHERE trade_id = 'T-20261201-001'",
+        "TRADE_ENTRY_IMMUTABLE",
+    )
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "decision_log",
+        "trade_events",
+        "mode_switch_log",
+        "terminal_log",
+        "llm_call_log",
+        "telegram_command_log",
+        "node_transitions",
+        "n_trials_ledger",
+        "partition_access_log",
+        "api_budget_log",
+        "preparation_report",
+        "history_request_log",
+    ],
+)
+def test_logs_are_append_only(tx: psycopg.Connection, table: str) -> None:
+    """Row edits are refused by a row trigger (proved on real rows elsewhere); TRUNCATE by a statement trigger."""
+    trig = tx.execute(
+        "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'galadriel' AND c.relname = %s AND t.tgname = 'append_only_rows'",
+        (table,),
+    ).fetchone()
+    assert trig == (1,), f"{table}: no append-only row trigger"
+    _raises(tx, f"TRUNCATE galadriel.{table}", "APPEND_ONLY")
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "trade_log",
+        "trade_log_paper",
+        "trade_log_live",
+        "trade_reasons_paper",
+        "trade_reasons_live",
+        "trade_events_paper",
+        "trade_events_live",
+        "mistake_log",
+    ],
+)
+def test_trading_tables_and_partitions_cannot_be_truncated(tx: psycopg.Connection, table: str) -> None:
+    _raises(tx, f"TRUNCATE galadriel.{table} CASCADE", "APPEND_ONLY")
+
+
+def test_partition_rows_cannot_be_deleted_directly(tx: psycopg.Connection) -> None:
+    _insert_trade(tx)
+    _raises(tx, "DELETE FROM galadriel.trade_log_paper", "APPEND_ONLY")
+
+
+def test_decision_log_rows_cannot_be_edited(tx: psycopg.Connection) -> None:
+    tx.execute(
+        "INSERT INTO galadriel.decision_log (decision_id, ts, session_date, action, failing_gate, scores, "
+        "switch_position, effective_mode, config_hash) VALUES ('D-1', now(), '2026-12-01', 'REFUSE', 'EV_MIN_R', "
+        "'{\"ecs\": 0.66}', 'LIVE', 'PAPER', %s)",
+        ("0" * 64,),
+    )
+    _raises(tx, "UPDATE galadriel.decision_log SET action = 'ENTER' WHERE decision_id = 'D-1'", "APPEND_ONLY")
+
+
+def test_n_trials_is_monotonic(tx: psycopg.Connection) -> None:
+    tx.execute("INSERT INTO galadriel.n_trials_ledger (n, hypothesis, origin) VALUES (1, 'h1', 'REGISTRY')")
+    tx.execute("INSERT INTO galadriel.n_trials_ledger (n, hypothesis, origin) VALUES (2, 'h2', 'REGISTRY')")
+    _raises(
+        tx,
+        "INSERT INTO galadriel.n_trials_ledger (n, hypothesis, origin) VALUES (4, 'h4', 'DISCOVERY')",
+        "N_TRIALS_MONOTONIC",
+    )
+
+
+def test_outbox_only_delivery_fields_change(tx: psycopg.Connection) -> None:
+    tx.execute("INSERT INTO galadriel.telegram_outbox (category, priority, text) VALUES ('TRADE', 1, 'entry')")
+    tx.execute("UPDATE galadriel.telegram_outbox SET attempts = 1, sent_ts = now(), telegram_message_id = 7")
+    _raises(tx, "UPDATE galadriel.telegram_outbox SET text = 'edited'", "OUTBOX_IMMUTABLE")
+
+
+# --- access (BUILD_PLAN 2.7) --------------------------------------------------------------------
+
+
+def test_every_table_has_rls_and_both_role_policies(db: psycopg.Connection) -> None:
+    rows = db.execute(
+        """
+        SELECT c.relname, c.relrowsecurity,
+               array(SELECT polname FROM pg_policy p WHERE p.polrelid = c.oid ORDER BY polname)
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'galadriel' AND c.relkind IN ('r', 'p')
+        """
+    ).fetchall()
+    assert len(rows) > 40
+    for name, rls, policies in rows:
+        assert rls, f"{name}: row-level security is off"
+        assert {"engine_all", "gateway_read"} <= set(policies), f"{name}: policies {policies}"
+
+
+def test_gateway_reads_but_cannot_write_trading_tables(tx: psycopg.Connection) -> None:
+    tx.execute("SET LOCAL ROLE galadriel_gateway")
+    tx.execute("SELECT count(*) FROM galadriel.trade_log").fetchone()
+    tx.execute("SAVEPOINT g")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        _insert_trade(tx)
+    tx.execute("ROLLBACK TO SAVEPOINT g")
+    tx.execute(
+        "INSERT INTO galadriel.telegram_command_log (from_id, chat_id, command, accepted) "
+        "VALUES (1, 1, '/status', true)"
+    )
+
+
+def test_engine_writes_trading_tables(tx: psycopg.Connection) -> None:
+    tx.execute("SET LOCAL ROLE galadriel_engine")
+    _insert_trade(tx)
+    assert tx.execute("SELECT count(*) FROM galadriel.trade_log").fetchone() == (1,)
+
+
+def test_public_has_no_access(tx: psycopg.Connection) -> None:
+    tx.execute("CREATE ROLE galadriel_probe NOLOGIN")
+    tx.execute("SET LOCAL ROLE galadriel_probe")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        tx.execute("SELECT 1 FROM galadriel.trade_log")
+
+
+# --- memory -------------------------------------------------------------------------------------
+
+
+def test_memory_support_counts_add_up_and_source_type_is_required(tx: psycopg.Connection) -> None:
+    _raises(
+        tx,
+        "INSERT INTO galadriel.memory_docs (doc_id, collection, title, body, source_type, status, support_n, "
+        "support_n_live, support_n_paper) "
+        "VALUES ('lesson-x', 'lessons', 't', 'b', 'FUND_EXPERIENCE', 'ACTIVE', 3, 1, 1)",
+        "check",
+    )
+    _raises(
+        tx,
+        "INSERT INTO galadriel.memory_docs (doc_id, collection, title, body, status) "
+        "VALUES ('lesson-y', 'lessons', 't', 'b', 'ACTIVE')",
+        "source_type",
+    )
+
+
+def test_memory_chunk_stores_a_vector_and_its_model(tx: psycopg.Connection) -> None:
+    tx.execute(
+        "INSERT INTO galadriel.memory_docs (doc_id, collection, title, body, source_type, status) "
+        "VALUES ('session-2026-12-01', 'sessions', 't', 'b', 'FUND_EXPERIENCE', 'ACTIVE')"
+    )
+    tx.execute(
+        "INSERT INTO galadriel.memory_chunks (doc_id, chunk_idx, content, embedding_model, embedding) "
+        "VALUES ('session-2026-12-01', 0, 'c', 'test-model', '[0.1,0.2,0.3]')"
+    )
+    row = tx.execute("SELECT embedding_model FROM galadriel.memory_chunks").fetchone()
+    assert row == ("test-model",)
