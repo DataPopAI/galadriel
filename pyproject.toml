@@ -55,7 +55,10 @@ ignore = [
 "shared/config/schema.py" = ["E501", "N815"]
 "engine/core/black76.py" = ["PLR0917"]
 "engine/plumbing/feeds.py" = ["PLR0917"]  # callback-wiring constructors
-"engine/plumbing/nodes.py" = ["PLR0917"]  # register(node_id, producer, kind, depends_on, family, fn)  # signatures mirror the Black-76 formula (kind, F, K, T, σ, r)
+"engine/plumbing/nodes.py" = ["PLR0917"]
+"engine/plumbing/backfill.py" = ["PLR0917"]  # signatures mirror the §2.3A / §2.6 formulas
+"engine/plumbing/history.py" = ["PLR0917"]
+"engine/plumbing/backfill_jobs.py" = ["E501"]  # SQL statements  # register(node_id, producer, kind, depends_on, family, fn)  # signatures mirror the Black-76 formula (kind, F, K, T, σ, r)
 
 [tool.mypy]
 python_version = "3.12"

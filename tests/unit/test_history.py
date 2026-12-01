@@ -1,0 +1,192 @@
+"""Phase 5 tests (BUILD_PLAN 5.1-5.2). Market values are real: copied from Fyers responses on 2026-12-02."""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+from typing import Any
+
+import pytest
+
+from engine.core import black76_price
+from engine.plumbing.backfill import (
+    carry_rate,
+    iv_for_day,
+    nearest_after,
+    parse_option,
+    rfr_series,
+    round_to_strike,
+    underlying_ref,
+    year_frac,
+)
+from engine.plumbing.budget import ApiBudget, Category, Limits, RateLimitGuard
+from engine.plumbing.history import Candle, HistoryClient, HistoryError, pages, parse_candles
+
+# Real responses (fno_historical_data, daily) for 26-29 Feb 2024.
+FEB_FUT = {
+    "candles": [
+        [1708905600, 22195.0, 22230.6, 22088.0, 22141.65, 119614],
+        [1708992000, 22120.0, 22229.3, 22095.1, 22203.05, 123409],
+        [1709078400, 22196.85, 22225.0, 21890.0, 21921.35, 147189],
+        [1709164800, 21902.0, 22029.95, 21843.0, 21982.8, 143145],
+    ],
+    "columns": ["timestamp", "open", "high", "low", "close", "volume"],
+    "resolution": "1D",
+    "s": "ok",
+    "schema_version": 1,
+    "symbol": "NSE:NIFTY24FEBFUT",
+}
+FEB_21900CE = {
+    "candles": [
+        [1708905600, 345.4, 366.65, 260.15, 290.5, 52690],
+        [1708992000, 265.0, 346.75, 245.7, 321.15, 123887],
+        [1709078400, 315.0, 343.0, 79.65, 96.15, 968774],
+        [1709164800, 85.0, 158.4, 18.3, 45.85, 9219055],
+    ],
+    "s": "ok",
+    "symbol": "NSE:NIFTY24FEB21900CE",
+}
+
+
+def test_parse_candles_and_daily_dates() -> None:
+    cs = parse_candles(FEB_FUT)
+    assert [c.trade_date for c in cs] == [dt.date(2024, 2, d) for d in (26, 27, 28, 29)]
+    assert cs[0].close == 22141.65
+    assert cs[0].volume == 119614
+    assert cs[0].oi is None
+
+
+def test_intraday_bars_take_their_ist_date() -> None:
+    c = Candle(1709091900, 1, 1, 1, 1, 0, None)  # first 1-minute bar of 28 Feb 2024
+    assert c.ist.time() == dt.time(9, 15)
+    assert c.trade_date == dt.date(2024, 2, 28)
+
+
+def test_parse_candles_refuses_an_error_response() -> None:
+    with pytest.raises(HistoryError, match="Invalid input"):
+        parse_candles({"code": -50, "message": "Invalid input", "s": "error"})
+
+
+def test_pages_respect_the_cap_and_cover_the_range() -> None:
+    ps = list(pages(dt.date(2024, 1, 1), dt.date(2024, 12, 31), 100))
+    assert ps[0] == (dt.date(2024, 1, 1), dt.date(2024, 4, 9))
+    assert all((b - a).days + 1 <= 100 for a, b in ps)
+    assert ps[-1][1] == dt.date(2024, 12, 31)
+    assert all(ps[i][1] + dt.timedelta(days=1) == ps[i + 1][0] for i in range(len(ps) - 1))
+    assert list(pages(dt.date(2024, 2, 1), dt.date(2024, 1, 1), 100)) == []
+
+
+class _Model:
+    """Stands in for FyersModel: returns canned responses and records the parameters it was given."""
+
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._responses = responses
+
+    def history(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(params)
+        return self._responses.pop(0) if self._responses else {"s": "ok", "candles": []}
+
+    fno_historical_data = history
+
+
+def test_client_paginates_logs_and_deduplicates() -> None:
+    model = _Model([FEB_FUT, FEB_FUT])
+    budget = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8)
+    logged: list[dict[str, Any]] = []
+    client = HistoryClient(
+        model, budget, RateLimitGuard(budget), {"minute": 100, "daily": 366}, logged.append, sleep=lambda s: None
+    )
+    cs = client.candles("NSE:NIFTY24FEBFUT", "1", dt.date(2024, 1, 1), dt.date(2024, 5, 1), "TEST", expired=True)
+    assert len(model.calls) == 2  # 122 days -> two 100-day pages
+    assert len(cs) == 4  # the same four bars twice, de-duplicated
+    assert [x["purpose"] for x in logged] == ["TEST", "TEST"]
+
+
+def test_client_backs_off_on_429_and_halts_on_a_second() -> None:
+    model = _Model([{"code": 429, "s": "error"}, FEB_FUT, {"code": 429, "s": "error"}])
+    budget = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8)
+    guard = RateLimitGuard(budget)
+    slept: list[float] = []
+    client = HistoryClient(model, budget, guard, {"minute": 100, "daily": 366}, sleep=slept.append)
+    assert len(client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")) == 4
+    assert guard.events == ["RATE_LIMIT_HIT"]
+    assert slept[-1] == 5.0
+    with pytest.raises(HistoryError, match="halted"):
+        client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")
+
+
+@pytest.mark.parametrize(
+    ("ticker", "expected"),
+    [
+        ("NSE:NIFTY24FEB21900CE", (21900.0, "CE")),
+        ("NSE:NIFTY24FEB17150PE", (17150.0, "PE")),
+        ("NSE:NIFTY26D0825850PE", (25850.0, "PE")),  # weekly code: YY + month code + DD
+        ("NSE:NIFTY26D0117550CE", (17550.0, "CE")),
+        ("NSE:NIFTY24FEBFUT", None),
+        ("NSE:BANKNIFTY24FEB46000CE", None),
+    ],
+)
+def test_parse_option_reads_strike_and_kind(ticker: str, expected: tuple[float, str] | None) -> None:
+    assert parse_option(ticker) == expected
+
+
+def test_nearest_after_and_rounding() -> None:
+    exp = [dt.date(2024, 2, 22), dt.date(2024, 2, 29), dt.date(2024, 3, 7)]
+    assert nearest_after(exp, dt.date(2024, 2, 29), strictly=True) == dt.date(2024, 3, 7)  # not on expiry day
+    assert nearest_after(exp, dt.date(2024, 2, 29), strictly=False) == dt.date(2024, 2, 29)
+    assert nearest_after(exp, dt.date(2024, 3, 8), strictly=True) is None
+    assert round_to_strike(22141.65, 50) == 22150
+
+
+def test_underlying_reference_per_expiry() -> None:
+    """Options §2.3A: futures when expiries coincide; spot within SPOT_REF_DAYS; else interpolated forward."""
+    d, fut_e = dt.date(2024, 2, 26), dt.date(2024, 2, 29)
+    assert underlying_ref(d, fut_e, 22100.0, 22141.65, fut_e, 1) == (22141.65, "FUT")
+    assert underlying_ref(d, dt.date(2024, 2, 27), 22100.0, 22141.65, fut_e, 1) == (22100.0, "SPOT")
+    ref, how = underlying_ref(dt.date(2024, 2, 1), dt.date(2024, 2, 8), 21700.0, 21800.0, fut_e, 1)
+    assert how == "FORWARD_INTERP"
+    assert ref == pytest.approx(21700.0 + 100.0 * 7 / 28)
+
+
+def test_carry_rate_and_trailing_median() -> None:
+    assert carry_rate(22141.65, 22100.0, 30 / 365) == pytest.approx(math.log(22141.65 / 22100.0) / (30 / 365))
+    assert carry_rate(0, 1, 1) is None
+    days = [dt.date(2024, 1, d) for d in (1, 2, 3, 4)]
+    e = dt.date(2024, 1, 31)
+    spot = dict.fromkeys(days, 21000.0)
+    fut = {
+        days[0]: ("F", 21100.0, e),
+        days[1]: ("F", 21110.0, e),
+        days[2]: ("F", 21090.0, e),
+        days[3]: ("F", 21100.0, dt.date(2024, 1, 10)),
+    }  # last: inside the min-days window, excluded
+    rows = rfr_series(days, spot, fut, window=2, min_days=10)
+    assert len(rows) == 4
+    assert rows[3].carry is None
+    c1, c2 = rows[1].carry, rows[2].carry
+    assert c1 is not None
+    assert c2 is not None
+    assert rows[3].rate == pytest.approx((c1 + c2) / 2)  # median of the last two valid
+
+
+def test_iv_inversion_on_real_closes_round_trips() -> None:
+    """NIFTY24FEB21900CE on 26 Feb 2024: close 290.50, February future 22141.65 (same expiry -> F)."""
+    fut = {c.trade_date: c for c in parse_candles(FEB_FUT)}
+    opt = {c.trade_date: c for c in parse_candles(FEB_21900CE)}
+    d, e = dt.date(2024, 2, 26), dt.date(2024, 2, 29)
+    t = year_frac(d, e)
+    r = 0.065
+    iv = iv_for_day("CE", opt[d], None, fut[d].close, None, 21900.0, t, r)
+    assert iv is not None
+    assert 0.05 < iv < 0.40
+    back = black76_price("CE", fut[d].close, 21900.0, t, iv, r)
+    assert back == pytest.approx(290.5, abs=1e-6)
+
+
+def test_a_stale_option_close_is_discarded() -> None:
+    prev = Candle(0, 1, 1, 1, 100.0, 0, None)
+    same = Candle(86400, 1, 1, 1, 100.0, 0, None)
+    assert iv_for_day("CE", same, prev, 22050.0, 22000.0, 22000.0, 3 / 365, 0.065) is None  # underlying moved
+    assert iv_for_day("CE", same, prev, 22000.0, 22000.0, 22000.0, 3 / 365, 0.065) is not None  # it did not
+    assert iv_for_day("CE", None, prev, 22000.0, 22000.0, 22000.0, 3 / 365, 0.065) is None

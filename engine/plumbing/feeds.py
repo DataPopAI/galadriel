@@ -12,6 +12,7 @@ each decoded message is recorded as JSON with its exchange time where it carries
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -291,7 +292,8 @@ class OrderFeed:
         self._sock.connect()
 
     def stop(self) -> None:
-        self._sock.close_connection()
+        with contextlib.suppress(AttributeError):  # the SDK joins a thread it never started
+            self._sock.close_connection()
 
     def _on_connect(self) -> None:
         self.stats.connected = True

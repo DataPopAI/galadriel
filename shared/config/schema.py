@@ -28,6 +28,7 @@ class SystemConfig(_Desk):
     EVENT_MAX_AGE_MS: int  # set; SYSTEM_ARCHITECTURE §3.A.3
     FYERS_APP_PROFILE: Literal['DEV', 'PROD'] | None  # secret; TG §0.1, §7
     FYERS_DATA_LIMITS: Mapping[str, Any]  # set; OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)
+    FYERS_HISTORY_MAX_DAYS: Mapping[str, float]  # set; Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify
     FYERS_PLAN: Literal['STANDARD', 'PRIME']  # set; M35; OPT §2.4
     FYERS_REDIRECT_URL: str  # set; TG §7
     FYERS_TRANSACTION_LIMITS: Mapping[str, Any] | None  # spec_gap; FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)
@@ -393,7 +394,10 @@ class OptionsConfig(_Desk):
     PRICE_SIGNIFICANCE: float | None  # derived; OPT §4.3, §11
     PROXIMITY_DECAY_PTS: float  # set; OPT §4.8, §11
     PULLBACK_INVALIDATION_PTS: float  # set; OPT §8, §11
+    RFR_MIN_DAYS_TO_EXPIRY: int  # provisional; Owner decision 2026-12-02: carry rate excluded when T is too small to be stable
+    RFR_WINDOW_SESSIONS: int  # provisional; Owner decision 2026-12-02: trailing median of the daily carry rate
     RISK_DESK_TIMEOUT_MS: int  # set; OPT §9.4, §11
+    RISK_FREE_RATE_METHOD: Literal['FUTURES_BASIS_MEDIAN']  # set; Owner decision 2026-12-02: derive from data (Options §2.6 'record the rate used'; no rate in the spec)
     RV_LONG_DAYS: int  # set; OPT §5.2, §11
     RV_SHORT_MIN: int  # set; OPT §5.2, §11
     S1_TIME_STOP_MIN: int  # set; OPT §8

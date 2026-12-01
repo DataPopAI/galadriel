@@ -32,6 +32,7 @@ system:
   FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
   FYERS_TRANSACTION_LIMITS: {value: null, unit: table, status: spec_gap, src: "FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)"}
   API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2"}
+  FYERS_HISTORY_MAX_DAYS: {value: {minute: 100, daily: 366}, unit: table, src: "Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify"}
   EVENT_MAX_AGE_MS: {value: 500, unit: ms, src: "SYSTEM_ARCHITECTURE §3.A.3"}
   EVENT_DROP_ALARM: {value: null, unit: count, status: spec_gap, src: "SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)"}
   ENGINE_LOOP_BUDGET_MS: {value: 200, unit: ms, src: "SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9"}
@@ -351,6 +352,9 @@ opt:
   IV_MIN_HISTORY_DAYS: {value: 20, unit: days, src: "OPT §2.6, §11"}
   IV_OUTLIER_SIGMA: {value: 3.0, unit: ratio, src: "OPT §3.3, §11"}
   IV_RICH_REJECT_Z: {value: 2.0, unit: ratio, status: provisional, src: "OPT §4.12.5, §6.5, §11"}
+  RISK_FREE_RATE_METHOD: {value: FUTURES_BASIS_MEDIAN, unit: enum, choices: [FUTURES_BASIS_MEDIAN], src: "Owner decision 2026-12-02: derive from data (Options §2.6 'record the rate used'; no rate in the spec)"}
+  RFR_WINDOW_SESSIONS: {value: 20, unit: sessions, status: provisional, src: "Owner decision 2026-12-02: trailing median of the daily carry rate"}
+  RFR_MIN_DAYS_TO_EXPIRY: {value: 10, unit: days, status: provisional, src: "Owner decision 2026-12-02: carry rate excluded when T is too small to be stable"}
   IV_SIG_FLOOR: {value: 0.25, unit: ratio, status: provisional, src: "OPT §4.11.1, §11"}
   IV_SKEW_HISTORY_DAYS: {value: 252, unit: days, src: "OPT §11"}
   IV_SNAPSHOT_SEC: {value: null, unit: s, status: spec_gap, src: "OPT §4.4, §5.1, §11"}
