@@ -619,3 +619,14 @@ def test_wilder_atr_converges_to_ta_lib() -> None:
         ours.update(h, lo, c)
     ref = talib.ATR(np.array(highs), np.array(lows), np.array(closes), timeperiod=14)
     assert ours.value == pytest.approx(float(ref[-1]), rel=1e-9)
+
+
+def test_replay_uses_the_last_meta_of_a_resumed_recording(tmp_path: Path) -> None:
+    from engine.plumbing.recorder import Recorder
+    from tools.ob_replay import _meta
+
+    for commit in ("old", "new"):  # two recorder runs append to one session directory
+        r = Recorder(tmp_path, "2026-12-02")
+        r.meta("data", 0, {"commit": commit, "future": {"ticker": "X"}})
+        r.close()
+    assert _meta(tmp_path / "2026-12-02")["commit"] == "new"

@@ -35,12 +35,17 @@ from shared.config import startup
 
 
 def _meta(session: Path) -> dict[str, Any]:
+    """The LAST session META: a recorder restarted mid-session appends to the same files and writes a
+    fresh META, which describes the contracts and hours the rest of the recording actually used."""
+    last: dict[str, Any] | None = None
     for rec in read_stream(session / "data.galrec"):
         if rec.kind is Kind.META:
             m = rec.json()
             if "future" in m:
-                return dict(m)
-    raise SystemExit("no session META with the future contract in data.galrec")
+                last = dict(m)
+    if last is None:
+        raise SystemExit("no session META with the future contract in data.galrec")
+    return last
 
 
 def _hours(meta: dict[str, Any], override: str | None) -> tuple[dt.time, dt.time]:
