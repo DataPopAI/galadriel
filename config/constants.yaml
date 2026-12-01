@@ -603,7 +603,8 @@ mem:
   CHUNK_OVERLAP_TOKENS: {value: 50, unit: tokens, src: "MEM §12"}
   CHUNK_TARGET_TOKENS: {value: 400, unit: tokens, src: "MEM §12"}
   CONTRADICTION_RESOLVE_RATIO: {value: 3.0, unit: ratio, src: "MEM §9.1, §12"}
-  EMBED_MODEL: {value: null, unit: str, status: spec_gap, src: "MEM §12"}
+  EMBED_MODEL: {value: text-embedding-3-small, unit: str, src: "MEM §1.4, §12; owner choice 2026-12-02 (xAI offers no embedding model)"}
+  EMBED_DIM: {value: 1536, unit: count, src: "MEM §1.1; dimension of EMBED_MODEL; migration 0008 fixes memory_chunks.embedding to it"}
   LESSON_MIN_SUPPORT: {value: 3, unit: count, src: "MEM §5.2, §12"}
   MAX_QUOTE_WORDS: {value: 50, unit: count, src: "MEM §7.5, §12"}
   MISTAKE_WINDOW_SESSIONS: {value: 10, unit: sessions, src: "MEM §6.2, §12"}

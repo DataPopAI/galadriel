@@ -23,6 +23,7 @@ class Secrets(BaseModel):
     FYERS_APP_ID: str | None = None
     FYERS_SECRET_ID: SecretStr | None = None
     XAI_API_KEY: SecretStr | None = None
+    OPENAI_API_KEY: SecretStr | None = None  # embeddings only (EMBED_MODEL); restricted project key
     TELEGRAM_BOT_TOKEN: SecretStr | None = None
     TELEGRAM_OWNER_USER_ID: str | None = None
     TELEGRAM_OWNER_CHAT_ID: str | None = None

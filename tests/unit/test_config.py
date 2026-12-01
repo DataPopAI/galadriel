@@ -76,6 +76,8 @@ def test_hash_changes_with_a_value() -> None:
         ("system.VETO_TTL_SEC", 120),
         ("system.FYERS_PLAN", "STANDARD"),
         ("tg.TG_TRANSPORT", "LONG_POLL"),
+        ("mem.EMBED_MODEL", "text-embedding-3-small"),  # owner choice; xAI has no embedding model
+        ("mem.EMBED_DIM", 1536),
     ],
 )
 def test_spec_values(key: str, expected: object) -> None:
@@ -128,7 +130,6 @@ def test_secrets_are_not_in_the_file() -> None:
 
 def test_spec_gaps_are_reported_not_invented() -> None:
     gaps = {c.key for c in load().spec_gaps()}
-    assert "mem.EMBED_MODEL" in gaps
     assert "opt.OI_UNIT" in gaps
     for c in load().spec_gaps():
         assert c.value is None

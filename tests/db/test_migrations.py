@@ -329,14 +329,49 @@ def test_memory_support_counts_add_up_and_source_type_is_required(tx: psycopg.Co
     )
 
 
-def test_memory_chunk_stores_a_vector_and_its_model(tx: psycopg.Connection) -> None:
-    tx.execute(
+def _memory_doc(c: psycopg.Connection) -> None:
+    c.execute(
         "INSERT INTO galadriel.memory_docs (doc_id, collection, title, body, source_type, status) "
         "VALUES ('session-2026-12-01', 'sessions', 't', 'b', 'FUND_EXPERIENCE', 'ACTIVE')"
     )
+
+
+def _vec(x: float) -> str:
+    return "[" + ",".join([str(x)] * 1536) + "]"
+
+
+def test_memory_chunk_stores_a_1536_vector_of_the_configured_model(tx: psycopg.Connection) -> None:
+    _memory_doc(tx)
     tx.execute(
         "INSERT INTO galadriel.memory_chunks (doc_id, chunk_idx, content, embedding_model, embedding) "
-        "VALUES ('session-2026-12-01', 0, 'c', 'test-model', '[0.1,0.2,0.3]')"
+        "VALUES ('session-2026-12-01', 0, 'c', 'text-embedding-3-small', %s)",
+        (_vec(0.01),),
     )
-    row = tx.execute("SELECT embedding_model FROM galadriel.memory_chunks").fetchone()
-    assert row == ("test-model",)
+    row = tx.execute("SELECT extensions.vector_dims(embedding), embedding_model FROM galadriel.memory_chunks").fetchone()
+    assert row == (1536, "text-embedding-3-small")
+
+
+def test_memory_refuses_another_model_or_dimension(tx: psycopg.Connection) -> None:
+    _memory_doc(tx)
+    _raises(
+        tx,
+        "INSERT INTO galadriel.memory_chunks (doc_id, chunk_idx, content, embedding_model, embedding) "
+        "VALUES ('session-2026-12-01', 0, 'c', 'other-model', %s)",
+        "memory_chunks_one_model",
+        (_vec(0.01),),
+    )
+    _raises(
+        tx,
+        "INSERT INTO galadriel.memory_chunks (doc_id, chunk_idx, content, embedding_model, embedding) "
+        "VALUES ('session-2026-12-01', 1, 'c', 'text-embedding-3-small', '[0.1,0.2,0.3]')",
+        "expected 1536 dimensions",
+    )
+
+
+def test_memory_has_the_hnsw_cosine_index(db: psycopg.Connection) -> None:
+    idx = db.execute(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'galadriel' AND indexname = 'memory_chunks_embedding_hnsw'"
+    ).fetchone()
+    assert idx is not None
+    assert "hnsw" in idx[0]
+    assert "vector_cosine_ops" in idx[0]

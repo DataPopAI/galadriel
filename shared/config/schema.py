@@ -596,7 +596,8 @@ class MemoryConfig(_Desk):
     CHUNK_OVERLAP_TOKENS: int  # set; MEM §12
     CHUNK_TARGET_TOKENS: int  # set; MEM §12
     CONTRADICTION_RESOLVE_RATIO: float  # set; MEM §9.1, §12
-    EMBED_MODEL: str | None  # spec_gap; MEM §12
+    EMBED_DIM: int  # set; MEM §1.1; dimension of EMBED_MODEL; migration 0008 fixes memory_chunks.embedding to it
+    EMBED_MODEL: str  # set; MEM §1.4, §12; owner choice 2026-12-02 (xAI offers no embedding model)
     LESSON_MIN_SUPPORT: int  # set; MEM §5.2, §12
     MAX_QUOTE_WORDS: int  # set; MEM §7.5, §12
     MISTAKE_WINDOW_SESSIONS: int  # set; MEM §6.2, §12
