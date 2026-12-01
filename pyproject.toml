@@ -42,6 +42,7 @@ ignore = [
 "tests/**" = ["S", "PLC0415"]
 "tools/**" = ["S603", "S607", "E402"]
 "shared/config/schema.py" = ["E501", "N815"]
+"engine/core/black76.py" = ["PLR0917"]  # signatures mirror the Black-76 formula (kind, F, K, T, σ, r)
 
 [tool.mypy]
 python_version = "3.12"
