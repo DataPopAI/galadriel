@@ -1,0 +1,279 @@
+"""Trade prints, aggressor classification, CVD and flow imbalance (Orderbook §5, §6.2).
+
+**Where prints come from (A2/A3, verified 2026-12-02).** The TBT socket in depth mode carries no
+trade fields. The data socket's ``SymbolUpdate`` carries ``ltp``, ``last_traded_qty``,
+``vol_traded_today`` (cumulative, exchange quantity) and second-resolution times. A print is
+therefore derived from the increase in cumulative volume, ``q_i = v_i − v_(i−1)`` (§5.3), and every
+one is flagged ``TRADE_SIZE_DERIVED`` and ``TRADE_TIMING_APPROX``: several trades inside one push
+cannot be separated, so a bubble built from them is a ``VOLUME_BURST``, never a ``LARGE_PRINT``.
+
+**The quote for classification** is the TBT book as applied at the moment the print is received.
+Its age is the time since the book last changed; older than ``QUOTE_TRADE_SKEW_MS`` and the quote
+is not evidence about the print, so only the tick rule is used and quality is ``LOW`` (§5.1).
+
+Quantities are exchange quantity (contracts) throughout; lots only where the spec says lots.
+"""
+
+from __future__ import annotations
+
+import collections
+import enum
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from engine.core import ols_slope, safe_div
+
+__all__ = [
+    "Classifier",
+    "CvdState",
+    "Print",
+    "Quality",
+    "Side",
+    "TradeDeriver",
+    "cq_joint",
+]
+
+
+class Side(enum.StrEnum):
+    BUY = "BUY"
+    SELL = "SELL"
+
+
+class Quality(enum.StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+@dataclass(frozen=True, slots=True)
+class RawPrint:
+    local_ns: int
+    exch_ns: int
+    price_ticks: int
+    qty: int
+
+
+@dataclass(frozen=True, slots=True)
+class Print:
+    local_ns: int
+    exch_ns: int
+    price_ticks: int
+    qty: int
+    side: Side | None  # None = UNCLASSIFIED: excluded from delta, counted in unclassified_qty
+    quality: Quality | None
+
+    @property
+    def delta(self) -> int:
+        return self.qty if self.side is Side.BUY else -self.qty if self.side is Side.SELL else 0
+
+
+@dataclass
+class TradeDeriver:
+    """``q_i = v_i − v_(i−1)`` from the data socket's cumulative volume (§5.3)."""
+
+    tick: float
+    last_vol: int | None = None
+    off_tick: int = 0
+    vol_regressions: int = 0
+
+    def on_quote(self, msg: Mapping[str, Any], local_ns: int, exch_ns: int) -> RawPrint | None:
+        vol, ltp = msg.get("vol_traded_today"), msg.get("ltp")
+        if vol is None or ltp is None:
+            return None
+        v = int(vol)
+        prev, self.last_vol = self.last_vol, v
+        if prev is None:  # the first message is the baseline, never a print
+            return None
+        if v < prev:
+            self.vol_regressions += 1
+            return None
+        if v == prev:
+            return None
+        t = float(ltp) / self.tick
+        ticks = round(t)
+        if abs(t - ticks) > 1e-6:
+            self.off_tick += 1
+        return RawPrint(local_ns, exch_ns, ticks, v - prev)
+
+    def reset(self) -> None:
+        self.last_vol = None
+
+
+@dataclass
+class Classifier:
+    """§5.1, in order. ``last_p`` never crosses a session boundary."""
+
+    last_p: int | None = None
+    last_side: Side | None = None
+
+    def _tick_rule(self, p: int) -> Side | None:
+        if self.last_p is None:
+            return None
+        if p > self.last_p:
+            return Side.BUY
+        if p < self.last_p:
+            return Side.SELL
+        return self.last_side
+
+    def classify(
+        self, rp: RawPrint, bid: int | None, ask: int | None, quote_age_ms: float | None, skew_ms: float
+    ) -> Print:
+        p = rp.price_ticks
+        side: Side | None
+        quality: Quality | None
+        if bid is None or ask is None or quote_age_ms is None:
+            side, quality = None, None  # step 5: no snapshot at all
+        elif quote_age_ms > skew_ms:
+            side = self._tick_rule(p)  # step 1, stale: tick rule alone
+            quality = Quality.LOW if side is not None else None
+        elif p >= ask:
+            side, quality = Side.BUY, Quality.HIGH
+        elif p <= bid:
+            side, quality = Side.SELL, Quality.HIGH
+        else:
+            side = self._tick_rule(p)
+            quality = Quality.MEDIUM if side is not None else None
+        self.last_p = p
+        if side is not None:
+            self.last_side = side
+        return Print(rp.local_ns, rp.exch_ns, p, rp.qty, side, quality)
+
+    def reset(self) -> None:
+        self.last_p = None
+        self.last_side = None
+
+
+def cq_joint(vol_high: float, vol_med: float, vol_low: float, w_med: float, w_low: float) -> float | None:
+    """``(vol_HIGH + w_med·vol_MED + w_low·vol_LOW) / total_classified_vol`` (§5.1.1)."""
+    return safe_div(vol_high + w_med * vol_med + w_low * vol_low, vol_high + vol_med + vol_low)
+
+
+@dataclass
+class _Win:
+    """Running sums over a time window of prints."""
+
+    sec: float
+    items: collections.deque[Print] = field(default_factory=collections.deque)
+    delta: int = 0
+    buy: int = 0
+    sell: int = 0
+    uncl: int = 0
+    by_q: dict[Quality, int] = field(default_factory=lambda: dict.fromkeys(Quality, 0))
+
+    def _add(self, p: Print, sign: int) -> None:
+        self.delta += sign * p.delta
+        if p.side is Side.BUY:
+            self.buy += sign * p.qty
+        elif p.side is Side.SELL:
+            self.sell += sign * p.qty
+        else:
+            self.uncl += sign * p.qty
+        if p.quality is not None:
+            self.by_q[p.quality] += sign * p.qty
+
+    def push(self, p: Print) -> None:
+        self.items.append(p)
+        self._add(p, 1)
+
+    def expire(self, now_ns: int) -> None:
+        cutoff = now_ns - int(self.sec * 1e9)
+        while self.items and self.items[0].local_ns < cutoff:
+            self._add(self.items.popleft(), -1)
+
+    @property
+    def total(self) -> int:
+        return self.buy + self.sell + self.uncl
+
+    def unclassified_pct(self) -> float | None:
+        return safe_div(self.uncl, self.total)
+
+
+@dataclass
+class CvdState:
+    """Session CVD, rolling CVD, flow imbalance and classification quality (§5.2, §5.1.1, §6.2)."""
+
+    cvd_window_sec: float
+    flow_window_sec: float
+    max_unclassified_pct: float
+    session_cvd: int = 0
+    session_buy: int = 0
+    session_sell: int = 0
+    session_uncl: int = 0
+    session_q: dict[Quality, int] = field(default_factory=lambda: dict.fromkeys(Quality, 0))
+    series: collections.deque[tuple[int, int]] = field(default_factory=collections.deque)  # (ns, cvd)
+    _cvd_win: _Win | None = None
+    _flow_win: _Win | None = None
+
+    def __post_init__(self) -> None:
+        self._cvd_win = _Win(self.cvd_window_sec)
+        self._flow_win = _Win(self.flow_window_sec)
+
+    @property
+    def cvd_win(self) -> _Win:
+        assert self._cvd_win is not None
+        return self._cvd_win
+
+    @property
+    def flow_win(self) -> _Win:
+        assert self._flow_win is not None
+        return self._flow_win
+
+    def on_print(self, p: Print) -> None:
+        self.session_cvd += p.delta
+        if p.side is Side.BUY:
+            self.session_buy += p.qty
+        elif p.side is Side.SELL:
+            self.session_sell += p.qty
+        else:
+            self.session_uncl += p.qty
+        if p.quality is not None:
+            self.session_q[p.quality] += p.qty
+        self.series.append((p.local_ns, self.session_cvd))
+        self.cvd_win.push(p)
+        self.flow_win.push(p)
+
+    def advance(self, now_ns: int) -> None:
+        self.cvd_win.expire(now_ns)
+        self.flow_win.expire(now_ns)
+        cutoff = now_ns - int(max(self.cvd_window_sec, 900.0) * 1e9)
+        while self.series and self.series[0][0] < cutoff:
+            self.series.popleft()
+
+    # -- published values ----------------------------------------------------------------------------
+
+    def quality_ok(self) -> bool | None:
+        """§5.2: the window's CVD is invalid when unclassified share exceeds ``MAX_UNCLASSIFIED_PCT``."""
+        u = self.cvd_win.unclassified_pct()
+        return None if u is None else u <= self.max_unclassified_pct
+
+    def rolling_cvd(self) -> int | None:
+        return self.cvd_win.delta if self.quality_ok() else None
+
+    def unclassified_pct(self) -> float | None:
+        return self.cvd_win.unclassified_pct()
+
+    def cq_joint(self, w_med: float, w_low: float) -> float | None:
+        """Over the rolling CVD window — the window the Flow family's CVD inputs are read from."""
+        q = self.cvd_win.by_q
+        return cq_joint(q[Quality.HIGH], q[Quality.MEDIUM], q[Quality.LOW], w_med, w_low)
+
+    def flow_imbalance(self, min_vol: float | None) -> float | None:
+        """``FI = (buy − sell)/(buy + sell)``; null below ``FLOW_MIN_VOL`` (a SPEC_GAP until set) (§6.2)."""
+        if min_vol is None:
+            return None
+        w = self.flow_win
+        if w.buy + w.sell < min_vol:
+            return None
+        return safe_div(w.buy - w.sell, w.buy + w.sell)
+
+    def cvd_slope(self, now_ns: int, sec: float | None) -> float | None:
+        """OLS slope of session CVD over the last ``sec`` seconds, per second. Null without a window (SPEC_GAP)."""
+        if sec is None or not self.quality_ok():
+            return None
+        cutoff = now_ns - int(sec * 1e9)
+        pts = [(t, c) for t, c in self.series if t >= cutoff]
+        return ols_slope([float(c) for _, c in pts], [(t - cutoff) / 1e9 for t, _ in pts])
+
+    def reset(self) -> None:
+        self.__init__(self.cvd_window_sec, self.flow_window_sec, self.max_unclassified_pct)  # type: ignore[misc]

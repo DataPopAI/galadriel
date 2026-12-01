@@ -1,0 +1,680 @@
+"""The Orderbook Desk: every message into state, a feature snapshot every ``PUBLISH_MS`` (Orderbook §2, §12).
+
+Inputs are the TBT depth updates and the data-socket quotes for the near-month future. Outputs are
+the §12.1 snapshot, the §12.2 flags, ``fired[]`` and ``confirmed[]`` (§6.8.3), templated terminal
+events, and the archive rows (footprint, extreme ticks, unfinished auctions).
+
+**This desk has no order path** (§12.3): no function here creates, proposes or sizes an order, and
+the snapshot has no ``mode``, ``action`` or ``intent`` field. Orderbook §16 test 12 drives every
+detector at once and checks exactly that.
+
+Constants the spec names without a value (``status: spec_gap``) arrive as ``None``; the functions
+that need them publish ``null`` and the snapshot lists them under ``spec_gaps``. Where a null sits
+in a hard data-quality test the flag is **raised** — a test that cannot be evaluated fails closed
+(§6.9 Rule 3).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from engine.exe.swing import ZigZag
+from engine.ob.book import Book
+from engine.ob.bubbles import Bubble, ClusterBook, bubble_radius, select_bubbles
+from engine.ob.flow import Classifier, CvdState, Print, TradeDeriver
+from engine.ob.footprint import Bar, BarDetections, FootprintEngine, FootprintParams, rollup
+from engine.ob.levels import (
+    Development,
+    MagnetCandidate,
+    MagnetSelector,
+    TrapBook,
+    magnet_score,
+    magnet_weights,
+    trapped_trader,
+)
+from engine.ob.pctile import Dist
+from engine.ob.rows import BigTagger, IcebergTracker, RowFlow
+from engine.ob.terminal import Terminal
+from engine.opt.atr import WilderAtr
+from engine.plumbing.clock import IST
+from engine.plumbing.tbt_decode import DepthUpdate
+from shared.config.schema import Config
+
+__all__ = ["HARD_FLAGS", "OrderbookDesk", "SnapshotNaNError", "assert_no_nan"]
+
+HARD_FLAGS = (
+    "BOOK_STALE",
+    "BOOK_CROSSED",
+    "BOOK_RESYNC_PENDING",
+    "SEQUENCE_GAP",
+    "CLASSIFICATION_LOW",
+    "CVD_QUALITY_LOW",
+    "COVERAGE_INSUFFICIENT",
+    "CLOCK_SKEW",
+)
+NS_MIN = 60_000_000_000
+
+
+class SnapshotNaNError(RuntimeError):
+    """§6.9 Rule 4: NaN or infinity in a published snapshot is a hard halt."""
+
+
+def assert_no_nan(obj: Any, path: str = "snapshot") -> None:
+    if isinstance(obj, float) and not math.isfinite(obj):
+        raise SnapshotNaNError(f"{path} = {obj}")
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            assert_no_nan(v, f"{path}.{k}")
+    elif isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            assert_no_nan(v, f"{path}[{i}]")
+
+
+@dataclass
+class ProfileInput:
+    """The Indicators Desk snapshot fields this desk consumes (§7.1). Built in Phase 7."""
+
+    ts_ns: int
+    poc: float | None
+    vah: float | None
+    val: float | None
+    shape: str | None
+    hvn: tuple[float, ...] = ()
+    lvn: tuple[float, ...] = ()
+    vol_at: Mapping[float, float] = field(default_factory=dict)
+
+
+@dataclass
+class OrderbookDesk:
+    cfg: Config
+    ticker: str
+    tick: float
+    lot_size: int
+    session_date: dt.date
+    session_open: dt.time
+    session_close: dt.time
+    profile_tick: float | None = None  # Indicators PROFILE_TICK, asserted equal to FOOTPRINT_TICK
+    prior: Mapping[str, list[float]] = field(default_factory=dict)  # §6.10 prior-session samples
+    profile: ProfileInput | None = None
+    atr_for_traps: float | None = None  # "current ATR": opt.ATR_PERIOD is a SPEC_GAP until set
+
+    def __post_init__(self) -> None:
+        ob, exe = self.cfg.ob, self.cfg.exe
+        fp_tick = float(ob.FOOTPRINT_TICK)
+        pt = float(self.cfg.ind.PROFILE_TICK) if self.profile_tick is None else self.profile_tick
+        if fp_tick != pt:  # assert_footprint_tick (§6.5.1): the profile identity depends on it
+            raise RuntimeError(f"FOOTPRINT_TICK {fp_tick} != PROFILE_TICK {pt}: halt")
+        n = int(exe.PCTILE_MIN_SAMPLES)
+        self.book = Book(self.ticker, self.tick)
+        self.deriver = TradeDeriver(self.tick)
+        self.classifier = Classifier()
+        self.cvd = CvdState(float(ob.CVD_WINDOW_SEC), float(ob.FLOW_WINDOW_SEC), float(ob.MAX_UNCLASSIFIED_PCT))
+        self.fp = FootprintEngine(
+            FootprintParams(
+                tick=self.tick,
+                footprint_tick_pts=fp_tick,
+                imbalance_ratio=float(ob.IMBALANCE_RATIO),
+                imbalance_min_vol_pctile=float(ob.IMBALANCE_MIN_VOL_PCTILE),
+                stack_min_rows=int(ob.STACK_MIN_ROWS),
+                unfinished_min_both_pctile=float(ob.UNFINISHED_MIN_BOTH_PCTILE),
+                unfinished_clear_ticks=int(ob.UNFINISHED_CLEAR_TICKS),
+                unfinished_extreme_ticks=int(ob.UNFINISHED_EXTREME_TICKS),
+                bar_div_min_prior=float(ob.BAR_DIV_MIN_PRIOR),
+                bar_div_ratio=float(ob.BAR_DIV_RATIO),
+                flip_lookback_min=float(ob.FLIP_LOOKBACK_MIN),
+                flip_min_delta_pctile=float(ob.FLIP_MIN_DELTA_PCTILE),
+                poc_mig_bars=int(ob.POC_MIG_BARS),
+                poc_mig_min_mono=float(ob.POC_MIG_MIN_MONO),
+                max_unclassified_pct=float(ob.MAX_UNCLASSIFIED_PCT),
+                pctile_min_samples=n,
+            ),
+            dist_cell_vol=Dist("fp_cell_vol", n, prior=self.prior.get("fp_cell_vol")),
+            dist_native_vol=Dist("fp_native_side_vol", n, prior=self.prior.get("fp_native_side_vol")),
+            dist_cell_absdelta=Dist("fp_cell_abs_delta", n, prior=self.prior.get("fp_cell_abs_delta")),
+        )
+        self.bucket_ticks = self.fp.p.bucket_ticks
+        self.zigzag = ZigZag(float(exe.SWING_ATR_MULT))
+        self.swing_atr = WilderAtr(int(exe.SWING_ATR_WIN))
+        self._atr_tf_ns = int(exe.SWING_ATR_TF_MIN) * NS_MIN
+        self._atr_bar: list[Bar] = []
+        self.clusters = ClusterBook(
+            int(ob.CLUSTER_MIN_BUBBLES),
+            round(float(ob.CLUSTER_BAND_PTS) / self.tick),
+            int(ob.CLUSTER_WINDOW_BARS),
+            round(float(ob.CLUSTER_CLEAR_PTS) / self.tick),
+        )
+        self.bubbles: list[Bubble] = []
+        self.dev = Development(
+            round(float(exe.CONTEXT_BAND_PTS) / self.tick),
+            int(exe.STALE_BARS),
+            {k: int(v) for k, v in (exe.MIN_BARS_CONTEXT or {}).items()},
+        )
+        self.traps = TrapBook(int(ob.TRAP_RELEASE_FADE_MIN) * NS_MIN, int(ob.MAX_TRAP_ZONES))
+        hold = ob.MAGNET_HOLD_SEC
+        self.magnets = {
+            s: MagnetSelector(s, float(ob.MAGNET_HYSTERESIS), None if hold is None else int(float(hold) * 1e9))
+            for s in ("BUY", "SELL")
+        }
+        self.rowflow = RowFlow()
+        self.big = BigTagger(
+            int(ob.BIG_LOOKBACK_MIN) * NS_MIN,
+            float(ob.BIG_Z),
+            float(ob.BIG_PCT_OF_SIDE_DEPTH),
+            int(ob.BIG_MIN_PERSIST_MS) * 1_000_000,
+        )
+        refill = ob.ICE_REFILL_MS
+        self.ice = IcebergTracker(float(ob.ICE_REFILL_PCT), None if refill is None else int(refill) * 1_000_000)
+        self.terminal = Terminal(
+            int(self.cfg.ui.TERM_DEDUP_SEC) * 1_000_000_000, int(self.cfg.ui.TERM_INFO_MAX_PER_MIN)
+        )
+        self.archive: list[tuple[str, dict[str, Any]]] = []
+        self.bar_index: dict[int, int] = {}
+        self.last_detections: BarDetections | None = None
+        self.flags_latched: set[str] = set()
+        self.last_print: Print | None = None
+        self.last_quote_ns = 0
+        self.last_exch_ns = 0
+        self.last_local_ns = 0
+        self.spread_samples: list[int] = []
+        self.best_queue_samples: list[int] = []
+        self.published = 0
+        open_dt = dt.datetime.combine(self.session_date, self.session_open, IST)
+        close_dt = dt.datetime.combine(self.session_date, self.session_close, IST)
+        self._open_ns = int(open_dt.timestamp()) * 1_000_000_000
+        self._close_ns = int(close_dt.timestamp()) * 1_000_000_000
+
+    # -- spec gaps -----------------------------------------------------------------------------------
+
+    def spec_gaps(self) -> list[str]:
+        ob = self.cfg.ob
+        names = [
+            "CVD_SLOPE_SEC",
+            "FLOW_MIN_VOL",
+            "OFI_WINDOW_SEC",
+            "MAGNET_HOLD_SEC",
+            "PERSIST_MIN_SCORE",
+            "ICE_REFILL_MS",
+            "SWEEP_LEVELS",
+            "SWEEP_WINDOW_MS",
+            "ABSORB_MULT",
+            "ABSORB_HOLD_SEC",
+            "MIN_COVERAGE_PTS",
+            "MAX_CLOCK_SKEW_MS",
+        ]
+        gaps = [n for n in names if getattr(ob, n) is None]
+        if self.atr_for_traps is None:
+            gaps.append("opt.ATR_PERIOD (trap tolerance)")
+        return gaps
+
+    # -- ingestion -----------------------------------------------------------------------------------
+
+    def on_depth(self, u: DepthUpdate, local_ns: int) -> None:
+        if u.ticker != self.ticker:
+            return
+        self.last_local_ns = local_ns
+        flag = self.book.apply(u, local_ns)
+        if flag:
+            self.flags_latched.add(flag)
+            self.terminal.emit(
+                local_ns,
+                "ERROR",
+                "error",
+                "Orderbook SEQUENCE_GAP: depth packet missed — book resync pending, NO_TRADE",
+            )
+        if u.snapshot:
+            self.flags_latched.discard("SEQUENCE_GAP")
+        if u.exch_ns:
+            self.last_exch_ns = u.exch_ns
+        prev_levels = {side: dict(self.rowflow.levels[side]) for side in ("BID", "ASK")}
+        diffs = self.rowflow.on_book(
+            local_ns,
+            [(s.price, s.qty, s.nord) for s in self.book.live_bids()],
+            [(s.price, s.qty, s.nord) for s in self.book.live_asks()],
+        )
+        for d in diffs:
+            old = prev_levels[d.side].get(d.price, (0, 0))[0]
+            new = self.rowflow.levels[d.side].get(d.price, (0, 0))[0]
+            self.ice.on_diff(d, new, old)
+
+    def on_quote(self, msg: Mapping[str, Any], local_ns: int, exch_ns: int) -> None:
+        """A data-socket ``SymbolUpdate`` for the future: derive the print, classify, fold into every state."""
+        if msg.get("symbol") != self.ticker:
+            return
+        self.last_local_ns = local_ns
+        self.last_quote_ns = local_ns
+        trade_ns = _trade_ns(msg, exch_ns, local_ns)
+        rp = self.deriver.on_quote(msg, local_ns, trade_ns)
+        if rp is None or not self._open_ns <= trade_ns < self._close_ns:
+            return
+        age = (
+            None
+            if self.book.last_update_ns == 0 or self.book.resync_pending
+            else (local_ns - self.book.last_update_ns) / 1e6
+        )
+        pr = self.classifier.classify(
+            rp, self.book.best_bid(), self.book.best_ask(), age, float(self.cfg.ob.QUOTE_TRADE_SKEW_MS)
+        )
+        self.last_print = pr
+        self.cvd.on_print(pr)
+        self.rowflow.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value)
+        bar_ts = trade_ns - trade_ns % NS_MIN
+        if self.fp.current is not None and bar_ts < self.fp.current.bar_ts:
+            bar_ts = self.fp.current.bar_ts  # a late-stamped push never reopens a closed minute
+        closed = self.fp.on_print(pr, bar_ts)
+        if closed is not None:
+            self._on_bar_close(closed)
+
+    def advance(self, now_ns: int) -> None:
+        """Clock tick: expire windows; close the current bar once its minute has passed."""
+        self.cvd.advance(now_ns)
+        cur = self.fp.current
+        if cur is not None and now_ns >= cur.bar_ts + NS_MIN + 2_000_000_000:
+            closed = self.fp.close_bar()
+            if closed is not None:
+                self._on_bar_close(closed)
+
+    # -- per completed 1-minute bar ------------------------------------------------------------------
+
+    def _on_bar_close(self, b: Bar) -> None:
+        self.bar_index[b.bar_ts] = len(self.bar_index)
+        idx = self.bar_index[b.bar_ts]
+        # swing ATR on SWING_ATR_TF_MIN bars, from 1-minute bars by summation
+        bucket = b.bar_ts - b.bar_ts % self._atr_tf_ns
+        if self._atr_bar and self._atr_bar[0].bar_ts - self._atr_bar[0].bar_ts % self._atr_tf_ns != bucket:
+            agg = rollup(self._atr_bar, self._atr_tf_ns // NS_MIN)[0]
+            self.swing_atr.update(agg.high * self.tick, agg.low * self.tick, agg.close * self.tick)
+            self._atr_bar = []
+        self._atr_bar.append(b)
+        atr = self.swing_atr.value
+        self.zigzag.update(b.bar_ts, b.high * self.tick, b.low * self.tick, atr)
+        sh, sl = self.zigzag.last("HIGH"), self.zigzag.last("LOW")
+        det = self.fp.detect(
+            b,
+            None if sh is None else (sh.price / self.tick, sh.bar_ts),
+            None if sl is None else (sl.price / self.tick, sl.bar_ts),
+        )
+        self.last_detections = det
+        # archive rows (P2): the footprint grid, native extreme cells, unfinished auctions
+        for k, c in sorted(b.cells.items()):
+            self.archive.append(
+                (
+                    "footprint_1m",
+                    {
+                        "bar_ts": b.bar_ts,
+                        "price": k * self.tick,
+                        "buy_vol": c.ask_vol,
+                        "sell_vol": c.bid_vol,
+                        "trades": c.trades,
+                    },
+                )
+            )
+        self.archive.append(("footprint_1m_uncl", {"bar_ts": b.bar_ts, "unclassified_vol": b.unclassified}))
+        for which, k, c in b.extreme_cells(int(self.cfg.ob.UNFINISHED_EXTREME_TICKS)):
+            self.archive.append(
+                (
+                    "extreme_tick_cells",
+                    {
+                        "bar_ts": b.bar_ts,
+                        "side": which,
+                        "price": k * self.tick,
+                        "buy_vol": c.ask_vol,
+                        "sell_vol": c.bid_vol,
+                    },
+                )
+            )
+        # bubbles and clusters
+        new_b = select_bubbles(
+            b, self.fp.dist_cell_vol or Dist("x", 1), float(self.cfg.ob.BUBBLE_MIN_PCTILE), self.bucket_ticks, True
+        )
+        self.bubbles.extend(new_b)
+        self.clusters.add_bar(b, new_b, self.bar_index)
+        # trap zones (trapped_trader; sweep and failed-auction sources join when those primitives are built)
+        new_traps = trapped_trader(
+            b,
+            det.imbalances,
+            self.bucket_ticks,
+            self.atr_for_traps,
+            float(self.cfg.ob.TRAP_DIST_FROM_EXTREME_ATR),
+            float(self.cfg.ob.TRAP_DIST_FLOOR_PTS),
+            self.tick,
+        )
+        for z in self.traps.on_bar(b, new_traps):
+            if z.state in ("ACTIVE", "RELEASED"):
+                who = "buyers" if z.side == "TRAPPED_BUYERS" else "sellers"
+                verb = "Trapped" if z.state == "ACTIVE" else "Released: trapped"
+                self.terminal.emit(
+                    b.bar_ts, "LEVELS", "level", f"{verb} {who} {_fmt(z.low * self.tick)}–{_fmt(z.high * self.tick)}"
+                )
+        # development states: one observation per concept and band per bar
+        fired: list[tuple[str, int]] = [("stacked_imbalance", lo) for _, lo, _ in det.stacked]
+        if det.unfinished_high:
+            fired.append(("unfinished_auction", b.high))
+        if det.unfinished_low:
+            fired.append(("unfinished_auction", b.low))
+        if det.bar_delta_divergence in ("BEARISH", "BULLISH"):
+            fired.append(("bar_delta_divergence", b.high if det.bar_delta_divergence == "BEARISH" else b.low))
+        for concept, band, state in self.dev.on_bar(idx, fired):
+            if state == "CONFIRMED" and concept == "stacked_imbalance":
+                self._flow_event(b.bar_ts, f"Stacked imbalance confirmed at {_fmt(band * self.tick)}")
+
+    def _flow_event(self, ts: int, msg: str) -> None:
+        """FLOW prints only near a published level or an open position (UI_SPEC §1.4): neither exists yet here."""
+        del ts, msg
+
+    # -- 1S publication ------------------------------------------------------------------------------
+
+    def hard_dq_flags(self, now_ns: int) -> list[str]:
+        ob = self.cfg.ob
+        flags = set(self.flags_latched)
+        if self.book.last_update_ns == 0 or (now_ns - self.book.last_update_ns) / 1e6 > float(ob.STALE_MS):
+            flags.add("BOOK_STALE")
+        if self.book.crossed():
+            flags.add("BOOK_CROSSED")
+        if self.book.resync_pending:
+            flags.add("BOOK_RESYNC_PENDING")
+        uncl = self.cvd.unclassified_pct()
+        if uncl is None or uncl > float(ob.MAX_UNCLASSIFIED_PCT):
+            flags.add("CLASSIFICATION_LOW")
+        if self.cvd.rolling_cvd() is None:
+            flags.add("CVD_QUALITY_LOW")
+        lo, hi = self.book.depth_coverage()
+        last = self._last_price()
+        mcp = ob.MIN_COVERAGE_PTS
+        if mcp is None or lo is None or hi is None or last is None or min(last - lo, hi - last) < float(mcp):
+            flags.add("COVERAGE_INSUFFICIENT")
+        skew_max = ob.MAX_CLOCK_SKEW_MS
+        if (
+            skew_max is None
+            or self.last_exch_ns == 0
+            or abs(self.last_local_ns - self.last_exch_ns) / 1e6 > float(skew_max)
+        ):
+            flags.add("CLOCK_SKEW")
+        return [f for f in HARD_FLAGS if f in flags]
+
+    def _last_price(self) -> float | None:
+        return None if self.last_print is None else self.last_print.price_ticks * self.tick
+
+    def publish_snapshot(self, now_ns: int) -> dict[str, Any]:
+        """The §12.1 schema. Levels as prices only; every unknown is null, never 0."""
+        ob, exe = self.cfg.ob, self.cfg.exe
+        b = self.book
+        self.advance(now_ns)
+        if b.spread_ticks() is not None:
+            self.spread_samples.append(b.spread_ticks() or 0)
+            bb, ba = b.bids[0], b.asks[0]
+            if bb.live() and ba.live():
+                self.best_queue_samples.append(bb.qty)
+                self.best_queue_samples.append(ba.qty)
+        flags = self.hard_dq_flags(now_ns)
+        soft = []
+        prof_ok = self.profile is not None and (now_ns - self.profile.ts_ns) / 1e9 <= float(ob.INDICATORS_STALE_SEC)
+        if not prof_ok:
+            soft.append("PROFILE_UNAVAILABLE")
+        if self.fp.quality_low():
+            soft.append("FOOTPRINT_QUALITY_LOW")
+        soft.append("TRADE_SIZE_DERIVED")
+        last = self._last_price()
+        det = self.last_detections
+        fp_null = det is None or det.quality_low
+        rows = b.rows(float(ob.BUCKET))
+        side_depth = {
+            "BID": sum(r.sum_qty for r in rows if r.side == "BID"),
+            "ASK": sum(r.sum_qty for r in rows if r.side == "ASK"),
+        }
+        self.big.sample(now_ns, [r.sum_qty for r in rows], [s.qty for s in b.live_bids() + b.live_asks()])
+        tags = self.big.evaluate(now_ns, [(r.side, r.bucket, r.sum_qty, r.max_level_qty) for r in rows], side_depth)
+        dp, dv, ddiv = self.fp.delta_profile(
+            None
+            if not prof_ok or self.profile is None or self.profile.poc is None
+            else round(self.profile.poc / self.tick)
+        )
+        lo, hi = b.depth_coverage()
+        magnets = self._magnets(rows, last, prof_ok, now_ns)
+        cq = self.cvd.cq_joint(float(exe.CQ_W_MED), float(exe.CQ_W_LOW))
+        snap: dict[str, Any] = {
+            "ts_exchange": self.last_exch_ns or None,
+            "ts_receive": now_ns,
+            "contract": self.ticker,
+            "tick_size": self.tick,
+            "lot_size": self.lot_size,
+            "last_price": last,
+            "best_bid": b.px(b.best_bid()),
+            "best_ask": b.px(b.best_ask()),
+            "spread": None if b.spread_ticks() is None else round((b.spread_ticks() or 0) * self.tick, 10),
+            "microprice": b.microprice(),
+            "imbalance": {
+                "I1": b.imbalance(1),
+                "I5": b.imbalance(5),
+                "I10": b.imbalance(10),
+                "I20": b.imbalance(20),
+                "I50": b.imbalance(50),
+                "flow_FI_60s": self.cvd.flow_imbalance(
+                    None if ob.FLOW_MIN_VOL is None else float(ob.FLOW_MIN_VOL) * self.lot_size
+                ),
+                "ofi_window": b.ofi_window(now_ns, None if ob.OFI_WINDOW_SEC is None else float(ob.OFI_WINDOW_SEC), 1),
+                "ofi_depth2": b.ofi_window(now_ns, None if ob.OFI_WINDOW_SEC is None else float(ob.OFI_WINDOW_SEC), 2),
+                "ofi_depth3": b.ofi_window(now_ns, None if ob.OFI_WINDOW_SEC is None else float(ob.OFI_WINDOW_SEC), 3),
+            },
+            "cvd": {
+                "session": self.cvd.session_cvd if self.cvd.quality_ok() else None,
+                "rolling": self.cvd.rolling_cvd(),
+                "slope": self.cvd.cvd_slope(now_ns, None if ob.CVD_SLOPE_SEC is None else float(ob.CVD_SLOPE_SEC)),
+                "divergence": None,  # §5.2 lookback is not stated: SPEC_GAP, published null
+                "quality": "OK" if self.cvd.quality_ok() else "LOW",
+                "cq_joint": cq,
+                "unclassified_pct": self.cvd.unclassified_pct(),
+            },
+            "footprint": {
+                "delta_poc": None if dp is None else dp * self.tick,
+                "delta_poc_value": dv,
+                "delta_poc_divergence": None if ddiv is None else ddiv * self.tick,
+                "unfinished_high": None if fp_null or det is None else det.unfinished_high,
+                "unfinished_low": None if fp_null or det is None else det.unfinished_low,
+                "bar_delta_divergence": None if fp_null or det is None else det.bar_delta_divergence,
+                "poc_migration": None if fp_null or det is None else det.poc_migration,
+                "delta_flips": [] if fp_null or det is None else [[k * self.tick, d] for k, d in det.delta_flips],
+                "open_unfinished": [[u.which, u.price_ticks * self.tick] for u in self.fp.open_unfinished()],
+                "bar_tf": "1m",
+                "quality": "LOW" if self.fp.quality_low() else "OK",
+                "unclassified_pct": self.fp.unclassified_pct(),
+            },
+            "profile_passthrough": self._profile_passthrough(prof_ok),
+            "magnets": magnets,
+            "per_row": [
+                {
+                    "price": r.bucket * self.tick,
+                    "side": r.side,
+                    "resting_lots": r.sum_qty / self.lot_size,
+                    "orders": r.sum_orders,
+                    "added": None,
+                    "executed": None,
+                    "pulled_est": None,  # row window W is not stated: SPEC_GAP
+                    "big_tag": bool(tags.get((r.side, r.bucket))),
+                    "iceberg_score": None,
+                    "absorbed": None,
+                    "stacking": None,
+                }
+                for r in rows
+            ],
+            "coverage": {"depth_low": lo, "depth_high": hi},
+            "signals": self._signals(),
+            "fired": [
+                {"concept": t.concept, "band": t.band * self.tick, "bars_seen": t.bars_seen, "state": t.state}
+                for t in self.dev.fired()
+            ],
+            "confirmed": [
+                {"concept": t.concept, "band": t.band * self.tick, "bars_seen": t.bars_seen}
+                for t in self.dev.confirmed()
+            ],
+            "trap_zones": [
+                {
+                    "side": z.side,
+                    "low": z.low * self.tick,
+                    "high": z.high * self.tick,
+                    "source": z.source,
+                    "state": z.state,
+                    "confirmed_at": z.confirmed_at,
+                    "bar_ts": z.bar_ts,
+                }
+                for z in self.traps.visible(None if self.last_print is None else self.last_print.price_ticks)
+            ],
+            "clusters": [
+                {
+                    "zone_id": c.zone_id,
+                    "side": c.side,
+                    "low": c.lo * self.tick,
+                    "high": c.hi * self.tick,
+                    "state": c.state,
+                    "primitive": c.primitive,
+                    "volume": c.volume,
+                    "alpha": self.clusters.alpha(c, float(ob.CLUSTER_ALPHA_BASE), float(ob.CLUSTER_ALPHA_MAX)),
+                }
+                for c in self.clusters.clusters
+                if c.state != "EXPIRED"
+            ],
+            "pctile_source": {
+                d.name: d.source().value
+                for d in (self.fp.dist_cell_vol, self.fp.dist_native_vol, self.fp.dist_cell_absdelta)
+                if d
+            },
+            "tick_regime": self.tick_regime_diag(),
+            "data_quality_flags": flags + soft,
+            "spec_gaps": self.spec_gaps(),
+            "confidence": None,  # conviction is the Execution Desk's ECS (§0 rule 7)
+            "data_state": "NO_TRADE" if flags else ("DEGRADED" if set(soft) - {"TRADE_SIZE_DERIVED"} else "OK"),
+        }
+        assert_no_nan(snap)
+        self.published += 1
+        return snap
+
+    def _profile_passthrough(self, ok: bool) -> dict[str, Any]:
+        p = self.profile
+        if not ok or p is None:
+            return {
+                "source": "INDICATORS_DESK",
+                "available": False,
+                "ts": None,
+                "poc": None,
+                "vah": None,
+                "val": None,
+                "shape": None,
+                "hvn": [],
+                "lvn": [],
+            }
+        return {
+            "source": "INDICATORS_DESK",
+            "available": True,
+            "ts": p.ts_ns,
+            "poc": p.poc,
+            "vah": p.vah,
+            "val": p.val,
+            "shape": p.shape,
+            "hvn": list(p.hvn),
+            "lvn": list(p.lvn),
+        }
+
+    def _magnets(self, rows: list[Any], last: float | None, prof_ok: bool, now_ns: int) -> dict[str, Any]:
+        ob = self.cfg.ob
+        out: dict[str, Any] = {"buy": None, "sell": None}
+        if last is None:
+            return out
+        w = magnet_weights(dict(ob.MAGNET_WEIGHTS or {}), prof_ok, dict(ob.MAGNET_WEIGHTS_DEGRADED or {}))
+        if not w:
+            return out
+        min_score = float(ob.MAGNET_MIN_SCORE) + (0.0 if prof_ok else float(ob.DEGRADED_SCORE_BUMP))
+        last_t = round(last / self.tick)
+        for side, book_side, key in (("BUY", "BID", "buy"), ("SELL", "ASK", "sell")):
+            cands = [
+                MagnetCandidate(
+                    r.bucket, float(r.sum_qty), None, None, None, f"{book_side}_LIQ"
+                )  # persistence needs PERSIST_MIN_SCORE
+                for r in rows
+                if r.side == book_side
+            ]
+            scored = [(c, magnet_score(c, cands, w)) for c in cands]
+            sel = self.magnets[side].select(
+                scored, last_t, round(float(ob.MAGNET_MIN_DIST) / self.tick), min_score, now_ns
+            )
+            if sel is not None:
+                out[key] = {
+                    "price": sel[0] * self.tick,
+                    "score": sel[1],
+                    "source": f"{book_side}_LIQ",
+                    "degraded": not prof_ok,
+                }
+        return out
+
+    def _signals(self) -> list[dict[str, Any]]:
+        det = self.last_detections
+        if det is None:
+            return []
+        return [
+            {
+                "name": f"STACKED_{d}_IMBALANCE",
+                "price_range": [lo * self.tick, hi * self.tick],
+                "inputs": {
+                    "ratio": float(self.cfg.ob.IMBALANCE_RATIO),
+                    "min_rows": int(self.cfg.ob.STACK_MIN_ROWS),
+                    "bar_ts": det.bar_ts,
+                },
+            }
+            for d, lo, hi in det.stacked
+        ]
+
+    def tick_regime_diag(self) -> dict[str, Any]:
+        """``spread_one_tick_pct``, ``median_best_queue``: display only (is queue imbalance worth building?)."""
+        n = len(self.spread_samples)
+        one = sum(1 for s in self.spread_samples if s == 1)
+        q = sorted(self.best_queue_samples)
+        return {
+            "spread_one_tick_pct": None if n == 0 else one / n,
+            "median_best_queue": None if not q else q[len(q) // 2],
+            "samples": n,
+        }
+
+    def agent_digest(self) -> dict[str, Any]:
+        """``confirmed[]`` only — never ``fired[]`` (§6.8.3)."""
+        return {
+            "confirmed": [
+                {"concept": t.concept, "band": t.band * self.tick, "bars_seen": t.bars_seen}
+                for t in self.dev.confirmed()
+            ]
+        }
+
+    def bubble_view(self) -> list[dict[str, Any]]:
+        """Bubbles for the chart: √volume radius against the session's 99th-percentile volume (§6.6.3)."""
+        if not self.bubbles:
+            return []
+        d = self.fp.dist_cell_vol
+        vmax = None if d is None else d.value_at(99.0)
+        vmin = min(x.vol for x in self.bubbles)
+        ob = self.cfg.ob
+        return [
+            {
+                "bar_ts": x.bar_ts,
+                "price": x.price_ticks * self.tick,
+                "side": x.side,
+                "vol": x.vol,
+                "halo": x.at_extreme,
+                "label": x.label,
+                "flags": ["TRADE_SIZE_DERIVED"],
+                "r": None if vmax is None else bubble_radius(x.vol, vmin, vmax, float(ob.R_MIN), float(ob.R_MAX)),
+            }
+            for x in self.bubbles
+        ]
+
+
+def _trade_ns(msg: Mapping[str, Any], exch_ns: int, local_ns: int) -> int:
+    """The print's exchange time (``last_traded_time``, seconds), else the feed time, else receipt."""
+    ltt = msg.get("last_traded_time")
+    if ltt:
+        return int(ltt) * 1_000_000_000
+    return exch_ns or local_ns
+
+
+def _fmt(p: float) -> str:
+    return f"{p:,.2f}".rstrip("0").rstrip(".")

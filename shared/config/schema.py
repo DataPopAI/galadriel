@@ -159,7 +159,7 @@ class ExecutionConfig(_Desk):
     MAX_REENTRIES_PER_TREND: int  # provisional; EXE §6.2B.5, §15.6, §15.12
     MAX_SLIP_PCT: float  # set; EXE §6.2B.7.2, §7.1, §7.6A.1, §7.6A.2, §14, §16
     MAX_STRUCT_STOP_R: float  # set; EXE §8.5A.9
-    MIN_BARS_CONTEXT: Mapping[str, float]  # provisional; EXE §3.A.3, §3.A.7, §8.4B.4, §8.4B.6
+    MIN_BARS_CONTEXT: Mapping[str, float]  # provisional; EXE §3.A.3, §3.A.7, §8.4B.4, §8.4B.6; OB §6.8.2 (iceberg 2, single_print 1)
     MIN_FILL_PCT: float  # set; EXE §7.4, §14; FUNCTION_CATALOG §13
     MIN_GAIN_COST_MULT: float  # set; EXE §3.A.1c, §6.3, §14
     MIN_MEDIAN_HOLD_MIN: int  # set; EXE §8.7, §14
@@ -236,6 +236,7 @@ class ExecutionConfig(_Desk):
     STOP_VERIFY_SEC: int  # set; EXE §6.2B.2, §6.2B.8
     SWEEP_AGAINST_IMMEDIATE: bool  # set; EXE §8.4B.6, §8.4B.7
     SWING_ATR_MULT: float  # provisional; EXE §15.2, §15.12
+    SWING_ATR_TF_MIN: int  # set; EXE §15.2 (ATR(14 bars, 5-min))
     SWING_ATR_WIN: int  # provisional; EXE §15.2, §15.12
     TCS_EXIT: float  # provisional; EXE §7.1B, §8.5A.2, §15.8, §15.9, §15.10, §15.12
     TCS_HOLD: float  # provisional; EXE §7.1E.1, §8.5A.2, §8.5A.6b, §9.2B, §9.2G.4, §15.8, §15.9, §15.12
@@ -431,6 +432,8 @@ class OptionsConfig(_Desk):
 class OrderbookConfig(_Desk):
     ABSORB_HOLD_SEC: int | None  # spec_gap; OB §9.4, §14
     ABSORB_MULT: float | None  # spec_gap; OB §9.4, §14
+    BAR_DIV_MIN_PRIOR: int  # set; OB §6.5.3b, §6.5.7
+    BAR_DIV_RATIO: float  # provisional; OB §6.5.3b, §6.5.7; orderflow_knowledge v7 bar_delta_divergence
     BAR_SCALE_MODE: str | None  # spec_gap; OB §14
     BIG_LOOKBACK_MIN: int  # set; OB §9.2, §14
     BIG_MIN_LOTS: float | None  # derived; OB §9.2, §14
@@ -453,8 +456,12 @@ class OrderbookConfig(_Desk):
     CVD_WINDOW_SEC: int  # set; OB §5.2, §14
     DEFAULT_ON_LAYERS: tuple[Any, ...] | None  # spec_gap; OB §6.7.7
     DEGRADED_SCORE_BUMP: float  # set; OB §8.2, §14, §16
+    FLIP_LOOKBACK_MIN: int  # set; OB §6.5.3c, §6.5.7; orderflow_knowledge v7 delta_flip_retest
+    FLIP_MIN_DELTA_PCTILE: int  # provisional; OB §6.5.3c (FLIP_MIN_DELTA), §6.5.7; orderflow_knowledge v7 delta_flip_retest (60th percentile of per-level |delta|)
     FLOW_MIN_VOL: int | None  # spec_gap; OB §6.2, §14
     FLOW_WINDOW_SEC: int  # set; OB §6.2, §14
+    FOOTPRINT_MAX_BARS: int  # set; OB §6.5.5
+    FOOTPRINT_TICK: float  # set; OB §6.5.1 (= PROFILE_TICK, asserted at startup)
     ICE_CONF_MIN: float  # set; OB §9.3, §14
     ICE_CV_REF: float  # set; OB §9.3, §14
     ICE_EXEC_MULT: float  # set; OB §9.3, §14
@@ -468,16 +475,19 @@ class OrderbookConfig(_Desk):
     MAGNET_HYSTERESIS: float  # set; OB §8.3, §14
     MAGNET_MIN_DIST: float  # set; OB §8.3, §14
     MAGNET_MIN_SCORE: float  # set; OB §8.2, §8.3, §14, §16
-    MAGNET_WEIGHTS: Mapping[str, Any] | None  # spec_gap; OB §8.2, §8.3, §8.4
+    MAGNET_WEIGHTS: Mapping[str, float]  # set; OB §8.2 (defaults 0.35, 0.25, 0.20, 0.20), §8.3, §8.4
     MAGNET_WEIGHTS_DEGRADED: Mapping[str, float]  # set; OB §8.2, §8.3, §8.4
     MAX_CLOCK_SKEW_MS: int | None  # spec_gap; OB §10.A.2, §10.A.5, §12.2, §14
     MAX_DASHED_ZONES: int  # set; OB §6.7.7
+    MAX_TRAP_ZONES: int  # set; OB §6.7.8
     MAX_UNCLASSIFIED_PCT: float  # set; OB §5.2, §6.5.6, §12.2, §14; FUNCTION_CATALOG §13
     MIN_COVERAGE_PTS: float | None  # spec_gap; OB §12.2, §14
     OFI_WINDOW_SEC: int | None  # spec_gap; OB §6.4, §14
     OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
     PERSIST_MIN_SCORE: float | None  # spec_gap; OB §8.2, §14
     PERSIST_WINDOW_SEC: int  # set; OB §8.2, §14
+    POC_MIG_BARS: int  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
+    POC_MIG_MIN_MONO: float  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
     PUBLISH_MS: int  # set; OB §2, §12.1, §14
     QUOTE_TRADE_SKEW_MS: int  # set; OB §5.1, §14
     RECENTER_EDGE_PCT: float  # set; OB §4, §14; FUNCTION_CATALOG §13
@@ -488,6 +498,7 @@ class OrderbookConfig(_Desk):
     SHOW_BUBBLES: bool | None  # spec_gap; OB §6.6.7, §6.6.8
     SHOW_CLUSTER_ZONES: bool | None  # spec_gap; OB §6.6.7, §6.6.8
     SHOW_LEVEL_ZONES: bool  # set; OB §6.7.7
+    SHOW_TRAP_ZONES: bool  # set; OB §6.7.8
     SLICE_CV_MAX: float  # set; OB §9.4, §14
     SLICE_MIN_PRINTS: int  # set; OB §9.4, §14
     SLICE_WINDOW_SEC: int  # set; OB §9.4, §14
@@ -495,6 +506,13 @@ class OrderbookConfig(_Desk):
     STALE_MS: int  # set; OB §10.A.2, §10.A.5, §12.2, §14, §16
     SWEEP_LEVELS: int | None  # spec_gap; OB §9.4, §14
     SWEEP_WINDOW_MS: int | None  # spec_gap; OB §9.4, §14
+    TRAP_DIST_FLOOR_PTS: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader
+    TRAP_DIST_FROM_EXTREME_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader
+    TRAP_MAX_AGE_SESSIONS: int  # set; OB §6.7.8
+    TRAP_RELEASE_FADE_MIN: int  # set; OB §6.7.8
+    UNFINISHED_CLEAR_TICKS: int  # set; OB §6.5.3a, §6.5.7; orderflow_knowledge v7 unfinished_auction
+    UNFINISHED_EXTREME_TICKS: int  # set; OB §6.5.3a, §6.5.7
+    UNFINISHED_MIN_BOTH_PCTILE: int  # provisional; OB §6.5.3a (UNFINISHED_MIN_BOTH), §6.5.7; orderflow_knowledge v7 unfinished_auction (40th percentile of per-level volumes)
     ZONE_ALPHA_BASE: float  # set; OB §6.7.7
     ZONE_ALPHA_SPAN: float  # set; OB §6.7.7
     ZONE_LADDER_TINT_ALPHA: float  # set; OB §6.7.7

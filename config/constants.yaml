@@ -166,7 +166,7 @@ exe:
   MAX_REENTRIES_PER_TREND: {value: 1, unit: count, status: provisional, src: "EXE §6.2B.5, §15.6, §15.12"}
   MAX_SLIP_PCT: {value: 0.005, unit: frac, src: "EXE §6.2B.7.2, §7.1, §7.6A.1, §7.6A.2, §14, §16"}
   MAX_STRUCT_STOP_R: {value: 1.5, unit: R, src: "EXE §8.5A.9"}
-  MIN_BARS_CONTEXT: {value: {absorption: 2, exhaustion: 3, accepted_breakout_min: 10, stacked_imbalance: 2, liquidity_sweep: 2, unfinished_auction: 1, bar_delta_divergence: 2}, unit: table, status: provisional, src: "EXE §3.A.3, §3.A.7, §8.4B.4, §8.4B.6"}
+  MIN_BARS_CONTEXT: {value: {absorption: 2, exhaustion: 3, accepted_breakout_min: 10, stacked_imbalance: 2, liquidity_sweep: 2, unfinished_auction: 1, bar_delta_divergence: 2, iceberg: 2, single_print: 1}, unit: table, status: provisional, src: "EXE §3.A.3, §3.A.7, §8.4B.4, §8.4B.6; OB §6.8.2 (iceberg 2, single_print 1)"}
   MIN_FILL_PCT: {value: 0.5, unit: frac, src: "EXE §7.4, §14; FUNCTION_CATALOG §13"}
   MIN_GAIN_COST_MULT: {value: 5.0, unit: mult, src: "EXE §3.A.1c, §6.3, §14"}
   MIN_MEDIAN_HOLD_MIN: {value: 12, unit: min, src: "EXE §8.7, §14"}
@@ -244,6 +244,7 @@ exe:
   SWEEP_AGAINST_IMMEDIATE: {value: true, unit: bool, src: "EXE §8.4B.6, §8.4B.7"}
   SWING_ATR_MULT: {value: 0.75, unit: mult, status: provisional, src: "EXE §15.2, §15.12"}
   SWING_ATR_WIN: {value: 14, unit: count, status: provisional, src: "EXE §15.2, §15.12"}
+  SWING_ATR_TF_MIN: {value: 5, unit: min, src: "EXE §15.2 (ATR(14 bars, 5-min))"}
   TCS_EXIT: {value: 0.35, unit: ratio, status: provisional, src: "EXE §7.1B, §8.5A.2, §15.8, §15.9, §15.10, §15.12"}
   TCS_HOLD: {value: 0.55, unit: ratio, status: provisional, src: "EXE §7.1E.1, §8.5A.2, §8.5A.6b, §9.2B, §9.2G.4, §15.8, §15.9, §15.12"}
   TCS_WEIGHTS: {value: {w1: 0.35, w2: 0.25, w3: 0.2, w4: 0.1, w5: 0.1}, unit: table, status: provisional, weights: true, src: "EXE §15.12"}
@@ -475,7 +476,7 @@ ob:
   MAGNET_HYSTERESIS: {value: 0.15, unit: ratio, src: "OB §8.3, §14"}
   MAGNET_MIN_DIST: {value: 5.0, unit: ratio, src: "OB §8.3, §14"}
   MAGNET_MIN_SCORE: {value: 0.5, unit: ratio, src: "OB §8.2, §8.3, §14, §16"}
-  MAGNET_WEIGHTS: {value: null, unit: table, status: spec_gap, weights: true, src: "OB §8.2, §8.3, §8.4"}
+  MAGNET_WEIGHTS: {value: {w1: 0.35, w2: 0.25, w3: 0.2, w4: 0.2}, unit: table, weights: true, src: "OB §8.2 (defaults 0.35, 0.25, 0.20, 0.20), §8.3, §8.4"}
   MAGNET_WEIGHTS_DEGRADED: {value: {w1: 0.64, w2: 0.0, w3: 0.0, w4: 0.36}, unit: table, weights: true, src: "OB §8.2, §8.3, §8.4"}
   MAX_CLOCK_SKEW_MS: {value: null, unit: ms, status: spec_gap, src: "OB §10.A.2, §10.A.5, §12.2, §14"}
   MAX_DASHED_ZONES: {value: 2, unit: count, src: "OB §6.7.7"}
@@ -502,6 +503,23 @@ ob:
   STALE_MS: {value: 2000, unit: ms, src: "OB §10.A.2, §10.A.5, §12.2, §14, §16"}
   SWEEP_LEVELS: {value: null, unit: count, status: spec_gap, src: "OB §9.4, §14"}
   SWEEP_WINDOW_MS: {value: null, unit: ms, status: spec_gap, src: "OB §9.4, §14"}
+  BAR_DIV_MIN_PRIOR: {value: 0, unit: count, src: "OB §6.5.3b, §6.5.7"}
+  BAR_DIV_RATIO: {value: 0.6, unit: ratio, status: provisional, src: "OB §6.5.3b, §6.5.7; orderflow_knowledge v7 bar_delta_divergence"}
+  FLIP_LOOKBACK_MIN: {value: 20, unit: min, src: "OB §6.5.3c, §6.5.7; orderflow_knowledge v7 delta_flip_retest"}
+  FLIP_MIN_DELTA_PCTILE: {value: 60, unit: pctile, status: provisional, src: "OB §6.5.3c (FLIP_MIN_DELTA), §6.5.7; orderflow_knowledge v7 delta_flip_retest (60th percentile of per-level |delta|)"}
+  FOOTPRINT_MAX_BARS: {value: 60, unit: bars, src: "OB §6.5.5"}
+  FOOTPRINT_TICK: {value: 5.0, unit: pts, src: "OB §6.5.1 (= PROFILE_TICK, asserted at startup)"}
+  MAX_TRAP_ZONES: {value: 4, unit: count, src: "OB §6.7.8"}
+  POC_MIG_BARS: {value: 10, unit: bars, src: "OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration"}
+  POC_MIG_MIN_MONO: {value: 0.7, unit: ratio, src: "OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration"}
+  SHOW_TRAP_ZONES: {value: true, unit: bool, src: "OB §6.7.8"}
+  TRAP_DIST_FLOOR_PTS: {value: 2.5, unit: pts, status: provisional, src: "OB §6.7.8; orderflow_knowledge trapped_trader"}
+  TRAP_DIST_FROM_EXTREME_ATR: {value: 0.08, unit: ratio, status: provisional, src: "OB §6.7.8; orderflow_knowledge trapped_trader"}
+  TRAP_MAX_AGE_SESSIONS: {value: 1, unit: sessions, src: "OB §6.7.8"}
+  TRAP_RELEASE_FADE_MIN: {value: 5, unit: min, src: "OB §6.7.8"}
+  UNFINISHED_CLEAR_TICKS: {value: 3, unit: count, src: "OB §6.5.3a, §6.5.7; orderflow_knowledge v7 unfinished_auction"}
+  UNFINISHED_EXTREME_TICKS: {value: 2, unit: count, src: "OB §6.5.3a, §6.5.7"}
+  UNFINISHED_MIN_BOTH_PCTILE: {value: 40, unit: pctile, status: provisional, src: "OB §6.5.3a (UNFINISHED_MIN_BOTH), §6.5.7; orderflow_knowledge v7 unfinished_auction (40th percentile of per-level volumes)"}
   ZONE_ALPHA_BASE: {value: 0.08, unit: ratio, src: "OB §6.7.7"}
   ZONE_ALPHA_SPAN: {value: 0.22, unit: ratio, src: "OB §6.7.7"}
   ZONE_LADDER_TINT_ALPHA: {value: 0.1, unit: ratio, src: "OB §6.7.7"}

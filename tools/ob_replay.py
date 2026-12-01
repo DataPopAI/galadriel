@@ -1,0 +1,167 @@
+"""Replay a recorded session through the Orderbook Desk (Orderbook §16 tests 11 and the Phase 6 exit gate).
+
+    uv run python tools/ob_replay.py /var/lib/galadriel/recordings/2026-12-02 [--runs 2] [--json out.json]
+
+Reports what the gate needs, measured on real data:
+  * determinism — two replays produce byte-identical snapshot streams (digest);
+  * latency — a snapshot's age if the session were replayed at 10× (backlog model on measured
+    processing time per simulated second), which must stay under PUBLISH_MS;
+  * the feed assumptions — TBT sequence steps (A1), print derivation (A2/A3), quote-age
+    distribution behind classification quality (§5.1), off-tick prints;
+  * how often each hard flag held, and the data_state split.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from engine.ob.desk import OrderbookDesk
+from engine.ob.flow import Quality
+from engine.plumbing.recorder import Kind, read_stream
+from engine.plumbing.replay import merged
+from engine.plumbing.tbt_decode import decode_depth
+from shared.config import startup
+
+
+def _meta(session: Path) -> dict[str, Any]:
+    for rec in read_stream(session / "data.galrec"):
+        if rec.kind is Kind.META:
+            m = rec.json()
+            if "future" in m:
+                return dict(m)
+    raise SystemExit("no session META with the future contract in data.galrec")
+
+
+def _hours(meta: dict[str, Any], override: str | None) -> tuple[dt.time, dt.time]:
+    spec = override or str(meta["future"].get("trading_session") or "")
+    first = spec.split("|")[0].strip(":")
+    if len(first) != 9:
+        raise SystemExit("trading session unknown: pass --session HHMM-HHMM (read it from the symbol master)")
+    a, b = first.split("-")
+    return dt.time(int(a[:2]), int(a[2:])), dt.time(int(b[:2]), int(b[2:]))
+
+
+def run(session: Path, hours: str | None) -> dict[str, Any]:
+    cfg = startup()
+    meta = _meta(session)
+    fut = meta["future"]
+    t_open, t_close = _hours(meta, hours)
+    desk = OrderbookDesk(
+        cfg,
+        fut["ticker"],
+        float(fut["tick"]),
+        int(fut["lot_size"]),
+        dt.date.fromisoformat(session.name),
+        t_open,
+        t_close,
+    )
+    publish_ns = int(cfg.ob.PUBLISH_MS) * 1_000_000
+    digest = hashlib.sha256()
+    next_pub = None
+    flags: collections.Counter[str] = collections.Counter()
+    states: collections.Counter[str] = collections.Counter()
+    sec_cost: dict[int, float] = collections.defaultdict(float)
+    quote_age_ms: list[float] = []
+    decode_errors = 0
+    n = 0
+    t_start = time.perf_counter()
+    for stream, rec in merged(session, ["tbt", "data"]):
+        n += 1
+        w0 = time.perf_counter()
+        if next_pub is None:
+            next_pub = rec.local_ns - rec.local_ns % publish_ns + publish_ns
+        while rec.local_ns >= next_pub:
+            snap = desk.publish_snapshot(next_pub)
+            digest.update(json.dumps(snap, sort_keys=True, default=str).encode())
+            for f in snap["data_quality_flags"]:
+                flags[f] += 1
+            states[snap["data_state"]] += 1
+            next_pub += publish_ns
+        if stream == "tbt" and rec.kind is Kind.RAW:
+            err, updates = decode_depth(rec.payload)
+            decode_errors += int(err)
+            for u in updates:
+                desk.on_depth(u, rec.local_ns)
+        elif stream == "data" and rec.kind is Kind.JSON:
+            msg = rec.json()
+            if isinstance(msg, dict) and msg.get("symbol") == desk.ticker:
+                if desk.book.last_update_ns:
+                    quote_age_ms.append((rec.local_ns - desk.book.last_update_ns) / 1e6)
+                desk.on_quote(msg, rec.local_ns, rec.exch_ns)
+        sec_cost[rec.local_ns // 1_000_000_000] += time.perf_counter() - w0
+    wall = time.perf_counter() - t_start
+    # 10× replay backlog: each simulated second must be processed within 0.1 s of wall time
+    lag = max_lag = 0.0
+    for s in sorted(sec_cost):
+        lag = max(0.0, lag + sec_cost[s] - 0.1)
+        max_lag = max(max_lag, lag)
+    q = desk.cvd.session_q
+    total = sum(q.values()) + desk.cvd.session_uncl
+    ages = sorted(quote_age_ms)
+    pubs = max(1, sum(states.values()))
+    return {
+        "session": session.name,
+        "records": n,
+        "wall_sec": round(wall, 2),
+        "digest": digest.hexdigest(),
+        "snapshots": sum(states.values()),
+        "data_state": dict(states),
+        "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
+        "max_snapshot_age_at_10x_ms": round(max_lag * 1000 + 1000 * max(sec_cost.values(), default=0) / 10, 1),
+        "A1_tbt_seq_steps": {str(k): v for k, v in sorted(desk.book.seq_jumps.items())},
+        "tbt_updates": desk.book.updates,
+        "sequence_gaps": desk.book.sequence_gaps,
+        "decode_errors": decode_errors,
+        "price_unit_errors": desk.book.price_unit_errors,
+        "prints_off_tick": desk.deriver.off_tick,
+        "volume_regressions": desk.deriver.vol_regressions,
+        "bars": len(desk.fp.bars),
+        "volume": total,
+        "classification": {
+            "HIGH": round(q[Quality.HIGH] / total, 4) if total else None,
+            "MEDIUM": round(q[Quality.MEDIUM] / total, 4) if total else None,
+            "LOW": round(q[Quality.LOW] / total, 4) if total else None,
+            "UNCLASSIFIED": round(desk.cvd.session_uncl / total, 4) if total else None,
+        },
+        "quote_age_ms_p50_p90_p99": [ages[int(f * (len(ages) - 1))] for f in (0.5, 0.9, 0.99)] if ages else None,
+        "session_cvd": desk.cvd.session_cvd,
+        "confirmed_concepts": len(desk.dev.confirmed()),
+        "trap_zones": len(desk.traps.zones),
+        "clusters": len(desk.clusters.clusters),
+        "unfinished_open": len(desk.fp.open_unfinished()),
+        "terminal_lines": len(desk.terminal.lines),
+        "tick_regime": desk.tick_regime_diag(),
+        "spec_gaps": desk.spec_gaps(),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("session", type=Path)
+    ap.add_argument("--runs", type=int, default=2)
+    ap.add_argument("--session-hours", dest="hours")
+    ap.add_argument("--json", type=Path)
+    a = ap.parse_args()
+    results = [run(a.session, a.hours) for _ in range(a.runs)]
+    out = results[0]
+    out["deterministic"] = len({r["digest"] for r in results}) == 1
+    text = json.dumps(out, indent=2, default=str)
+    print(text)
+    if a.json:
+        a.json.write_text(text, encoding="utf-8")
+    return 0 if out["deterministic"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
