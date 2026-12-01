@@ -1,0 +1,136 @@
+"""Write-ahead log and its database writer (BUILD_PLAN 4.7; SYSTEM_ARCHITECTURE §3.C.2 item 6).
+
+P2 records — trade_log, trade_events, decision_log, state snapshots — are written to a local
+append-only file **synchronously** (an fsync'd line, microseconds to milliseconds) before the broker
+call or state change they describe. A separate writer process flushes them to Postgres. A slow or
+unreachable database delays the journal, never an order; on restart the writer replays whatever
+was not yet flushed, and ``galadriel.wal_applied`` makes every record land exactly once.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+__all__ = ["WAL_TABLES", "Wal", "WalRecord", "WalWriter", "read_wal"]
+
+# Tables the writer may insert into. Anything else in a WAL line is refused, never executed.
+WAL_TABLES = frozenset(
+    {
+        "trade_log",
+        "trade_reasons",
+        "trade_events",
+        "decision_log",
+        "session_log",
+        "mistake_log",
+        "mode_switch_log",
+        "node_transitions",
+        "terminal_log",
+        "api_budget_log",
+        "preparation_report",
+        "telegram_outbox",
+    }
+)
+_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+@dataclass(frozen=True)
+class WalRecord:
+    wal_id: str  # "<file stem>:<seq>" — unique for ever
+    seq: int
+    ts_ns: int
+    table: str
+    row: Mapping[str, Any]
+
+
+class Wal:
+    """Append-only, fsync'd, one JSON line per record, one file per IST day."""
+
+    def __init__(self, directory: Path, stem: str) -> None:
+        self.directory = directory
+        self.stem = stem
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / f"{stem}.wal.jsonl"
+        self._lock = threading.Lock()
+        self._seq = sum(1 for _ in read_wal(self.path)) if self.path.exists() else 0
+        self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+
+    def append(self, table: str, row: Mapping[str, Any], ts_ns: int) -> WalRecord:
+        if table not in WAL_TABLES:
+            raise ValueError(f"WAL: {table!r} is not a WAL table")
+        with self._lock:
+            self._seq += 1
+            rec = WalRecord(f"{self.stem}:{self._seq}", self._seq, ts_ns, table, dict(row))
+            line = json.dumps(
+                {"seq": rec.seq, "ts_ns": ts_ns, "table": table, "row": rec.row},
+                separators=(",", ":"),
+                default=str,
+            )
+            os.write(self._fd, (line + "\n").encode())
+            os.fsync(self._fd)
+        return rec
+
+    def close(self) -> None:
+        os.close(self._fd)
+
+
+def read_wal(path: Path) -> Iterator[WalRecord]:
+    """Every complete record in a WAL file. A torn final line (crash mid-write) is ignored."""
+    stem = path.name.removesuffix(".wal.jsonl")
+    with path.open("rb") as fh:
+        for raw in fh:
+            if not raw.endswith(b"\n"):
+                return
+            d = json.loads(raw)
+            yield WalRecord(f"{stem}:{d['seq']}", int(d["seq"]), int(d["ts_ns"]), str(d["table"]), d["row"])
+
+
+class WalWriter:
+    """Flushes WAL records into Postgres, exactly once each (``galadriel.wal_applied``)."""
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def flush(self, path: Path) -> int:
+        """Apply every record of ``path`` not yet applied. Returns how many were written now."""
+        import psycopg  # noqa: PLC0415 - the writer process needs it; the engine path does not
+        from psycopg import sql  # noqa: PLC0415
+
+        written = 0
+        with psycopg.connect(self.dsn) as conn:
+            for rec in read_wal(path):
+                if rec.table not in WAL_TABLES:
+                    raise ValueError(f"WAL {rec.wal_id}: table {rec.table!r} refused")
+                cols = list(rec.row)
+                if not cols or not all(_IDENT.match(c) for c in cols):
+                    raise ValueError(f"WAL {rec.wal_id}: bad column names")
+                with conn.transaction():
+                    claimed = conn.execute(
+                        "INSERT INTO galadriel.wal_applied (wal_id, table_name) VALUES (%s, %s) "
+                        "ON CONFLICT (wal_id) DO NOTHING RETURNING wal_id",
+                        (rec.wal_id, rec.table),
+                    ).fetchone()
+                    if claimed is None:
+                        continue
+                    stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({})").format(
+                        sql.Identifier(rec.table),
+                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                    )
+                    conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
+                written += 1
+        return written
+
+
+def _adapt(v: Any) -> Any:
+    if isinstance(v, (dict, list)):
+        from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+        return Jsonb(v)
+    return v

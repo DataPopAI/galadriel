@@ -1,0 +1,26 @@
+# Daily raw recorder (BUILD_PLAN 4.4). Started by galadriel-recorder.timer before the open.
+# Exit 3 = no Fyers sign-in before the close: do not restart-loop on it.
+[Unit]
+Description=Galadriel raw market recorder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m engine.plumbing.recorder_service
+Nice=-5
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=3
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel

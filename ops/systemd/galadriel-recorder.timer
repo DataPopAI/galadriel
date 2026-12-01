@@ -1,0 +1,11 @@
+# Weekdays 08:50 IST. Holidays: the recorder waits for data and records nothing; the manifest says so.
+[Unit]
+Description=Start the Galadriel recorder before the open
+
+[Timer]
+OnCalendar=Mon..Fri 08:50 Asia/Kolkata
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

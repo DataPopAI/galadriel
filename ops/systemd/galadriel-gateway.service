@@ -1,0 +1,25 @@
+# UI gateway (Phase 4 subset: /health and the Fyers sign-in). Lower OS priority than the engine.
+[Unit]
+Description=Galadriel gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/uvicorn gateway.app:app --host 127.0.0.1 --port 8000 --proxy-headers --no-server-header
+Nice=5
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel
+
+[Install]
+WantedBy=multi-user.target

@@ -377,3 +377,52 @@ def test_memory_has_the_hnsw_cosine_index(db: psycopg.Connection) -> None:
     assert idx is not None
     assert "hnsw" in idx[0]
     assert "vector_cosine_ops" in idx[0]
+
+
+# --- WAL writer (BUILD_PLAN 4.7) --------------------------------------------------------------------
+
+
+def test_wal_writer_lands_each_record_exactly_once(db: psycopg.Connection, tmp_path: Path) -> None:
+    from engine.plumbing.wal import Wal, WalWriter
+
+    assert DSN
+    wal = Wal(tmp_path, "2026-12-02-engine")
+    wal.append(
+        "terminal_log",
+        {
+            "ts": "2026-12-02T09:15:00+05:30",
+            "session_date": "2026-12-02",
+            "mode": "PAPER",
+            "category": "SESSION",
+            "severity": "INFO",
+            "message": "recorder started",
+        },
+        1,
+    )
+    wal.append(
+        "decision_log",
+        {
+            "decision_id": "D-WAL-1",
+            "ts": "2026-12-02T09:40:00+05:30",
+            "session_date": "2026-12-02",
+            "action": "REFUSE",
+            "failing_gate": "EV_MIN_R",
+            "scores": {"ecs": 0.66},
+            "switch_position": "PAPER",
+            "effective_mode": "PAPER",
+            "config_hash": "0" * 64,
+        },
+        2,
+    )
+    wal.close()
+    writer = WalWriter(DSN)
+    try:
+        assert writer.flush(wal.path) == 2
+        assert writer.flush(wal.path) == 0  # replay after a restart writes nothing twice
+        n = db.execute("SELECT count(*) FROM galadriel.decision_log WHERE decision_id = 'D-WAL-1'").fetchone()
+        assert n == (1,)
+        scores = db.execute("SELECT scores FROM galadriel.decision_log WHERE decision_id = 'D-WAL-1'").fetchone()
+        assert scores == ({"ecs": 0.66},)
+    finally:
+        _wipe(db)
+        migrate.run(DSN, apply_pending=True)

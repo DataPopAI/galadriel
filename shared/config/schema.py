@@ -19,10 +19,18 @@ class _Desk(BaseModel):
 
 class SystemConfig(_Desk):
     AGENT_VETO_MODE: str  # set; M26.11
+    API_BUDGET_FRAC: float  # set; FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2
     APP_BASE_URL: str  # set; TG §7
+    CLOCK_DRIFT_BLOCK_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
+    CLOCK_DRIFT_WARN_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
+    ENGINE_LOOP_BUDGET_MS: int  # set; SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9
+    EVENT_DROP_ALARM: int | None  # spec_gap; SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)
+    EVENT_MAX_AGE_MS: int  # set; SYSTEM_ARCHITECTURE §3.A.3
     FYERS_APP_PROFILE: Literal['DEV', 'PROD'] | None  # secret; TG §0.1, §7
+    FYERS_DATA_LIMITS: Mapping[str, Any]  # set; OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)
     FYERS_PLAN: Literal['STANDARD', 'PRIME']  # set; M35; OPT §2.4
     FYERS_REDIRECT_URL: str  # set; TG §7
+    FYERS_TRANSACTION_LIMITS: Mapping[str, Any] | None  # spec_gap; FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)
     RUNTIME_PROMPT_MAX_TOKENS: int  # set; M26.11
     VETO_TTL_SEC: int  # set; M26.11, M33.3
 
@@ -53,6 +61,8 @@ class UiConfig(_Desk):
     TERM_BIG_ADD_PCT: float  # set; UI §1.4, §8
     TERM_DEDUP_SEC: int  # set; UI §1.4, §8
     TERM_INFO_MAX_PER_MIN: int  # set; UI §1.4, §8
+    UI_MIN_PUBLISH_MS: int  # set; SYSTEM_ARCHITECTURE §3.C.4
+    UI_PUBLISH_MS: int  # set; SYSTEM_ARCHITECTURE §3.C.2
 
 
 class ExecutionConfig(_Desk):

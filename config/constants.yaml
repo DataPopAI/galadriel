@@ -29,6 +29,14 @@ system:
   APP_BASE_URL: {value: "https://trade.blemai.app", unit: url, src: "TG §7"}
   FYERS_APP_PROFILE: {value: null, unit: enum, status: secret, choices: [DEV, PROD], src: "TG §0.1, §7"}
   FYERS_PLAN: {value: STANDARD, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4"}
+  FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
+  FYERS_TRANSACTION_LIMITS: {value: null, unit: table, status: spec_gap, src: "FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)"}
+  API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2"}
+  EVENT_MAX_AGE_MS: {value: 500, unit: ms, src: "SYSTEM_ARCHITECTURE §3.A.3"}
+  EVENT_DROP_ALARM: {value: null, unit: count, status: spec_gap, src: "SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)"}
+  ENGINE_LOOP_BUDGET_MS: {value: 200, unit: ms, src: "SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9"}
+  CLOCK_DRIFT_WARN_MS: {value: 250, unit: ms, status: provisional, src: "FUNCTION_CATALOG §5.9 (P)"}
+  CLOCK_DRIFT_BLOCK_MS: {value: 1000, unit: ms, status: provisional, src: "FUNCTION_CATALOG §5.9 (P)"}
   FYERS_REDIRECT_URL: {value: "https://trade.blemai.app/fyers/callback", unit: url, src: "TG §7"}
   RUNTIME_PROMPT_MAX_TOKENS: {value: 8, unit: tokens, src: "M26.11"}
   VETO_TTL_SEC: {value: 120, unit: s, src: "M26.11, M33.3"}
@@ -54,6 +62,8 @@ tg:
 
 # --- Dashboard (UI_SPEC §8) --------------------------------------------------------------------
 ui:
+  UI_PUBLISH_MS: {value: 1000, unit: ms, src: "SYSTEM_ARCHITECTURE §3.C.2"}
+  UI_MIN_PUBLISH_MS: {value: 5000, unit: ms, src: "SYSTEM_ARCHITECTURE §3.C.4"}
   AUTH_WARN_MIN: {value: 60, unit: min, src: "UI §4, §8"}
   EDGE_PULSE_MIN_SEC: {value: 1, unit: s, src: "UI §8"}
   ORB_MAX_FPS: {value: 30, unit: count, src: "UI §8"}

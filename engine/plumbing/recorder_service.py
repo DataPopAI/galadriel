@@ -1,0 +1,266 @@
+"""The daily recorder process (BUILD_PLAN 4.4). Started by systemd before the open on weekdays.
+
+    uv run python -m engine.plumbing.recorder_service
+
+1. Wait for today's Fyers token (the owner signs in at https://trade.blemai.app/fyers/login).
+2. Read the symbol master: near-month NIFTY future, NIFTY spot, India VIX, and the option strikes
+   around the money for the nearest expiry — every symbol string read, none built.
+3. Record TBT depth (raw), the data socket and the order socket until the session closes, with
+   explicit gap markers, a health line every minute, and a manifest at the end.
+
+Recording never places an order and never needs the dashboard; it runs every trading day from
+Phase 4 on, because a session not recorded is lost for good.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+import requests
+from fyers_apiv3 import fyersModel
+
+from engine.plumbing.budget import ApiBudget, Category, Limits, Priority, RateLimitGuard
+from engine.plumbing.clock import IST, ist_now
+from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
+from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check
+from engine.plumbing.monitors import ClockSync
+from engine.plumbing.paths import recordings_dir, sdk_log_dir, token_path
+from engine.plumbing.recorder import Recorder
+from engine.plumbing.supervisor import Backoff, GapTracker, MarketHours
+from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master
+from shared.config import startup
+
+log = logging.getLogger("galadriel.recorder")
+UNDERLYING = "NIFTY"
+VIX = "INDIAVIX"
+OPTION_STRIKES_EACH_SIDE = 10
+POST_CLOSE_MIN = 10
+TOKEN_POLL_SEC = 20
+
+
+def _git_commit() -> str:
+    try:
+        out = subprocess.run(
+            ["/usr/bin/git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=Path(__file__).resolve().parents[2],
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+class RecorderService:
+    def __init__(self) -> None:
+        self.cfg = startup()
+        self.stop_flag = threading.Event()
+        self.secret = os.environ.get("DASHBOARD_LOGIN_SECRET", "")
+        self.log_dir = str(sdk_log_dir())
+        plan = str(self.cfg.system.FYERS_PLAN)
+        limits = Limits.from_table(self.cfg.system.FYERS_DATA_LIMITS[plan])
+        self.budget = ApiBudget({Category.DATA: limits}, float(self.cfg.system.API_BUDGET_FRAC))
+        self.guard = RateLimitGuard(self.budget)
+        self.clock_sync = ClockSync(
+            int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
+            int(self.cfg.system.CLOCK_DRIFT_BLOCK_MS),
+            int(self.cfg.exe.CLOCK_DRIFT_HALT_MS),
+        )
+
+    # -- steps ---------------------------------------------------------------------------------
+
+    def wait_for_token(self, deadline: dt.time) -> TokenRecord:
+        store = TokenStore(token_path(), self.secret)
+        announced = False
+        while not self.stop_flag.is_set():
+            rec = store.load()
+            try:
+                name = auth_check(rec, time.time_ns(), log_dir=self.log_dir)
+                assert rec is not None
+                log.info("Fyers token valid for %s (issued %s)", name, rec.issued_date_ist)
+                return rec
+            except AuthError as exc:
+                if not announced:
+                    log.warning("waiting for today's Fyers sign-in: %s", exc)
+                    announced = True
+            if ist_now().time() >= deadline:
+                raise AuthError("no valid Fyers token before the session closed")
+            self.stop_flag.wait(TOKEN_POLL_SEC)
+        raise AuthError("stopped while waiting for a token")
+
+    def load_master(self) -> SymbolMaster:
+        insts = []
+        for url in (FO_URL, CM_URL):
+            r = requests.get(url, timeout=60)
+            r.raise_for_status()
+            insts += parse_master(r.text)
+        return SymbolMaster(insts)
+
+    def reference_price(self, rec: TokenRecord, ticker: str) -> float | None:
+        if not self.budget.try_acquire(Category.DATA, Priority.QUOTES, time.monotonic()):
+            return None
+        model = fyersModel.FyersModel(
+            client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=self.log_dir
+        )
+        resp = model.quotes({"symbols": ticker})
+        if isinstance(resp, dict) and resp.get("code") == 429:
+            log.error("quotes: %s", self.guard.on_http_429())
+            return None
+        try:
+            return float(resp["d"][0]["v"]["lp"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            log.warning("quotes: no price in %s", str(resp)[:200])
+            return None
+
+    # -- main ------------------------------------------------------------------------------------
+
+    def run(self) -> int:
+        today = ist_now().date()
+        master = self.load_master()
+        fut = master.near_future(UNDERLYING, today)
+        hours = MarketHours.from_master(fut.trading_session)
+        log.info("session hours %s-%s from the symbol master (%s)", hours.open, hours.close, fut.ticker)
+        rec = self.wait_for_token(hours.close)
+        spot = master.index(UNDERLYING)
+        vix = master.index(VIX)
+        ref = self.reference_price(rec, fut.ticker)
+        options: list[str] = []
+        expiries = master.option_expiries(UNDERLYING, today)
+        if ref is not None and expiries:
+            options = [i.ticker for i in master.options_around(UNDERLYING, expiries[0], ref, OPTION_STRIKES_EACH_SIDE)]
+        data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options]
+
+        recorder = Recorder(recordings_dir(), today.isoformat())
+        meta = {
+            "session_date": today.isoformat(),
+            "started_ist": ist_now().isoformat(),
+            "commit": _git_commit(),
+            "config_hash": self.cfg.config_hash,
+            "fyers_apiv3": version("fyers-apiv3"),
+            "app_profile": rec.profile,
+            "future": {"ticker": fut.ticker, "lot_size": fut.lot_size, "tick": fut.tick_size, "expiry": fut.expiry},
+            "spot": spot.ticker,
+            "vix": vix.ticker,
+            "options": {"expiry": expiries[0] if expiries else None, "ref_price": ref, "tickers": options},
+            "hours": [hours.open.isoformat(), hours.close.isoformat()],
+        }
+        for stream in ("tbt", "data", "order"):
+            recorder.meta(stream, time.time_ns(), meta)
+
+        def event(stream: str) -> Any:
+            def on_event(kind: str, detail: str) -> None:
+                log.info("%s %s %s", stream, kind, detail)
+                recorder.meta(stream, time.time_ns(), {"event": kind, "detail": detail})
+
+            return on_event
+
+        def on_tbt(local_ns: int, exch_ns: int, raw: bytes) -> None:
+            recorder.raw("tbt", local_ns, exch_ns, raw)
+            if exch_ns:
+                self.clock_sync.observe(exch_ns, local_ns)
+
+        tbt = TbtFeed(rec.socket_token, [fut.ticker], on_tbt, event("tbt"))
+        data = DataFeed(
+            rec.socket_token, data_symbols, lambda a, b, m: recorder.json("data", a, b, m), event("data"), self.log_dir
+        )
+        order = OrderFeed(
+            rec.socket_token, lambda a, b, m: recorder.json("order", a, b, m), event("order"), self.log_dir
+        )
+        stale = float(self.cfg.ob.STALE_MS) / 1000.0
+        gaps = {
+            "tbt": GapTracker("tbt", stale, lambda s, st, why: recorder.gap(s, time.time_ns(), st, why)),
+            "data": GapTracker("data", stale, lambda s, st, why: recorder.gap(s, time.time_ns(), st, why)),
+        }
+        backoff = Backoff()
+        tbt.start()
+        data.start()
+        order.start()
+
+        end = dt_combine(today, hours.close) + POST_CLOSE_MIN * 60
+        last_health = 0.0
+        try:
+            while not self.stop_flag.is_set() and time.time() < end:
+                now_m = time.monotonic()
+                market_open = hours.is_open(ist_now().time())
+                for name, feed in (("tbt", tbt), ("data", data)):
+                    silent = None if feed.stats.last_msg_mono is None else now_m - feed.stats.last_msg_mono
+                    in_gap = gaps[name].check(market_open, silent, feed.stats.connected)
+                    if name == "tbt":
+                        if in_gap:
+                            backoff.schedule(now_m)
+                            if backoff.due(now_m):
+                                log.warning("tbt silent/disconnected in session: reconnecting")
+                                tbt.restart()
+                        else:
+                            backoff.reset()
+                recorder.flush()
+                if now_m - last_health >= 60:
+                    last_health = now_m
+                    recorder.json("health", time.time_ns(), 0, self._health(tbt, data, order, gaps))
+                self.stop_flag.wait(1.0)
+        finally:
+            for f in (tbt, data, order):
+                try:
+                    f.stop()
+                except Exception as exc:
+                    log.warning("stop %s: %r", type(f).__name__, exc)
+            summary = recorder.close()
+            manifest = {
+                **meta,
+                "ended_ist": ist_now().isoformat(),
+                "streams": summary,
+                "gaps": {k: g.gaps for k, g in gaps.items()},
+                "book_resync_pending": sorted(tbt.resync_pending),
+                "clock_drift_ms": self.clock_sync.drift_ms,
+            }
+            (recorder.dir / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
+            log.info("recording closed: %s", json.dumps(summary))
+        return 0
+
+    def _health(self, tbt: TbtFeed, data: DataFeed, order: OrderFeed, gaps: dict[str, GapTracker]) -> dict[str, Any]:
+        return {
+            "ts_ist": ist_now().isoformat(),
+            "tbt": {
+                "connected": tbt.stats.connected,
+                "msgs": tbt.stats.messages,
+                "reconnects": tbt.stats.connects,
+                "resync_pending": sorted(tbt.resync_pending),
+            },
+            "data": {"connected": data.stats.connected, "msgs": data.stats.messages},
+            "order": {"connected": order.stats.connected, "msgs": order.stats.messages},
+            "gaps_open": {k: g.in_gap for k, g in gaps.items()},
+            "clock": {"drift_ms": self.clock_sync.drift_ms, "state": self.clock_sync.state().value},
+            "budget": {"sent": self.budget.sent[Category.DATA], "refused": self.budget.refused[Category.DATA]},
+        }
+
+
+def dt_combine(day: dt.date, t: dt.time) -> float:
+    return dt.datetime.combine(day, t, tzinfo=IST).timestamp()
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stdout)
+    svc = RecorderService()
+    signal.signal(signal.SIGTERM, lambda *_: svc.stop_flag.set())
+    signal.signal(signal.SIGINT, lambda *_: svc.stop_flag.set())
+    try:
+        return svc.run()
+    except AuthError as exc:
+        log.error("not recording: %s", exc)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

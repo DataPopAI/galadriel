@@ -1,4 +1,19 @@
-# /etc/caddy/Caddyfile on the VPS. Phase 0 placeholder; Phase 11 proxies to the gateway.
+# /etc/caddy/Caddyfile — auto-TLS for trade.blemai.app (.app is HSTS-preloaded: HTTPS only).
+# Phase 4: /health and the Fyers sign-in go to the gateway; everything else is a placeholder
+# until the dashboard (Phase 11).
 trade.blemai.app {
-	respond "Galadriel OK" 200
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	@gateway path /health /fyers/*
+	handle @gateway {
+		reverse_proxy 127.0.0.1:8000
+	}
+	handle {
+		respond "Galadriel OK" 200
+	}
 }
