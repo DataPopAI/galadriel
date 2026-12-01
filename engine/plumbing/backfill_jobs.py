@@ -37,12 +37,20 @@ from engine.plumbing.budget import ApiBudget, Category, Limits, RateLimitGuard
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.fyers_auth import TokenStore, auth_check
 from engine.plumbing.history import Candle, HistoryClient
-from engine.plumbing.paths import sdk_log_dir, token_path
+from engine.plumbing.paths import cache_dir, sdk_log_dir, token_path
 from engine.plumbing.symbols import FO_URL, SymbolMaster, parse_master
 from shared.config import startup
 
 log = logging.getLogger("galadriel.backfill")
 JOBS = ("daily", "spot_1m", "futures_1m", "rfr", "iv", "assumptions")
+
+
+def _market_window() -> str | None:
+    """Backfill stops before 08:45 IST on weekdays: the recorder starts at 08:50 and the Data budget is the session's."""
+    now = ist_now()
+    if now.weekday() < 5 and dt.time(8, 45) <= now.time() < dt.time(15, 45):
+        return "market window 08:45-15:45 IST"
+    return None
 
 
 class BackfillRefusedError(RuntimeError):
@@ -69,7 +77,9 @@ class Runner:
             float(self.cfg.system.API_BUDGET_FRAC),
         )
         caps = {k: int(v) for k, v in self.cfg.system.FYERS_HISTORY_MAX_DAYS.items()}
-        self.client = HistoryClient(self.model, budget, RateLimitGuard(budget), caps, on_request=self._log_request)
+        self.client = HistoryClient(
+            self.model, budget, RateLimitGuard(budget), caps, on_request=self._log_request, stop_check=_market_window
+        )
         self.today = now.date()
         self.yesterday = self.today - dt.timedelta(days=1)
         self.rows = 0
@@ -343,6 +353,25 @@ class Runner:
         days = [d for d in days if d <= self.yesterday][-n_days:]
         return days, spot, fut, rfr
 
+    def _cached_contracts(self, expiry: dt.date) -> list[str]:
+        f = cache_dir() / f"contracts_{expiry.isoformat()}.json"
+        if f.exists():
+            return list(json.loads(f.read_text(encoding="utf-8")))
+        _, opts = self.client.expired_contracts(UNDERLYING, expiry)
+        f.write_text(json.dumps(opts), encoding="utf-8")
+        return opts
+
+    def _cached_1m(self, symbol: str, start: dt.date, end: dt.date) -> list[Candle]:
+        """1-minute candles of an EXPIRED contract: immutable, so cached on disk and never fetched twice."""
+        f = cache_dir() / f"{symbol.replace(':', '_')}_1_{start.isoformat()}_{end.isoformat()}.json"
+        if f.exists():
+            return [Candle(*row) for row in json.loads(f.read_text(encoding="utf-8"))]
+        got = self.client.candles(symbol, "1", start, end, "IV_BACKFILL", expired=True)
+        f.write_text(
+            json.dumps([[c.ts, c.open, c.high, c.low, c.close, c.volume, c.oi] for c in got]), encoding="utf-8"
+        )
+        return got
+
     def iv_rows(
         self, only_expiries: set[dt.date] | None = None
     ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], collections.Counter[str]]:
@@ -363,7 +392,7 @@ class Runner:
         strike_rows: list[tuple[Any, ...]] = []
         skipped: collections.Counter[str] = collections.Counter()
         for e, edays in sorted(by_expiry.items()):
-            _, opts = self.client.expired_contracts(UNDERLYING, e)
+            opts = self._cached_contracts(e)
             chain: dict[tuple[float, str], str] = {}
             for tick in opts:
                 p = parse_option(tick)
@@ -389,8 +418,7 @@ class Runner:
                                 need.add((strikes[i + off], kind))
             bars: dict[tuple[float, str], dict[int, Candle]] = {}
             for key in sorted(need):
-                got = self.client.candles(chain[key], "1", min(edays), max(edays), "IV_BACKFILL", expired=True)
-                bars[key] = {c.ts: c for c in got}
+                bars[key] = {c.ts: c for c in self._cached_1m(chain[key], min(edays), max(edays))}
             for d, i in sorted(centre.items()):
                 target = int(dt.datetime.combine(d, snap_time, IST).timestamp())
                 kc = strikes[i]

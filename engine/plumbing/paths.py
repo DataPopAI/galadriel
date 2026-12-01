@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__all__ = ["recordings_dir", "sdk_log_dir", "state_dir", "token_path", "wal_dir"]
+__all__ = ["cache_dir", "recordings_dir", "sdk_log_dir", "state_dir", "token_path", "wal_dir"]
 
 
 def state_dir() -> Path:
@@ -33,3 +33,8 @@ def recordings_dir() -> Path:
 
 def wal_dir() -> Path:
     return _sub("wal")
+
+
+def cache_dir() -> Path:
+    """Immutable API results (expired contracts never change), so an interrupted backfill resumes free."""
+    return _sub("cache")

@@ -92,6 +92,7 @@ class HistoryClient:
         max_days: dict[str, int],
         on_request: LogHook | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        stop_check: Callable[[], str | None] | None = None,
     ) -> None:
         self.m = model
         self.budget = budget
@@ -99,14 +100,22 @@ class HistoryClient:
         self.max_days = max_days
         self.on_request = on_request
         self.sleep = sleep
+        self.stop_check = stop_check  # returns a reason to stop before the next request, e.g. the market window
         self.requests = 0
 
     # -- budgeted call ---------------------------------------------------------------------------
 
+    def _stop(self) -> None:
+        reason = self.stop_check() if self.stop_check else None
+        if reason:
+            raise HistoryError(f"history stopped: {reason}")
+
     def _call(self, fn: Callable[[dict[str, Any]], Any], params: dict[str, Any], purpose: str) -> Any:
+        self._stop()
         self.budget.mark_waiting(Category.DATA, Priority.HISTORY, +1)
         try:
             while not self.budget.try_acquire(Category.DATA, Priority.HISTORY, time.monotonic()):
+                self._stop()  # a budget wait must never run into the session
                 self.sleep(max(self.budget.wait_hint(Category.DATA, Priority.HISTORY, time.monotonic()), 0.05))
         finally:
             self.budget.mark_waiting(Category.DATA, Priority.HISTORY, -1)

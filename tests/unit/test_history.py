@@ -214,3 +214,19 @@ def test_expiry_for_respects_min_dte() -> None:
     assert expiry_for(exp, dt.date(2026, 11, 30), 1) == dt.date(2026, 12, 1)
     assert expiry_for(exp, dt.date(2026, 11, 30), 2) == dt.date(2026, 12, 8)
     assert expiry_for(exp, dt.date(2026, 12, 1), 1) == dt.date(2026, 12, 8)  # never the expiry day itself
+
+
+def test_history_stops_before_the_market_window() -> None:
+    model = _Model([FEB_FUT])
+    budget = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8)
+    client = HistoryClient(
+        model,
+        budget,
+        RateLimitGuard(budget),
+        {"minute": 100, "daily": 366},
+        sleep=lambda s: None,
+        stop_check=lambda: "market window 08:45-15:45 IST",
+    )
+    with pytest.raises(HistoryError, match="market window"):
+        client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")
+    assert model.calls == []  # nothing was sent

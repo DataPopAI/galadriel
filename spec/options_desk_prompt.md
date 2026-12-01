@@ -206,6 +206,7 @@ ER window fills.
 - V5. Whether `iv` is returned as a percentage (18.5) or a decimal (0.185). Every formula in Section 5 depends on this. Test against a known value.
 - V6. The India VIX symbol string in the Fyers symbol master. Required for the Section 2.6 cross-check and the cold-start bridge — do not guess it.
 - V10. **RESOLVED — expired contract data exists.** Fyers added Expired F&O Contracts Data APIs on 6 September 2026 under `/data/history/fno/expired`: **Get Expiry Dates**, **Get Expired Contracts**, and **Get Expired F&O Data**, the last of which returns Greeks via `include_greeks` since 1 October 2026. Use **Get Expired Contracts** to obtain symbol strings rather than constructing them — hand-built expired symbols were the likely obstacle here. **One test remains:** confirm whether `include_greeks` returns implied volatility directly. If it does, the Black-Scholes inversion planned in Section 2.6 is unnecessary and its error term disappears with it. Test one expired ATM contract before writing any inversion code.
+  **Tested 2026-12-02 (`include_greeks=1`, resolutions `1D` and `1`):** the five greek columns are returned, but **every value is `null` for recent weekly contracts** (e.g. `NSE:NIFTY26D0126150CE/PE`, 26 Nov–1 Dec 2026). Where values exist (e.g. `NSE:NIFTY25MAR23000CE`, 60-minute bars, 26–27 Mar 2025) Fyers' own IV explodes into expiry — 25.8% → 72.7% → 169.7% — because it is computed from each candle's last trade like any single-price inversion. **So the vendor IV does not replace the inversion, and it does not cure the near-expiry error either.** The inversion stays, in the calc_version 2 form of §2.6. (The first V10 test sent `greeks=1`, not the documented `include_greeks=1`, and wrongly recorded FALSIFIED.)
 - V11. Whether the option chain endpoint's `timestamp` parameter accepts past dates, and how far back. If it reaches 3 years it is a cheaper backfill route than reconstructing IV from option candles.
 - V7. Exchange holiday calendar and any special or truncated sessions.
 - V8. Whether `theta` is per calendar day or per trading day.
@@ -248,6 +249,25 @@ Pull **only the ATM contracts**, not the whole chain. Every option contract is a
 Budget: **~312 requests** for 3 years of ATM IV, **~1,144** for 1 year of ATM ±5. One afternoon, run once, never repeated.
 
 Inversion caveats, all of which must be honoured or the series is noise: match the option bar to the futures bar at the **same timestamp**; use only liquid near-ATM strikes; discard any day where the option close is stale (unchanged while the future moved); record the risk-free rate used.
+
+#### calc_version 2 (2026-12-02) — synchronized snapshot and put-call-parity forward
+
+**Steps 1–3 above are superseded.** Built as written (calc_version 1), they inverted each contract's **daily close** against the futures basis, and the daily closes are not synchronized: an option's last trade can be minutes before 15:30, and the future now trades to 15:40. One day before a weekly expiry a few rupees of that mismatch decide the IV: on 30 Nov 2026 (expiry 1 Dec) version 1 gave **CE 10.18% and PE 30.13%** at the same strike (India VIX 16.16), and the ATM average 20.15% was noise. Days just before expiry are where `T` is smallest, so the error was largest exactly there, and it contaminated the 756-day IVP.
+
+Version 2 is the method institutions and the exchange use (India VIX and CBOE VIX compute the forward from put-call parity at the strike where |C − P| is smallest, from quotes taken at the same moment, with time measured in minutes):
+
+1. **The expiry is the one the desk could trade that day:** the nearest with `DTE >= MIN_DTE` (§6.7), so the history measures the same instrument the live gate compares it to. Each row records `dte_days`.
+2. **One synchronized bar per day.** CE and PE of every candidate strike are read from **1-minute** expired-contract candles at the **same bar**: `IV_SNAPSHOT_TIME` (15:29, provisional), or the latest bar at which the centre strike's CE **and** PE both traded, no more than `IV_SNAPSHOT_MAX_LAG_MIN` (15, provisional) earlier. A strike that did not trade in that bar is left out — never filled from another minute.
+3. **The forward comes from the options themselves:** `K0 = argmin |C − P|`, `F = K0 + e^(rT) × (C(K0) − P(K0))`. No futures or spot close enters the IV, so neither the basis, the roll nor the 15:40 futures close can distort it.
+4. **`T` in minutes** from the bar's close to the expiry's 15:30 close, over 525,600 minutes a year (the India VIX convention); `r` from `risk_free_rate_daily`.
+5. **ATM = the strike nearest `F`;** CE and PE IV by Black-76 at `F`. At `K0` the two agree by construction, which is the point: a CE/PE disagreement can no longer come from the reference.
+6. ATM ±1 strikes for the 756-day ATM series; ATM ±5 for the last 252 days. Every row records `snapshot_ts`, `forward`, `k0`, `t_years` and `calc_version = 2`; version 2 replaces version 1 in one transaction, never mixed in one series.
+
+Measured on the same days (1 Dec 2026 expiry): 26 Nov 14.64% (v1 15.65 / 13.57), 27 Nov 13.60% (v1 12.25 / 15.03), 30 Nov **18.85%** (v1 10.18 / 30.13); India VIX 16.84 / 16.55 / 16.16.
+
+**Budget and running.** About 3,900 requests for the full recompute (one 1-minute request per contract per expiry week; ~59 per expiry inside the 252-day ±5 window, ~8 outside it), which exceeds one night's 80% budget. Expired contracts never change, so every response is cached on disk (`/var/lib/galadriel/cache`) and a run stopped by the budget resumes the next night without re-fetching. Every history request also stops at **08:45 IST** on weekdays so a budget wait can never run into the session.
+
+**Live consistency.** IVP compares today's `IV_atm` (§5.1) against this series, so the live reading must be measured the same way — see §5.1.
 
 #### Cold start, if expired-contract data is unavailable (V10)
 If the plan does not return expired option symbols, the backfill is impossible and the fallback is:
@@ -927,6 +947,8 @@ This section is the owner's core protection. It must be computed before strike s
 
 ### 5.1 ATM implied volatility
 `IV_atm` = the EWMA-smoothed IV of the ATM strike, averaged across CE and PE. Record it to the IV history store every `IV_SNAPSHOT_SEC`.
+
+**Measured like the history (2026-12-02, §2.6 calc_version 2).** For IVP to compare like with like, `IV_atm` is computed per expiry from the **same chain refresh** (one snapshot, CE and PE mids together) with the forward taken from put-call parity at `K0 = argmin |C − P|`, and `T` in minutes to the 15:30 expiry close. `underlying_ref` (§2.3A) is unchanged for everything else — ATM selection for the levels, the arbitrage filter, GEX, EM — and the parity forward is published beside it every refresh, so a gap between the two is visible rather than silently mixed. The daily history row is the reading at `IV_SNAPSHOT_TIME`.
 
 ### 5.2 Realized volatility
 From underlying 1-minute candles (reuse the Orderbook Desk's base candles):
