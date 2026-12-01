@@ -13,7 +13,7 @@ install -m 644 "$REPO"/ops/systemd/galadriel-*.service "$REPO"/ops/systemd/galad
 install -m 644 "$REPO"/ops/caddy/Caddyfile /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile >/dev/null
 systemctl daemon-reload
-systemctl enable --now galadriel-gateway.service galadriel-recorder.timer
+systemctl enable --now galadriel-gateway.service galadriel-recorder.timer galadriel-postsession.timer
 systemctl restart galadriel-gateway.service
 systemctl reload caddy
 echo "deployed $(sudo -u galadriel git -C $REPO log --oneline -1)"

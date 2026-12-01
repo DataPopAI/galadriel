@@ -1,0 +1,12 @@
+# Weekdays 16:00 IST: the recorder stops at 15:50 (close + POST_CLOSE_MIN) and writes the manifest last.
+# Missed runs (VPS down) catch up at boot: the upload picks up every finished session without a marker.
+[Unit]
+Description=Run the Galadriel post-session jobs after the close
+
+[Timer]
+OnCalendar=Mon..Fri 16:00 Asia/Kolkata
+Persistent=true
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

@@ -52,7 +52,9 @@ def _hours(meta: dict[str, Any], override: str | None) -> tuple[dt.time, dt.time
     return dt.time(int(a[:2]), int(a[2:])), dt.time(int(b[:2]), int(b[2:]))
 
 
-def run(session: Path, hours: str | None) -> dict[str, Any]:
+def run(
+    session: Path, hours: str | None, prior: dict[str, list[float]] | None = None
+) -> tuple[dict[str, Any], OrderbookDesk]:
     cfg = startup()
     meta = _meta(session)
     fut = meta["future"]
@@ -65,6 +67,7 @@ def run(session: Path, hours: str | None) -> dict[str, Any]:
         dt.date.fromisoformat(session.name),
         t_open,
         t_close,
+        prior=prior or {},
     )
     publish_ns = int(cfg.ob.PUBLISH_MS) * 1_000_000
     digest = hashlib.sha256()
@@ -112,6 +115,7 @@ def run(session: Path, hours: str | None) -> dict[str, Any]:
     pubs = max(1, sum(states.values()))
     return {
         "session": session.name,
+        "prior_samples": {k: len(v) for k, v in (prior or {}).items()},
         "records": n,
         "wall_sec": round(wall, 2),
         "digest": digest.hexdigest(),
@@ -143,7 +147,7 @@ def run(session: Path, hours: str | None) -> dict[str, Any]:
         "terminal_lines": len(desk.terminal.lines),
         "tick_regime": desk.tick_regime_diag(),
         "spec_gaps": desk.spec_gaps(),
-    }
+    }, desk
 
 
 def main() -> int:
@@ -153,7 +157,7 @@ def main() -> int:
     ap.add_argument("--session-hours", dest="hours")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
-    results = [run(a.session, a.hours) for _ in range(a.runs)]
+    results = [run(a.session, a.hours)[0] for _ in range(a.runs)]
     out = results[0]
     out["deterministic"] = len({r["digest"] for r in results}) == 1
     text = json.dumps(out, indent=2, default=str)

@@ -308,11 +308,11 @@ class OrderbookDesk:
                         "price": k * self.tick,
                         "buy_vol": c.ask_vol,
                         "sell_vol": c.bid_vol,
+                        "unclassified_vol": c.uncl,
                         "trades": c.trades,
                     },
                 )
             )
-        self.archive.append(("footprint_1m_uncl", {"bar_ts": b.bar_ts, "unclassified_vol": b.unclassified}))
         for which, k, c in b.extreme_cells(int(self.cfg.ob.UNFINISHED_EXTREME_TICKS)):
             self.archive.append(
                 (

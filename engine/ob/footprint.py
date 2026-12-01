@@ -42,6 +42,7 @@ class Cell:
     bid_vol: int = 0  # SELL aggressors hit the bid
     ask_vol: int = 0  # BUY aggressors lifted the ask
     trades: int = 0
+    uncl: int = 0  # unclassified volume at this price: kept apart, never split across the sides (§6.5.6)
 
     @property
     def vol(self) -> int:
@@ -71,7 +72,9 @@ class Bar:
         self.volume += p.qty
         self.delta += p.delta
         if p.side is None:
+            # the Indicators profile counts every print (Indicators §5.8), so the bucket keeps it — apart
             self.unclassified += p.qty
+            self.cells.setdefault((t // bucket_ticks) * bucket_ticks, Cell()).uncl += p.qty
             return
         for grid, key in ((self.cells, (t // bucket_ticks) * bucket_ticks), (self.native, t)):
             c = grid.setdefault(key, Cell())
@@ -158,6 +161,7 @@ def rollup(bars: Sequence[Bar], tf_min: int) -> list[Bar]:
                     t.bid_vol += c.bid_vol
                     t.ask_vol += c.ask_vol
                     t.trades += c.trades
+                    t.uncl += c.uncl
         out.append(agg)
     return out
 
@@ -273,10 +277,12 @@ class FootprintEngine:
             s.bid_vol += c.bid_vol
             s.ask_vol += c.ask_vol
             s.trades += c.trades
+            s.uncl += c.uncl
             assert self.dist_cell_vol is not None
             assert self.dist_cell_absdelta is not None
-            self.dist_cell_vol.add(c.vol)
-            self.dist_cell_absdelta.add(abs(c.delta))
+            if c.vol > 0:  # a cell holding only unclassified volume is not a classified level
+                self.dist_cell_vol.add(c.vol)
+                self.dist_cell_absdelta.add(abs(c.delta))
         assert self.dist_native_vol is not None
         for c in b.native.values():
             self.dist_native_vol.add(c.bid_vol)

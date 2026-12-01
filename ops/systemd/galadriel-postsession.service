@@ -1,0 +1,20 @@
+# Post-session archive + off-server copy (BUILD_PLAN 4.4, 6). Started by galadriel-postsession.timer.
+[Unit]
+Description=Galadriel post-session archive and recording upload
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+ExecStart=/home/galadriel/galadriel/ops/postsession.sh
+Nice=5
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel
