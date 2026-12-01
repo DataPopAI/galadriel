@@ -11,13 +11,16 @@ import pytest
 from engine.core import black76_price
 from engine.plumbing.backfill import (
     carry_rate,
-    iv_for_day,
+    expiry_for,
+    minutes_to_expiry,
     nearest_after,
+    parity_forward,
+    parity_iv,
     parse_option,
     rfr_series,
     round_to_strike,
+    snapshot_ts,
     underlying_ref,
-    year_frac,
 )
 from engine.plumbing.budget import ApiBudget, Category, Limits, RateLimitGuard
 from engine.plumbing.history import Candle, HistoryClient, HistoryError, pages, parse_candles
@@ -173,23 +176,41 @@ def test_carry_rate_and_trailing_median() -> None:
     assert rows[3].rate == pytest.approx((c1 + c2) / 2)  # median of the last two valid
 
 
-def test_iv_inversion_on_real_closes_round_trips() -> None:
-    """NIFTY24FEB21900CE on 26 Feb 2024: close 290.50, February future 22141.65 (same expiry -> F)."""
-    fut = {c.trade_date: c for c in parse_candles(FEB_FUT)}
-    opt = {c.trade_date: c for c in parse_candles(FEB_21900CE)}
-    d, e = dt.date(2024, 2, 26), dt.date(2024, 2, 29)
-    t = year_frac(d, e)
-    r = 0.065
-    iv = iv_for_day("CE", opt[d], None, fut[d].close, None, 21900.0, t, r)
-    assert iv is not None
-    assert 0.05 < iv < 0.40
-    back = black76_price("CE", fut[d].close, 21900.0, t, iv, r)
-    assert back == pytest.approx(290.5, abs=1e-6)
+def test_parity_forward_recovers_the_forward_and_one_iv_for_both_legs() -> None:
+    """Black-76 prices at F = 26,110, σ = 14%, one day to expiry: parity gives back F, and CE and PE agree."""
+    f, r, sigma = 26110.0, 0.065, 0.14
+    at = dt.datetime(2026, 11, 30, 15, 30, tzinfo=dt.timezone(dt.timedelta(hours=5, minutes=30)))
+    t = minutes_to_expiry(at, dt.date(2026, 12, 1))
+    assert t == pytest.approx(1440 / 525_600)
+    quotes = {}
+    for k in (26050.0, 26100.0, 26150.0):
+        c = black76_price("CE", f, k, t, sigma, r)
+        p = black76_price("PE", f, k, t, sigma, r)
+        assert c is not None
+        assert p is not None
+        quotes[k] = (c, p)
+    piv = parity_iv(quotes, r, t)
+    assert piv is not None
+    assert piv.k0 == 26100.0
+    assert piv.forward == pytest.approx(f, abs=1e-6)
+    assert piv.atm_strike == 26100.0
+    assert piv.ce_iv == pytest.approx(sigma, abs=1e-6)
+    assert piv.pe_iv == pytest.approx(sigma, abs=1e-6)
+    assert parity_forward(26100.0, 30.0, 20.0, 0.0, t) == 26110.0
 
 
-def test_a_stale_option_close_is_discarded() -> None:
-    prev = Candle(0, 1, 1, 1, 100.0, 0, None)
-    same = Candle(86400, 1, 1, 1, 100.0, 0, None)
-    assert iv_for_day("CE", same, prev, 22050.0, 22000.0, 22000.0, 3 / 365, 0.065) is None  # underlying moved
-    assert iv_for_day("CE", same, prev, 22000.0, 22000.0, 22000.0, 3 / 365, 0.065) is not None  # it did not
-    assert iv_for_day("CE", None, prev, 22000.0, 22000.0, 22000.0, 3 / 365, 0.065) is None
+def test_snapshot_needs_both_legs_in_the_same_minute_within_the_lag() -> None:
+    def bars(*ts: int) -> dict[int, Candle]:
+        return {x: Candle(x, 1, 1, 1, 1, 0, None) for x in ts}
+
+    target = 1_000_000
+    assert snapshot_ts(bars(target, target - 60), bars(target - 60), target, 900) == target - 60
+    assert snapshot_ts(bars(target), bars(target - 1200), target, 900) is None  # no common bar inside the lag
+    assert snapshot_ts(bars(target + 60), bars(target + 60), target, 900) is None  # after the snapshot time
+
+
+def test_expiry_for_respects_min_dte() -> None:
+    exp = [dt.date(2026, 12, 1), dt.date(2026, 12, 8)]
+    assert expiry_for(exp, dt.date(2026, 11, 30), 1) == dt.date(2026, 12, 1)
+    assert expiry_for(exp, dt.date(2026, 11, 30), 2) == dt.date(2026, 12, 8)
+    assert expiry_for(exp, dt.date(2026, 12, 1), 1) == dt.date(2026, 12, 8)  # never the expiry day itself

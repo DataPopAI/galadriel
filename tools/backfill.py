@@ -3,7 +3,7 @@
     sudo -u galadriel bash -lc 'cd ~/galadriel && set -a && . /etc/galadriel/env && set +a && \
         GALADRIEL_STATE_DIR=/var/lib/galadriel .venv/bin/python tools/backfill.py all'
 
-Jobs run in dependency order: daily -> spot_1m -> futures_1m -> rfr -> iv_atm -> iv_strikes -> assumptions.
+Jobs run in dependency order: daily -> spot_1m -> futures_1m -> rfr -> iv -> assumptions.
 A job that already COMPLETED is skipped unless --force (the one-time backfill must not re-trigger
 silently — Indicators §8.4). Every request is logged to history_request_log.
 """

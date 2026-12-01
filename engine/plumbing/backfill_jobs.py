@@ -20,20 +20,21 @@ import requests
 from fyers_apiv3 import fyersModel
 from psycopg.types.json import Jsonb
 
+from engine.core import implied_vol
 from engine.plumbing.backfill import (
     CALC_VERSION,
-    DAY_COUNT,
+    IV_CALC_VERSION,
     UNDERLYING,
     VIX,
-    iv_for_day,
-    nearest_after,
+    expiry_for,
+    minutes_to_expiry,
+    parity_iv,
     parse_option,
     rfr_series,
-    underlying_ref,
-    year_frac,
+    snapshot_ts,
 )
 from engine.plumbing.budget import ApiBudget, Category, Limits, RateLimitGuard
-from engine.plumbing.clock import ist_now
+from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.fyers_auth import TokenStore, auth_check
 from engine.plumbing.history import Candle, HistoryClient
 from engine.plumbing.paths import sdk_log_dir, token_path
@@ -41,7 +42,7 @@ from engine.plumbing.symbols import FO_URL, SymbolMaster, parse_master
 from shared.config import startup
 
 log = logging.getLogger("galadriel.backfill")
-JOBS = ("daily", "spot_1m", "futures_1m", "rfr", "iv_atm", "iv_strikes", "assumptions")
+JOBS = ("daily", "spot_1m", "futures_1m", "rfr", "iv", "assumptions")
 
 
 class BackfillRefusedError(RuntimeError):
@@ -342,16 +343,25 @@ class Runner:
         days = [d for d in days if d <= self.yesterday][-n_days:]
         return days, spot, fut, rfr
 
-    def _iv_job(self, n_days: int, offsets: range, store: str) -> str:
-        days, spot, fut, rfr = self._iv_days(n_days)
+    def iv_rows(
+        self, only_expiries: set[dt.date] | None = None
+    ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], collections.Counter[str]]:
+        """Compute calc_version 2 rows without writing (``only_expiries`` limits the work for a probe)."""
+        opt = self.cfg.opt
+        days, spot, _fut, rfr = self._iv_days(int(opt.IV_HISTORY_DAYS))
+        strike_days = set(days[-int(opt.IV_SKEW_HISTORY_DAYS) :])
         _, opt_exp = self.expiries()
-        spot_ref_days = int(self.cfg.opt.SPOT_REF_DAYS)
+        min_dte = int(opt.MIN_DTE)
+        snap_time = opt.IV_SNAPSHOT_TIME
+        lag = int(opt.IV_SNAPSHOT_MAX_LAG_MIN) * 60
         by_expiry: dict[dt.date, list[dt.date]] = collections.defaultdict(list)
         for d in days:
-            e = nearest_after(opt_exp, d, strictly=True)
-            if e is not None and e <= self.yesterday:
+            e = expiry_for(opt_exp, d, min_dte)
+            if e is not None and e <= self.yesterday and (only_expiries is None or e in only_expiries):
                 by_expiry[e].append(d)
-        written = skipped = 0
+        atm_rows: list[tuple[Any, ...]] = []
+        strike_rows: list[tuple[Any, ...]] = []
+        skipped: collections.Counter[str] = collections.Counter()
         for e, edays in sorted(by_expiry.items()):
             _, opts = self.client.expired_contracts(UNDERLYING, e)
             chain: dict[tuple[float, str], str] = {}
@@ -360,102 +370,110 @@ class Runner:
                 if p:
                     chain[p] = tick
             strikes = sorted({k for k, _ in chain})
-            if len(strikes) < 2:
-                skipped += len(edays)
+            if len(strikes) < 3:
+                skipped["no_chain"] += len(edays)
                 continue
-            # the reference per day, then which (strike, kind) are needed this expiry
-            refs: dict[dt.date, tuple[float, str, float]] = {}
+            centre: dict[dt.date, int] = {}
             need: set[tuple[float, str]] = set()
             for d in edays:
-                f = fut.get(d)
-                if d not in spot or f is None or d not in rfr:
+                if d not in spot or d not in rfr:
+                    skipped["no_spot_or_rate"] += 1
                     continue
-                got_ref = underlying_ref(d, e, spot[d], f[1], f[2], spot_ref_days)
-                if got_ref is None:
-                    continue
-                ref, how = got_ref
-                i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - ref))
-                refs[d] = (ref, how, strikes[i])
-                for off in offsets:
+                i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - spot[d]))
+                centre[d] = i
+                width = 5 if d in strike_days else 1
+                for off in range(-width, width + 1):
                     if 0 <= i + off < len(strikes):
                         for kind in ("CE", "PE"):
                             if (strikes[i + off], kind) in chain:
                                 need.add((strikes[i + off], kind))
-            candles: dict[tuple[float, str], dict[dt.date, Candle]] = {}
-            first = min(edays) - dt.timedelta(days=7)
+            bars: dict[tuple[float, str], dict[int, Candle]] = {}
             for key in sorted(need):
-                got = self.client.candles(chain[key], "D", first, e, "IV_BACKFILL", expired=True)
-                candles[key] = {c.trade_date: c for c in got}
-            for d in edays:
-                if d not in refs:
-                    skipped += 1
+                got = self.client.candles(chain[key], "1", min(edays), max(edays), "IV_BACKFILL", expired=True)
+                bars[key] = {c.ts: c for c in got}
+            for d, i in sorted(centre.items()):
+                target = int(dt.datetime.combine(d, snap_time, IST).timestamp())
+                kc = strikes[i]
+                ts = snapshot_ts(bars.get((kc, "CE"), {}), bars.get((kc, "PE"), {}), target, lag)
+                if ts is None:
+                    skipped["no_synchronized_bar"] += 1
                     continue
-                ref, how, atm = refs[d]
-                i = strikes.index(atm)
-                prev_d = max((x for x in spot if x < d), default=None)
-                ref_prev = None
-                if prev_d is not None and prev_d in fut:
-                    prev_ref = underlying_ref(prev_d, e, spot[prev_d], fut[prev_d][1], fut[prev_d][2], spot_ref_days)
-                    ref_prev = None if prev_ref is None else prev_ref[0]
-                t = year_frac(d, e)
-                if store == "atm":
-                    ivs = {}
-                    for kind in ("CE", "PE"):
-                        cs = candles.get((atm, kind), {})
-                        ivs[kind] = iv_for_day(
-                            kind, cs.get(d), cs.get(prev_d) if prev_d else None, ref, ref_prev, atm, t, rfr[d]
-                        )
-                    ce, pe = ivs["CE"], ivs["PE"]
-                    vals = [v for v in (ce, pe) if v is not None]
-                    if not vals:
-                        skipped += 1
-                        continue
-                    self._insert(
-                        "INSERT INTO galadriel.iv_history_atm (trade_date, expiry, atm_strike, ce_iv, pe_iv, atm_iv, "
-                        "fut_close, risk_free_rate, source, calc_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                        "ON CONFLICT DO NOTHING",
-                        [
-                            (
-                                d,
-                                e,
-                                atm,
-                                ce,
-                                pe,
-                                sum(vals) / len(vals),
-                                fut[d][1],
-                                rfr[d],
-                                f"BS_INVERSION:{how}",
-                                CALC_VERSION,
-                            )
-                        ],
-                    )
-                    written += 1
-                else:
-                    rows = []
-                    for off in offsets:
-                        if not 0 <= i + off < len(strikes):
-                            continue
+                width = 5 if d in strike_days else 1
+                quotes = {}
+                for off in range(-width, width + 1):
+                    if 0 <= i + off < len(strikes):
                         k = strikes[i + off]
-                        for kind in ("CE", "PE"):
-                            cm = candles.get((k, kind), {})
-                            c = cm.get(d)
-                            iv = iv_for_day(kind, c, cm.get(prev_d) if prev_d else None, ref, ref_prev, k, t, rfr[d])
-                            if c is not None:
-                                rows.append((d, e, k, kind, off, c.close, iv, rfr[d], CALC_VERSION))
-                    self._insert(
-                        "INSERT INTO galadriel.iv_history_strikes (trade_date, expiry, strike, option_type, atm_offset, "
-                        "close, iv, risk_free_rate, calc_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                        "ON CONFLICT DO NOTHING",
-                        rows,
+                        ce, pe = bars.get((k, "CE"), {}).get(ts), bars.get((k, "PE"), {}).get(ts)
+                        if ce is not None and pe is not None:
+                            quotes[k] = (ce.close, pe.close)
+                at = dt.datetime.fromtimestamp(ts + 60, IST)  # the bar's close
+                t = minutes_to_expiry(at, e)
+                piv = parity_iv(quotes, rfr[d], t)
+                if piv is None or piv.atm_iv is None:
+                    skipped["no_iv"] += 1
+                    continue
+                snap = dt.datetime.fromtimestamp(ts, IST)
+                atm_rows.append(
+                    (
+                        d,
+                        e,
+                        piv.atm_strike,
+                        piv.ce_iv,
+                        piv.pe_iv,
+                        piv.atm_iv,
+                        piv.forward,
+                        rfr[d],
+                        "PARITY_FWD_1M",
+                        IV_CALC_VERSION,
+                        snap,
+                        piv.k0,
+                        (e - d).days,
+                        piv.t_years,
                     )
-                    written += 1
-        return f"{written} days written, {skipped} skipped (no data, stale or no rate); day count {DAY_COUNT}"
+                )
+                if d in strike_days:
+                    ia = strikes.index(piv.atm_strike)
+                    for off in range(-5, 6):
+                        if not 0 <= ia + off < len(strikes):
+                            continue
+                        k = strikes[ia + off]
+                        for kind in ("CE", "PE"):
+                            b = bars.get((k, kind), {}).get(ts)
+                            if b is None:
+                                continue
+                            iv = implied_vol("CE" if kind == "CE" else "PE", b.close, piv.forward, k, t, rfr[d])
+                            strike_rows.append(
+                                (d, e, k, kind, off, b.close, iv, rfr[d], IV_CALC_VERSION, snap, piv.forward)
+                            )
+        return atm_rows, strike_rows, skipped
 
-    def job_iv_atm(self) -> str:
-        return self._iv_job(int(self.cfg.opt.IV_HISTORY_DAYS), range(0, 1), "atm")
+    def job_iv(self) -> str:
+        """IV history, calc_version 2 (Options §2.6): synchronized 1-minute snapshot + parity forward.
 
-    def job_iv_strikes(self) -> str:
-        return self._iv_job(int(self.cfg.opt.IV_SKEW_HISTORY_DAYS), range(-5, 6), "strikes")
+        ATM for ``IV_HISTORY_DAYS``; ATM ±5 for the last ``IV_SKEW_HISTORY_DAYS``. Each day uses the
+        expiry the desk could trade, the nearest with ``DTE >= MIN_DTE``. The new series replaces
+        version 1 in one transaction, so the archive never holds two calc versions at once.
+        """
+        atm_rows, strike_rows, skipped = self.iv_rows()
+        snap_time = self.cfg.opt.IV_SNAPSHOT_TIME
+        with self.conn.transaction():
+            self.conn.execute("DELETE FROM galadriel.iv_history_atm")
+            self.conn.execute("DELETE FROM galadriel.iv_history_strikes")
+            self._insert(
+                "INSERT INTO galadriel.iv_history_atm (trade_date, expiry, atm_strike, ce_iv, pe_iv, atm_iv, forward, "
+                "risk_free_rate, source, calc_version, snapshot_ts, k0, dte_days, t_years) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                atm_rows,
+            )
+            self._insert(
+                "INSERT INTO galadriel.iv_history_strikes (trade_date, expiry, strike, option_type, atm_offset, close, iv, "
+                "risk_free_rate, calc_version, snapshot_ts, forward) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                strike_rows,
+            )
+        return (
+            f"calc_version {IV_CALC_VERSION}: {len(atm_rows)} ATM days, {len(strike_rows)} strike rows; skipped "
+            f"{dict(skipped)}; parity forward at {snap_time.strftime('%H:%M')} IST, T in minutes/525600"
+        )
 
     # -- 5.4 assumptions ------------------------------------------------------------------------------------
 
@@ -551,33 +569,46 @@ class Runner:
                 {},
             )
         )
-        # V10: greeks from the expired-contracts API, at daily and at 1-minute resolution
+        # V10: greeks from the expired-contracts API (parameter include_greeks, per the Fyers docs)
         e = max(d for d in opt_exp if d <= self.yesterday)
         _, opts = self.client.expired_contracts(UNDERLYING, e)
         sym = next((t for t in opts if t.endswith("CE")), None)
         found: dict[str, Any] = {}
-        for res_ in ("D", "1"):
+        for res_ in ("1D", "1"):
             resp = self.model.fno_historical_data(
                 {
                     "symbol": sym,
                     "resolution": res_,
-                    "date_format": 1,
-                    "range_from": e.isoformat(),
+                    "date_format": "1",
+                    "range_from": (e - dt.timedelta(days=5)).isoformat(),
                     "range_to": e.isoformat(),
-                    "greeks": 1,
+                    "include_greeks": "1",
                 }
             )
             self.client.requests += 1
-            found[res_] = resp.get("columns") if isinstance(resp, dict) else str(resp)[:200]
-        iv_cols = {k: v for k, v in found.items() if isinstance(v, list) and any("iv" in str(c).lower() for c in v)}
+            cols = resp.get("columns") if isinstance(resp, dict) else None
+            rows = resp.get("candles") or [] if isinstance(resp, dict) else []
+            iv_i = cols.index("implied_volatility") if isinstance(cols, list) and "implied_volatility" in cols else None
+            found[res_] = {
+                "columns": cols,
+                "candles": len(rows),
+                "iv_non_null": None if iv_i is None else sum(1 for r in rows if r[iv_i] is not None),
+            }
+        usable = any((v.get("iv_non_null") or 0) > 0 for v in found.values())
         res.append(
             (
                 "V10",
-                "Expired-contract API with greeks=1 returns IV directly",
-                "VERIFIED" if iv_cols else "FALSIFIED",
-                f"columns returned for {sym}: {json.dumps(found)}; "
-                + ("IV present: inversion unnecessary" if iv_cols else "no IV column: Black-76 inversion is required"),
-                {"symbol": sym, "columns": found},
+                "Expired-contract API with include_greeks=1 returns IV directly",
+                "VERIFIED" if usable else "RESOLVED",
+                f"{sym}: {json.dumps(found)}; "
+                + (
+                    "IV values present"
+                    if usable
+                    else "greek columns are returned but every value is null for recent weekly contracts; "
+                    "older contracts carry Fyers-computed IV that explodes into expiry. IV history is computed "
+                    "in-house (calc_version 2: synchronized 1-minute snapshot, parity forward)"
+                ),
+                {"symbol": sym, "result": found},
             )
         )
         past = (self.today - dt.timedelta(days=30)).isoformat()

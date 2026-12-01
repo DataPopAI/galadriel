@@ -358,6 +358,8 @@ opt:
   RFR_MIN_DAYS_TO_EXPIRY: {value: 10, unit: days, status: provisional, src: "Owner decision 2026-12-02: carry rate excluded when T is too small to be stable"}
   IV_SIG_FLOOR: {value: 0.25, unit: ratio, status: provisional, src: "OPT §4.11.1, §11"}
   IV_SKEW_HISTORY_DAYS: {value: 252, unit: days, src: "OPT §11"}
+  IV_SNAPSHOT_MAX_LAG_MIN: {value: 15, unit: min, status: provisional, src: "OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): latest 1-minute bar both CE and PE traded, no older than this before IV_SNAPSHOT_TIME"}
+  IV_SNAPSHOT_TIME: {value: "15:29", unit: time, status: provisional, src: "OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): synchronized CE/PE 1-minute bar for the parity forward (India VIX / CBOE method)"}
   IV_SNAPSHOT_SEC: {value: null, unit: s, status: spec_gap, src: "OPT §4.4, §5.1, §11"}
   IV_SPIKE_MIN: {value: null, unit: min, status: spec_gap, src: "OPT §5.6, §11"}
   IV_SPIKE_PCT: {value: 0.15, unit: frac, src: "OPT §5.6, §11; FUNCTION_CATALOG §13"}

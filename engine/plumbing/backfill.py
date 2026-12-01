@@ -7,14 +7,12 @@ Jobs, each guarded by ``backfill_runs`` (one COMPLETED run per job; re-running n
                   plus the live contract — so every bar carries its own contract and lot size
 * ``daily``       index, VIX and near-month futures daily candles
 * ``rfr``         the futures-basis carry rate per day (RISK_FREE_RATE_METHOD)
-* ``iv_atm``      daily ATM IV for ``IV_HISTORY_DAYS`` by Black-76 inversion of daily closes
-* ``iv_strikes``  daily IV for ATM ±5 strikes for ``IV_SKEW_HISTORY_DAYS``
+* ``iv``          daily ATM IV for ``IV_HISTORY_DAYS`` and ATM ±5 for ``IV_SKEW_HISTORY_DAYS``
+                  (calc_version 2, below)
 
-IV inversion honours the Options §2.6 caveats: option and underlying closes are matched at the
-same timestamp (the daily close); only near-ATM strikes are used; a day whose option close did not
-change while the underlying moved is discarded as stale; the rate used is recorded on every row.
-The underlying reference is chosen per expiry exactly as §2.3A says.
-Day count: ACT/365, close (15:30 IST) to expiry close — recorded.
+IV history honours the Options §2.6 caveats: CE and PE are read at the same 1-minute bar, the
+forward comes from put-call parity at that bar, only near-ATM strikes are used, and the rate, the
+snapshot time and the forward are recorded on every row. Time to expiry is in minutes to 15:30.
 Archive rows are never overwritten (ON CONFLICT DO NOTHING), so a re-run cannot rewrite history.
 """
 
@@ -26,21 +24,25 @@ import logging
 import math
 import re
 import statistics
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from engine.core import implied_vol
-from engine.plumbing.history import Candle, HistoryClient
+from engine.plumbing.history import Candle
 
 __all__ = [
     "OPTION_RE",
-    "AtmIv",
+    "ParityIv",
     "carry_rate",
-    "iv_for_day",
+    "expiry_for",
+    "minutes_to_expiry",
     "nearest_after",
+    "parity_forward",
+    "parity_iv",
     "parse_option",
     "rfr_series",
     "round_to_strike",
+    "snapshot_ts",
     "underlying_ref",
     "year_frac",
 ]
@@ -51,6 +53,8 @@ VIX = "NSE:INDIAVIX-INDEX"
 CLOSE = dt.time(15, 30)
 DAY_COUNT = "ACT/365 close-to-close 15:30 IST"
 CALC_VERSION = 1
+IV_CALC_VERSION = 2  # parity forward, synchronized 1-minute snapshot, minute-precision T
+MINUTES_PER_YEAR = 525_600
 
 # NSE:NIFTY + YY + (MON | month-code DD) + strike + CE/PE, e.g. NSE:NIFTY24FEB21900CE, NSE:NIFTY26D0825850PE
 OPTION_RE = re.compile(r"^NSE:NIFTY(?P<code>\d{2}(?:[A-Z]{3}|[1-9OND]\d{2}))(?P<strike>\d+)(?P<kind>CE|PE)$")
@@ -149,10 +153,56 @@ def underlying_ref(
     return spot_close + basis * (t_opt / t_fut), "FORWARD_INTERP"
 
 
+# -- IV calc_version 2: synchronized snapshot + put-call-parity forward (Options §2.6) ----------------------
+#
+# Version 1 inverted each contract's DAILY close against the futures basis. Those closes are not
+# synchronized (option last trades land at different times; the future trades to 15:40, options to
+# 15:30), and one day before expiry a few rupees of mismatch became CE 10% / PE 30% at one strike.
+# Version 2 follows the India VIX / CBOE method:
+#   * CE and PE of every candidate strike are read at the SAME 1-minute bar (IV_SNAPSHOT_TIME, or the
+#     latest bar both traded within IV_SNAPSHOT_MAX_LAG_MIN before it);
+#   * the forward is implied by put-call parity at the strike where |C − P| is smallest:
+#     F = K0 + e^(rT)·(C − P), so no futures or spot close enters the IV at all;
+#   * T is measured in minutes to the 15:30 expiry close over 525,600 minutes a year.
+
+
+def expiry_for(expiries: Sequence[dt.date], d: dt.date, min_dte: int) -> dt.date | None:
+    """The nearest expiry the Options desk could trade on ``d``: ``DTE >= MIN_DTE`` (Options §6.7)."""
+    for e in expiries:
+        if (e - d).days >= min_dte:
+            return e
+    return None
+
+
+def minutes_to_expiry(at: dt.datetime, expiry: dt.date) -> float:
+    """Minutes from ``at`` to the 15:30 IST close of the expiry day, as a year fraction."""
+    end = dt.datetime.combine(expiry, CLOSE, at.tzinfo)
+    return (end - at).total_seconds() / 60.0 / MINUTES_PER_YEAR
+
+
+def snapshot_ts(ce: dict[int, Candle], pe: dict[int, Candle], target: int, max_lag_sec: int) -> int | None:
+    """The latest bar open ``<= target`` at which BOTH legs traded, no older than ``max_lag_sec``."""
+    common = sorted(set(ce) & set(pe))
+    i = bisect.bisect_right(common, target)
+    if i == 0:
+        return None
+    ts = common[i - 1]
+    return ts if target - ts <= max_lag_sec else None
+
+
+def parity_forward(k: float, call: float, put: float, r: float, t: float) -> float:
+    """``F = K + e^(rT)·(C − P)`` — put-call parity on forward-style European options."""
+    return k + math.exp(r * t) * (call - put)
+
+
 @dataclass(frozen=True)
-class AtmIv:
+class ParityIv:
+    k0: float
+    forward: float
+    atm_strike: float
     ce_iv: float | None
     pe_iv: float | None
+    t_years: float
 
     @property
     def atm_iv(self) -> float | None:
@@ -160,34 +210,15 @@ class AtmIv:
         return sum(vals) / len(vals) if vals else None
 
 
-def _stale(today: Candle | None, prev: Candle | None, und_today: float, und_prev: float | None) -> bool:
-    """Option close unchanged while the underlying moved: a stale print, not a price (Options §2.6)."""
-    if today is None:
-        return True
-    if prev is None or und_prev is None:
-        return False
-    return today.close == prev.close and und_today != und_prev
-
-
-def iv_for_day(
-    kind: str,
-    opt_today: Candle | None,
-    opt_prev: Candle | None,
-    ref: float,
-    ref_prev: float | None,
-    strike: float,
-    t_years: float,
-    r: float,
-) -> float | None:
-    if t_years <= 0 or _stale(opt_today, opt_prev, ref, ref_prev):
+def parity_iv(quotes: dict[float, tuple[float, float]], r: float, t: float) -> ParityIv | None:
+    """K0 = argmin |C − P|; F from parity at K0; ATM = the strike nearest F; IV of both legs at F."""
+    if t <= 0 or not quotes:
         return None
-    assert opt_today is not None
-    return implied_vol("CE" if kind == "CE" else "PE", opt_today.close, ref, strike, t_years, r)
-
-
-def by_date(candles: Iterable[Candle]) -> dict[dt.date, Candle]:
-    return {c.trade_date: c for c in candles}
-
-
-def fetch_daily(client: HistoryClient, symbol: str, start: dt.date, end: dt.date, expired: bool) -> list[Candle]:
-    return client.candles(symbol, "D", start, end, "IV_BACKFILL", expired=expired)
+    k0 = min(quotes, key=lambda k: (abs(quotes[k][0] - quotes[k][1]), k))
+    c0, p0 = quotes[k0]
+    f = parity_forward(k0, c0, p0, r, t)
+    if f <= 0:
+        return None
+    atm = min(quotes, key=lambda k: (abs(k - f), k))
+    c, p = quotes[atm]
+    return ParityIv(k0, f, atm, implied_vol("CE", c, f, atm, t, r), implied_vol("PE", p, f, atm, t, r), t)

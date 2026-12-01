@@ -348,7 +348,9 @@ class OptionsConfig(_Desk):
     IV_RICH_REJECT_Z: float  # provisional; OPT §4.12.5, §6.5, §11
     IV_SIG_FLOOR: float  # provisional; OPT §4.11.1, §11
     IV_SKEW_HISTORY_DAYS: int  # set; OPT §11
+    IV_SNAPSHOT_MAX_LAG_MIN: int  # provisional; OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): latest 1-minute bar both CE and PE traded, no older than this before IV_SNAPSHOT_TIME
     IV_SNAPSHOT_SEC: int | None  # spec_gap; OPT §4.4, §5.1, §11
+    IV_SNAPSHOT_TIME: dt.time  # provisional; OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): synchronized CE/PE 1-minute bar for the parity forward (India VIX / CBOE method)
     IV_SPIKE_MIN: int | None  # spec_gap; OPT §5.6, §11
     IV_SPIKE_PCT: float  # set; OPT §5.6, §11; FUNCTION_CATALOG §13
     IV_WALL_HALFLIFE_MIN: int  # provisional; OPT §4.12.1, §11
