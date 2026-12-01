@@ -142,10 +142,28 @@ class Runner:
     def expiries(self) -> tuple[list[dt.date], list[dt.date]]:
         if not hasattr(self, "_exp"):
             years = int(self.cfg.opt.IV_BACKFILL_YEARS)
-            self._exp = self.client.expiry_dates(
-                UNDERLYING, self.start_date(years) - dt.timedelta(days=40), self.today + dt.timedelta(days=60)
+            # Fyers refuses range_to >= today: past expiries come from expiry_dates, live ones from the master.
+            fut, opt = self.client.expiry_dates(
+                UNDERLYING, self.start_date(years) - dt.timedelta(days=40), self.yesterday
             )
+            master = self.master()
+            live_fut = sorted(
+                {
+                    i.expiry
+                    for i in master.by_ticker.values()
+                    if i.kind == "FUT" and i.underlying == "NIFTY" and i.expiry and i.expiry >= self.today
+                }
+            )
+            live_opt = master.option_expiries("NIFTY", self.today)
+            self._exp = (sorted(set(fut) | set(live_fut)), sorted(set(opt) | set(live_opt)))
         return self._exp
+
+    def master(self) -> SymbolMaster:
+        if not hasattr(self, "_master"):
+            r = requests.get(FO_URL, timeout=60)
+            r.raise_for_status()
+            self._master = SymbolMaster(parse_master(r.text))
+        return self._master
 
     def fut_windows(self) -> list[tuple[str, dt.date, dt.date, dt.date, bool]]:
         """(symbol, window start, window end, contract expiry, expired?) — each future over its near-month span."""
@@ -163,9 +181,7 @@ class Runner:
                 if futs:
                     out.append((futs[0], max(a, start), e, e, True))
             else:
-                r = requests.get(FO_URL, timeout=60)
-                r.raise_for_status()
-                live = SymbolMaster(parse_master(r.text)).near_future("NIFTY", self.today)
+                live = self.master().near_future("NIFTY", self.today)
                 out.append((live.ticker, a, self.yesterday, live.expiry or e, False))
                 break
         return out
