@@ -600,3 +600,22 @@ def _all_keys(obj: object) -> list[str]:
 def test_footprint_tick_must_equal_profile_tick() -> None:
     with pytest.raises(RuntimeError, match="FOOTPRINT_TICK"):
         OrderbookDesk(startup(), "X", 0.1, 65, dt.date(2026, 12, 2), dt.time(9, 15), dt.time(15, 40), profile_tick=2.5)
+
+
+def test_wilder_atr_converges_to_ta_lib() -> None:
+    """Independent oracle: TA-Lib's ATR (the reference implementation fyers-skills wraps).
+
+    TA-Lib seeds from bar 1 (it has no true range for bar 0); ours seeds from bar 0 with H−L.
+    Wilder smoothing forgets the seed geometrically, so after 300 bars the two must agree.
+    The series is a fixed arithmetic sequence — an implementation cross-check, not market data.
+    """
+    talib = pytest.importorskip("talib")
+    np = pytest.importorskip("numpy")
+    closes = [26000.0 + 40.0 * math.sin(i / 7.0) + 0.5 * i for i in range(320)]
+    highs = [c + 6.0 + 3.0 * abs(math.cos(i / 3.0)) for i, c in enumerate(closes)]
+    lows = [c - 5.0 - 2.0 * abs(math.sin(i / 5.0)) for i, c in enumerate(closes)]
+    ours = WilderAtr(14)
+    for h, lo, c in zip(highs, lows, closes, strict=True):
+        ours.update(h, lo, c)
+    ref = talib.ATR(np.array(highs), np.array(lows), np.array(closes), timeperiod=14)
+    assert ours.value == pytest.approx(float(ref[-1]), rel=1e-9)

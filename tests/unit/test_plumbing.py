@@ -482,16 +482,22 @@ def test_token_is_encrypted_at_rest_with_mode_600(tmp_path: Path) -> None:
     assert TokenStore(tmp_path / "t.enc", "x" * 64).load() is None  # wrong key: unreadable, not an error
 
 
-def test_auth_check_requires_a_token_issued_today_ist() -> None:
-    issued = int(dt.datetime(2026, 12, 2, 8, 40, tzinfo=IST).timestamp() * 1e9)
-    rec = TokenRecord("APPID-200", "t", issued, "PROD")
-    same_day = int(dt.datetime(2026, 12, 2, 15, 0, tzinfo=IST).timestamp() * 1e9)
-    next_day = int(dt.datetime(2026, 12, 3, 8, 0, tzinfo=IST).timestamp() * 1e9)
-    assert auth_check(rec, same_day, live_probe=False)
-    with pytest.raises(AuthError, match="not today"):
-        auth_check(rec, next_day, live_probe=False)
+def test_auth_check_honours_the_0630_ist_daily_expiry() -> None:
+    def ns(y: int, mo: int, d: int, h: int, mi: int) -> int:
+        return int(dt.datetime(y, mo, d, h, mi, tzinfo=IST).timestamp() * 1e9)
+
+    rec = TokenRecord("APPID-200", "t", ns(2026, 12, 2, 8, 40), "PROD")
+    assert rec.expires_at == dt.datetime(2026, 12, 3, 6, 30, tzinfo=IST)
+    assert auth_check(rec, ns(2026, 12, 2, 15, 0), live_probe=False)
+    assert auth_check(rec, ns(2026, 12, 3, 0, 5), live_probe=False)  # the night job after midnight
+    with pytest.raises(AuthError, match="expired at 2026-12-03 06:30"):
+        auth_check(rec, ns(2026, 12, 3, 8, 0), live_probe=False)
+    early = TokenRecord("APPID-200", "t", ns(2026, 12, 2, 1, 15), "PROD")  # issued before 06:30
+    assert early.expires_at == dt.datetime(2026, 12, 2, 6, 30, tzinfo=IST)
+    with pytest.raises(AuthError, match="expired"):
+        auth_check(early, ns(2026, 12, 2, 8, 50), live_probe=False)
     with pytest.raises(AuthError, match="no Fyers token"):
-        auth_check(None, same_day, live_probe=False)
+        auth_check(None, ns(2026, 12, 2, 15, 0), live_probe=False)
 
 
 def test_login_state_is_single_use_and_expires() -> None:

@@ -152,6 +152,12 @@ class ApiBudget:
         self._protective_only = True
 
 
+# Fyers response codes (FyersDev/fyers-skills references/rate-limits.md, verified against the v3 docs):
+RATE_LIMIT_CODES = frozenset({429, -429, -360})  # -360: Standard-plan rate limit; -429: generic
+AUTH_ERROR_CODES = frozenset({-8, -15, -16, -17})  # token expired / invalid: re-login, never retry
+NO_RETRY_CODES = frozenset({-50, -99, -300})  # bad params, rejected order, invalid symbol: fix, never retry
+
+
 class RateLimitGuard:
     """Counts -429 per-minute breaches and degrades the budget before Fyers blocks the account."""
 

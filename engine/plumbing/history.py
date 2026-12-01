@@ -24,7 +24,7 @@ from typing import Any
 
 from fyers_apiv3 import fyersModel
 
-from engine.plumbing.budget import ApiBudget, Category, Priority, RateLimitGuard
+from engine.plumbing.budget import AUTH_ERROR_CODES, RATE_LIMIT_CODES, ApiBudget, Category, Priority, RateLimitGuard
 from engine.plumbing.clock import IST
 
 __all__ = ["Candle", "HistoryClient", "HistoryError", "pages", "parse_candles"]
@@ -132,7 +132,9 @@ class HistoryClient:
                         "rows": len(resp.get("candles") or []) if isinstance(resp, dict) else None,
                     }
                 )
-            if code == 429:
+            if code in AUTH_ERROR_CODES:
+                raise HistoryError(f"history: Fyers token rejected (code {code}); sign in again")
+            if code in RATE_LIMIT_CODES:
                 state = self.guard.on_http_429()
                 log.error("history 429 (%s) — backing off", state)
                 if state == "RATE_LIMIT_HALT":

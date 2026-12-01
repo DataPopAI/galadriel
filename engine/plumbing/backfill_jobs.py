@@ -532,31 +532,42 @@ class Runner:
                 {"weekdays": dict(wd)},
             )
         )
-        oc = self.model.optionchain({"symbol": UNDERLYING, "strikecount": 1, "timestamp": ""})
+        # V3 / V5: the v3 chain returns greeks only when asked (greeks="1"), nested under "greeks" per leg
+        oc = self.model.optionchain({"symbol": UNDERLYING, "strikecount": 2, "timestamp": "", "greeks": "1"})
         self.client.requests += 1
-        rows = (oc.get("data") or {}).get("optionsChain") or []
-        keys = sorted({k for row in rows for k in row})
-        has_greeks = any(k in keys for k in ("iv", "delta", "gamma", "theta", "vega"))
+        ocd = oc.get("data") or {} if isinstance(oc, dict) else {}
+        legs = [r for r in ocd.get("optionsChain") or [] if r.get("option_type") in ("CE", "PE")]
+        greeks = [r.get("greeks") or {} for r in legs]
+        ivs = [float(g["iv"]) for g in greeks if g.get("iv") is not None]
         res.append(
             (
                 "V3",
                 "Fyers greeks: exchange or vendor computed, which model",
-                "RESOLVED",
-                "the v3 option chain returns no greeks at all; greeks are computed in-house (Black-76, §6.6)"
-                if not has_greeks
-                else "greek fields present: compare against Black-76",
-                {"chain_fields": keys},
+                "OPEN" if ivs else "RESOLVED",
+                (
+                    f"greeks returned with greeks=1 on {len(legs)} legs (delta, gamma, theta, vega, iv); the model, "
+                    "rate and dividend inputs are not documented, so §6.6 recomputes Black-76 and compares"
+                )
+                if ivs
+                else "no greek values returned even with greeks=1; greeks are computed in-house (Black-76, §6.6)",
+                {
+                    "legs": len(legs),
+                    "sample": greeks[:2],
+                    "has_indiavix": "indiavixData" in ocd,
+                    "expiry_fields": (ocd.get("expiryData") or [])[:2],
+                },
             )
         )
+        unit = None if not ivs else ("PERCENT" if max(ivs) > 1.5 else "DECIMAL")
         res.append(
             (
                 "V5",
                 "IV unit from Fyers: percent or decimal",
                 "RESOLVED",
-                "no IV field in the chain; IV is computed in-house as a decimal (0.13 = 13%)"
-                if not has_greeks
-                else "IV field present: unit to be checked",
-                {"chain_fields": keys},
+                f"chain iv is in {unit} (values {sorted(ivs)[:4]}); the fund stores IV as a decimal"
+                if unit
+                else "no IV values in the chain; IV is computed in-house as a decimal (0.13 = 13%)",
+                {"ivs": ivs[:6]},
             )
         )
         res.append(
@@ -639,18 +650,17 @@ class Runner:
                 {"symbol": sym, "result": found},
             )
         )
-        past = (self.today - dt.timedelta(days=30)).isoformat()
-        oc2 = self.model.optionchain({"symbol": UNDERLYING, "strikecount": 1, "timestamp": past})
-        self.client.requests += 1
-        ok = isinstance(oc2, dict) and oc2.get("s") == "ok"
+        # V11: the chain's `timestamp` selects an EXPIRY (epoch seconds from data.expiryData[].expiry), it is
+        # not a point in time — so the chain cannot be read for a past moment at all (Fyers docs; fyers-skills
+        # market-data.md). The 2026-12-02 test that passed a past date and got "valid expiry" errors confirms it.
         res.append(
             (
                 "V11",
                 "Option chain accepts past dates via timestamp",
-                "VERIFIED" if ok else "FALSIFIED",
-                f"timestamp={past}: s={oc2.get('s') if isinstance(oc2, dict) else oc2}, "
-                f"message={oc2.get('message') if isinstance(oc2, dict) else ''}",
-                {},
+                "FALSIFIED",
+                "timestamp selects an expiry (epoch from expiryData[].expiry), not a past moment; no historical chain "
+                "exists in this endpoint — history comes only from expired-contract candles (§2.6)",
+                {"expiry_data": (ocd.get("expiryData") or [])[:3]},
             )
         )
         bars = self.conn.execute(

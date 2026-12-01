@@ -5,8 +5,11 @@ Flow: the owner opens ``/fyers/login`` → Fyers login with daily 2FA → Fyers 
 access token (the app secret never leaves the server) → the token is stored **encrypted** at rest
 (Fernet, key derived from DASHBOARD_LOGIN_SECRET with HKDF) in a mode-600 file.
 
-``auth_check()`` is START step 1 and a HALT on failure: the token must have been issued today (IST)
-and must still be accepted by Fyers (a profile call), re-checked on any 401.
+``auth_check()`` is START step 1 and a HALT on failure: the token must not have passed its expiry and
+must still be accepted by Fyers (a profile call), re-checked on any 401. **Fyers access tokens expire
+daily at 06:30 IST** (Fyers docs, validate-authcode; FyersDev/fyers-skills references/auth.md): a token
+issued before 06:30 dies at 06:30 the same morning, one issued after 06:30 lives until 06:30 the next
+day. The owner's daily login therefore belongs after 06:30 (the 08:45 routine, BUILD_PLAN 13.2).
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ __all__ = [
 ]
 
 STATE_TTL_SEC = 600
+TOKEN_EXPIRY_IST = dt.time(6, 30)  # Fyers: access tokens expire daily at 06:30 IST
 
 
 class AuthError(RuntimeError):
@@ -54,6 +58,13 @@ class TokenRecord:
     @property
     def issued_date_ist(self) -> dt.date:
         return dt.datetime.fromtimestamp(self.issued_at_ns / 1e9, tz=IST).date()
+
+    @property
+    def expires_at(self) -> dt.datetime:
+        """The first 06:30 IST strictly after issue — when Fyers invalidates every token."""
+        issued = dt.datetime.fromtimestamp(self.issued_at_ns / 1e9, tz=IST)
+        cut = dt.datetime.combine(issued.date(), TOKEN_EXPIRY_IST, IST)
+        return cut if issued < cut else cut + dt.timedelta(days=1)
 
     @property
     def socket_token(self) -> str:
@@ -144,9 +155,12 @@ def auth_check(rec: TokenRecord | None, now_ns: int, *, live_probe: bool = True,
     """START step 1 / any 401: returns the account's display name, or raises AuthError (HALT)."""
     if rec is None:
         raise AuthError("no Fyers token: open https://trade.blemai.app/fyers/login and sign in")
-    today = dt.datetime.fromtimestamp(now_ns / 1e9, tz=IST).date()
-    if rec.issued_date_ist != today:
-        raise AuthError(f"Fyers token is from {rec.issued_date_ist}, not today ({today}); sign in again")
+    now = dt.datetime.fromtimestamp(now_ns / 1e9, tz=IST)
+    if now >= rec.expires_at:
+        raise AuthError(
+            f"Fyers token expired at {rec.expires_at:%Y-%m-%d %H:%M} IST (tokens die daily at 06:30); "
+            "sign in again after 06:30 at https://trade.blemai.app/fyers/login"
+        )
     if not live_probe:
         return "(not probed)"
     model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=log_dir)

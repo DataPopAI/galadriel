@@ -107,7 +107,8 @@ def test_client_paginates_logs_and_deduplicates() -> None:
 
 
 def test_client_backs_off_on_429_and_halts_on_a_second() -> None:
-    model = _Model([{"code": 429, "s": "error"}, FEB_FUT, {"code": 429, "s": "error"}])
+    # Fyers returns -360 on the Standard plan and -429 otherwise (rate-limits.md); a bare 429 never arrives
+    model = _Model([{"code": -360, "s": "error"}, FEB_FUT, {"code": -429, "s": "error"}])
     budget = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8)
     guard = RateLimitGuard(budget)
     slept: list[float] = []
@@ -230,3 +231,12 @@ def test_history_stops_before_the_market_window() -> None:
     with pytest.raises(HistoryError, match="market window"):
         client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")
     assert model.calls == []  # nothing was sent
+
+
+def test_an_expired_token_is_never_retried() -> None:
+    model = _Model([{"code": -17, "s": "error", "message": "token invalid or expired"}, FEB_FUT])
+    budget = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8)
+    client = HistoryClient(model, budget, RateLimitGuard(budget), {"minute": 100, "daily": 366}, sleep=lambda s: None)
+    with pytest.raises(HistoryError, match="sign in again"):
+        client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")
+    assert len(model.calls) == 1

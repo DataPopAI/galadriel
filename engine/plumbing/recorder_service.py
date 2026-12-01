@@ -30,7 +30,7 @@ from typing import Any
 import requests
 from fyers_apiv3 import fyersModel
 
-from engine.plumbing.budget import ApiBudget, Category, Limits, Priority, RateLimitGuard
+from engine.plumbing.budget import RATE_LIMIT_CODES, ApiBudget, Category, Limits, Priority, RateLimitGuard
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
 from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check
@@ -115,7 +115,7 @@ class RecorderService:
             client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=self.log_dir
         )
         resp = model.quotes({"symbols": ticker})
-        if isinstance(resp, dict) and resp.get("code") == 429:
+        if isinstance(resp, dict) and resp.get("code") in RATE_LIMIT_CODES:
             log.error("quotes: %s", self.guard.on_http_429())
             return None
         try:
