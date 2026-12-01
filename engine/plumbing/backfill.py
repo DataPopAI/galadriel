@@ -130,15 +130,21 @@ def underlying_ref(
     fut_close: float,
     fut_expiry: dt.date,
     spot_ref_days: int,
-) -> tuple[float, str]:
+) -> tuple[float, str] | None:
     """Options §2.3A, per expiry: futures when the expiries coincide; spot within SPOT_REF_DAYS;
-    otherwise the forward interpolated from the basis."""
+    otherwise the forward interpolated from the basis.
+
+    Null on the near future's own expiry day when the option expires later: the basis has
+    collapsed to settlement, so it says nothing about the later expiry's forward.
+    """
     t_opt = (option_expiry - d).days
     if option_expiry == fut_expiry:
         return fut_close, "FUT"
     if t_opt <= spot_ref_days:
         return spot_close, "SPOT"
     t_fut = (fut_expiry - d).days
+    if t_fut <= 0:
+        return None
     basis = fut_close - spot_close
     return spot_close + basis * (t_opt / t_fut), "FORWARD_INTERP"
 

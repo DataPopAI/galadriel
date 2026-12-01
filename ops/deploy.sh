@@ -3,8 +3,8 @@
 # Refuses 09:00-15:45 IST (BUILD_PLAN rule 6). Phase 13 adds tagged releases, DAG validation and the web build.
 set -euo pipefail
 REPO=/home/galadriel/galadriel
-now=$(TZ=Asia/Kolkata date +%H%M)
-if [[ "$now" -ge 0900 && "$now" -lt 1545 && "${FORCE_DEPLOY:-}" != "yes" ]]; then
+now=$((10#$(TZ=Asia/Kolkata date +%H%M)))  # base 10: "0900" is not octal
+if (( now >= 900 && now < 1545 )) && [[ "${FORCE_DEPLOY:-}" != "yes" ]]; then
   echo "deploy refused: market window 09:00-15:45 IST" >&2; exit 1
 fi
 sudo -u galadriel bash -lc "cd $REPO && git pull --ff-only && uv sync --locked"

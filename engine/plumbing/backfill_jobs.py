@@ -370,7 +370,10 @@ class Runner:
                 f = fut.get(d)
                 if d not in spot or f is None or d not in rfr:
                     continue
-                ref, how = underlying_ref(d, e, spot[d], f[1], f[2], spot_ref_days)
+                got_ref = underlying_ref(d, e, spot[d], f[1], f[2], spot_ref_days)
+                if got_ref is None:
+                    continue
+                ref, how = got_ref
                 i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - ref))
                 refs[d] = (ref, how, strikes[i])
                 for off in offsets:
@@ -392,7 +395,8 @@ class Runner:
                 prev_d = max((x for x in spot if x < d), default=None)
                 ref_prev = None
                 if prev_d is not None and prev_d in fut:
-                    ref_prev, _ = underlying_ref(prev_d, e, spot[prev_d], fut[prev_d][1], fut[prev_d][2], spot_ref_days)
+                    prev_ref = underlying_ref(prev_d, e, spot[prev_d], fut[prev_d][1], fut[prev_d][2], spot_ref_days)
+                    ref_prev = None if prev_ref is None else prev_ref[0]
                 t = year_frac(d, e)
                 if store == "atm":
                     ivs = {}

@@ -144,7 +144,10 @@ def test_underlying_reference_per_expiry() -> None:
     d, fut_e = dt.date(2024, 2, 26), dt.date(2024, 2, 29)
     assert underlying_ref(d, fut_e, 22100.0, 22141.65, fut_e, 1) == (22141.65, "FUT")
     assert underlying_ref(d, dt.date(2024, 2, 27), 22100.0, 22141.65, fut_e, 1) == (22100.0, "SPOT")
-    ref, how = underlying_ref(dt.date(2024, 2, 1), dt.date(2024, 2, 8), 21700.0, 21800.0, fut_e, 1)
+    assert underlying_ref(fut_e, dt.date(2024, 3, 7), 21980.0, 21982.8, fut_e, 1) is None  # future's expiry day
+    got = underlying_ref(dt.date(2024, 2, 1), dt.date(2024, 2, 8), 21700.0, 21800.0, fut_e, 1)
+    assert got is not None
+    ref, how = got
     assert how == "FORWARD_INTERP"
     assert ref == pytest.approx(21700.0 + 100.0 * 7 / 28)
 
