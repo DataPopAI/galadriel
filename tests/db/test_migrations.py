@@ -347,7 +347,9 @@ def test_memory_chunk_stores_a_1536_vector_of_the_configured_model(tx: psycopg.C
         "VALUES ('session-2026-12-01', 0, 'c', 'text-embedding-3-small', %s)",
         (_vec(0.01),),
     )
-    row = tx.execute("SELECT extensions.vector_dims(embedding), embedding_model FROM galadriel.memory_chunks").fetchone()
+    row = tx.execute(
+        "SELECT extensions.vector_dims(embedding), embedding_model FROM galadriel.memory_chunks"
+    ).fetchone()
     assert row == (1536, "text-embedding-3-small")
 
 
