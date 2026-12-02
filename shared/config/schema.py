@@ -338,6 +338,14 @@ class OptionsConfig(_Desk):
     CHURN_RATIO: float  # set; OPT §4.2, §11
     CLOSE_BLACKOUT_MIN: int  # ref risk.CLOSE_BLACKOUT_MIN; RISK §7.8, §11
     CONFLUENCE_CAP: int  # provisional; OPT §4.8, §11
+    COST_BROKERAGE_PER_ORDER: float  # set; OPT §9.5 V9; Fyers charges list read 2026-12-02: flat ₹20 per executed option order
+    COST_CLEARING_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: clearing 0.009% of premium
+    COST_EXCH_TXN_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: NSE 0.0355299% on premium
+    COST_GST_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: 18% on brokerage + exchange + clearing + SEBI + IPFT
+    COST_IPFT_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: NSE IPFT ₹0.01/crore on premium
+    COST_SEBI_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: ₹10/crore
+    COST_STAMP_BUY_FRAC: float  # set; OPT §9.5 V9; Fyers charges list 2026-12-02: 0.003% on buy value
+    COST_STT_SELL_FRAC: float  # set; OPT §9.5 V9; Budget 2026, NSE/FATAX/73524 from 2026-04-01: 0.15% of premium on sale
     COVER_MIN: float  # provisional; OPT §4.11.3, §4.11.8, §11
     DELTA_MAX: float  # set; OPT §6.2, §11
     DELTA_MIN: float  # set; OPT §6.2, §8.A.2, §8.A.5, §11

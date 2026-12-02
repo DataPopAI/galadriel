@@ -344,6 +344,14 @@ opt:
   CHOP_RV_RATIO: {value: 0.7, unit: ratio, src: "OPT §5.8, §11"}
   CHURN_RATIO: {value: 1.5, unit: ratio, src: "OPT §4.2, §11"}
   CLOSE_BLACKOUT_MIN: {ref: risk.CLOSE_BLACKOUT_MIN}
+  COST_BROKERAGE_PER_ORDER: {value: 20.0, unit: rupees, src: "OPT §9.5 V9; Fyers charges list read 2026-12-02: flat ₹20 per executed option order"}
+  COST_CLEARING_FRAC: {value: 0.00009, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: clearing 0.009% of premium"}
+  COST_EXCH_TXN_FRAC: {value: 0.000355299, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: NSE 0.0355299% on premium"}
+  COST_GST_FRAC: {value: 0.18, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: 18% on brokerage + exchange + clearing + SEBI + IPFT"}
+  COST_IPFT_FRAC: {value: 0.000000001, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: NSE IPFT ₹0.01/crore on premium"}
+  COST_SEBI_FRAC: {value: 0.000001, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: ₹10/crore"}
+  COST_STAMP_BUY_FRAC: {value: 0.00003, unit: frac, src: "OPT §9.5 V9; Fyers charges list 2026-12-02: 0.003% on buy value"}
+  COST_STT_SELL_FRAC: {value: 0.0015, unit: frac, src: "OPT §9.5 V9; Budget 2026, NSE/FATAX/73524 from 2026-04-01: 0.15% of premium on sale"}
   CONFLUENCE_CAP: {value: 3, unit: count, status: provisional, src: "OPT §4.8, §11"}
   COVER_MIN: {value: 0.05, unit: ratio, status: provisional, src: "OPT §4.11.3, §4.11.8, §11"}
   DELTA_MAX: {value: 0.75, unit: ratio, src: "OPT §6.2, §11"}
