@@ -275,6 +275,7 @@ ind:
   CANDLE_PROFILE_METHOD: {value: TYPICAL, unit: enum, choices: [TYPICAL, UNIFORM, TRIANGULAR], src: "IND §5.1.1, §12"}
   CANDLE_VWAP_PRICE: {value: TYPICAL, unit: enum, choices: [TYPICAL, CLOSE, HL2, OHLC4], src: "IND §4.4, §12"}
   CLOSE_SETTLE_MIN: {value: 10, unit: min, src: "IND §8.5, §12"}
+  CLOSE_WINDOW_MIN: {value: 60, unit: min, src: "IND §11.3"}
   COMPOSITE_SESSIONS: {value: 5, unit: sessions, src: "IND §6.3, §7.2, §12"}
   EARLY_PCTILE_BUMP: {value: 10, unit: pctile, src: "IND §6.7.4"}
   ER_BALANCE_PCTILE: {value: 35, unit: pctile, status: provisional, src: "IND §6.7.2"}

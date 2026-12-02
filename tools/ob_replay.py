@@ -63,7 +63,7 @@ def run(
     hours: str | None,
     prior: dict[str, list[float]] | None = None,
     ind_prior: PriorContext | None = None,
-) -> tuple[dict[str, Any], OrderbookDesk]:
+) -> tuple[dict[str, Any], OrderbookDesk, IndicatorsDesk]:
     cfg = startup()
     meta = _meta(session)
     fut = meta["future"]
@@ -149,67 +149,71 @@ def run(
     total = sum(q.values()) + desk.cvd.session_uncl
     ages = sorted(quote_age_ms)
     pubs = max(1, sum(states.values()))
-    return {
-        "session": session.name,
-        "prior_samples": {k: len(v) for k, v in (prior or {}).items()},
-        "records": n,
-        "wall_sec": round(wall, 2),
-        "digest": hashlib.sha256((digest.hexdigest() + ind_digest.hexdigest()).encode()).hexdigest(),
-        "snapshots": sum(states.values()),
-        "data_state": dict(states),
-        "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
-        "max_snapshot_age_at_10x_ms": round(max_lag * 1000 + 1000 * max(sec_cost.values(), default=0) / 10, 1),
-        "A1_tbt_seq_steps": {str(k): v for k, v in sorted(desk.book.seq_jumps.items())},
-        "tbt_updates": desk.book.updates,
-        "sequence_gaps": desk.book.sequence_gaps,
-        "decode_errors": decode_errors,
-        "price_unit_errors": desk.book.price_unit_errors,
-        "prints_off_tick": desk.deriver.off_tick,
-        "volume_regressions": desk.deriver.vol_regressions,
-        "bars": len(desk.fp.bars),
-        "volume": total,
-        "classification": {
-            "HIGH": round(q[Quality.HIGH] / total, 4) if total else None,
-            "MEDIUM": round(q[Quality.MEDIUM] / total, 4) if total else None,
-            "LOW": round(q[Quality.LOW] / total, 4) if total else None,
-            "UNCLASSIFIED": round(desk.cvd.session_uncl / total, 4) if total else None,
-        },
-        "quote_age_ms_p50_p90_p99": [ages[int(f * (len(ages) - 1))] for f in (0.5, 0.9, 0.99)] if ages else None,
-        "session_cvd": desk.cvd.session_cvd,
-        "confirmed_concepts": len(desk.dev.confirmed()),
-        "trap_zones": len(desk.traps.zones),
-        "clusters": len(desk.clusters.clusters),
-        "unfinished_open": len(desk.fp.open_unfinished()),
-        "terminal_lines": len(desk.terminal.lines),
-        "tick_regime": desk.tick_regime_diag(),
-        "spec_gaps": desk.spec_gaps(),
-        "indicators": {
-            "digest": ind_digest.hexdigest(),
-            "snapshots": n_ind,
-            "atp_drift_max": max(drifts) if drifts else None,
-            "atp_drift_p50": sorted(drifts)[len(drifts) // 2] if drifts else None,
-            "atp_checks": len(drifts),
-            "atp_within_warn": sum(1 for x in drifts if x <= float(cfg.ind.VWAP_DRIFT_WARN)) / len(drifts)
-            if drifts
-            else None,
-            "flag_share": dict(ind_flags.most_common()),
-            "final": {
-                "vwap": last_ind.get("vwap", {}).get("session", {}).get("value"),
-                "atp": last_ind.get("vwap", {}).get("atp_feed"),
-                "poc": last_ind.get("profile", {}).get("session", {}).get("poc"),
-                "vah": last_ind.get("profile", {}).get("session", {}).get("vah"),
-                "val": last_ind.get("profile", {}).get("session", {}).get("val"),
-                "shape": last_ind.get("profile", {}).get("session", {}).get("shape"),
-                "auction_state": last_ind.get("auction", {}).get("auction_state"),
-                "opening_type": last_ind.get("auction", {}).get("opening_type"),
-                "ib": [
-                    last_ind.get("registry_fields", {}).get("ib_high"),
-                    last_ind.get("registry_fields", {}).get("ib_low"),
-                ],
+    return (
+        {
+            "session": session.name,
+            "prior_samples": {k: len(v) for k, v in (prior or {}).items()},
+            "records": n,
+            "wall_sec": round(wall, 2),
+            "digest": hashlib.sha256((digest.hexdigest() + ind_digest.hexdigest()).encode()).hexdigest(),
+            "snapshots": sum(states.values()),
+            "data_state": dict(states),
+            "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
+            "max_snapshot_age_at_10x_ms": round(max_lag * 1000 + 1000 * max(sec_cost.values(), default=0) / 10, 1),
+            "A1_tbt_seq_steps": {str(k): v for k, v in sorted(desk.book.seq_jumps.items())},
+            "tbt_updates": desk.book.updates,
+            "sequence_gaps": desk.book.sequence_gaps,
+            "decode_errors": decode_errors,
+            "price_unit_errors": desk.book.price_unit_errors,
+            "prints_off_tick": desk.deriver.off_tick,
+            "volume_regressions": desk.deriver.vol_regressions,
+            "bars": len(desk.fp.bars),
+            "volume": total,
+            "classification": {
+                "HIGH": round(q[Quality.HIGH] / total, 4) if total else None,
+                "MEDIUM": round(q[Quality.MEDIUM] / total, 4) if total else None,
+                "LOW": round(q[Quality.LOW] / total, 4) if total else None,
+                "UNCLASSIFIED": round(desk.cvd.session_uncl / total, 4) if total else None,
             },
-            "spec_gaps": ind.spec_gaps(),
+            "quote_age_ms_p50_p90_p99": [ages[int(f * (len(ages) - 1))] for f in (0.5, 0.9, 0.99)] if ages else None,
+            "session_cvd": desk.cvd.session_cvd,
+            "confirmed_concepts": len(desk.dev.confirmed()),
+            "trap_zones": len(desk.traps.zones),
+            "clusters": len(desk.clusters.clusters),
+            "unfinished_open": len(desk.fp.open_unfinished()),
+            "terminal_lines": len(desk.terminal.lines),
+            "tick_regime": desk.tick_regime_diag(),
+            "spec_gaps": desk.spec_gaps(),
+            "indicators": {
+                "digest": ind_digest.hexdigest(),
+                "snapshots": n_ind,
+                "atp_drift_max": max(drifts) if drifts else None,
+                "atp_drift_p50": sorted(drifts)[len(drifts) // 2] if drifts else None,
+                "atp_checks": len(drifts),
+                "atp_within_warn": sum(1 for x in drifts if x <= float(cfg.ind.VWAP_DRIFT_WARN)) / len(drifts)
+                if drifts
+                else None,
+                "flag_share": dict(ind_flags.most_common()),
+                "final": {
+                    "vwap": last_ind.get("vwap", {}).get("session", {}).get("value"),
+                    "atp": last_ind.get("vwap", {}).get("atp_feed"),
+                    "poc": last_ind.get("profile", {}).get("session", {}).get("poc"),
+                    "vah": last_ind.get("profile", {}).get("session", {}).get("vah"),
+                    "val": last_ind.get("profile", {}).get("session", {}).get("val"),
+                    "shape": last_ind.get("profile", {}).get("session", {}).get("shape"),
+                    "auction_state": last_ind.get("auction", {}).get("auction_state"),
+                    "opening_type": last_ind.get("auction", {}).get("opening_type"),
+                    "ib": [
+                        last_ind.get("registry_fields", {}).get("ib_high"),
+                        last_ind.get("registry_fields", {}).get("ib_low"),
+                    ],
+                },
+                "spec_gaps": ind.spec_gaps(),
+            },
         },
-    }, desk
+        desk,
+        ind,
+    )
 
 
 def main() -> int:

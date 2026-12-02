@@ -268,6 +268,7 @@ class IndicatorsConfig(_Desk):
     CANDLE_PROFILE_METHOD: Literal['TYPICAL', 'UNIFORM', 'TRIANGULAR']  # set; IND §5.1.1, §12
     CANDLE_VWAP_PRICE: Literal['TYPICAL', 'CLOSE', 'HL2', 'OHLC4']  # set; IND §4.4, §12
     CLOSE_SETTLE_MIN: int  # set; IND §8.5, §12
+    CLOSE_WINDOW_MIN: int  # set; IND §11.3
     COMPOSITE_SESSIONS: int  # set; IND §6.3, §7.2, §12
     EARLY_PCTILE_BUMP: int  # set; IND §6.7.4
     ER_BALANCE_PCTILE: int  # provisional; IND §6.7.2
