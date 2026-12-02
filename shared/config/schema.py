@@ -19,7 +19,9 @@ class _Desk(BaseModel):
 
 class SystemConfig(_Desk):
     AGENT_VETO_MODE: str  # set; M26.11
-    API_BUDGET_FRAC: float  # set; FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2
+    API_BUDGET_DAY_FRAC: float  # set; Owner rule 2026-12-02: use 100% of the Fyers per-day data limit; shared by every process via the IST-day ledger
+    API_BUDGET_FRAC: float  # set; FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2 (per-second and per-minute windows)
+    API_HISTORY_RESERVE_MARGIN: int  # set; Owner rule 2026-12-02 (chain first): requests kept back above the session chain reserve for quotes
     APP_BASE_URL: str  # set; TG §7
     CLOCK_DRIFT_BLOCK_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
     CLOCK_DRIFT_WARN_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
@@ -330,7 +332,9 @@ class OptionsConfig(_Desk):
     BREAK_HOLD_SEC: int  # set; OPT §4.9, §11
     BREAK_OI_UNWIND_PCT: float  # set; OPT §4.9, §11; FUNCTION_CATALOG §13
     BREAK_WINDOW_MIN: int  # set; OPT §4.9, §11
+    CHAIN_POLL_WINDOW: tuple[str, ...]  # set; OPT §2.4, §11.2: index options trade 09:15-15:30
     CHAIN_REFRESH_SEC: Mapping[str, float]  # set; OPT §2.4, §11; M35
+    CHAIN_SECONDARY_EVERY: int  # set; OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget
     CHAIN_STALE_SEC: int  # set; OPT §2.4, §7, §11, §13
     CHOP_DURATION_MIN: int  # set; OPT §5.8, §11
     CHOP_RANGE_PTS: float  # set; OPT §5.8, §11

@@ -30,12 +30,13 @@ from typing import Any
 import requests
 from fyers_apiv3 import fyersModel
 
-from engine.plumbing.budget import RATE_LIMIT_CODES, ApiBudget, Category, Limits, Priority, RateLimitGuard
+from engine.plumbing.budget import RATE_LIMIT_CODES, Category, Priority, RateLimitGuard, chain_refresh_sec, data_budget
+from engine.plumbing.chain_poller import ChainPoller
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
 from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check
 from engine.plumbing.monitors import ClockSync
-from engine.plumbing.paths import recordings_dir, sdk_log_dir, token_path
+from engine.plumbing.paths import recordings_dir, sdk_log_dir, state_dir, token_path
 from engine.plumbing.recorder import Recorder
 from engine.plumbing.supervisor import Backoff, GapTracker, MarketHours
 from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master
@@ -44,6 +45,7 @@ from shared.config import startup
 log = logging.getLogger("galadriel.recorder")
 UNDERLYING = "NIFTY"
 VIX = "INDIAVIX"
+CHAIN_SYMBOL = "NSE:NIFTY50-INDEX"  # options-chain-v3 takes the -INDEX underlying
 OPTION_STRIKES_EACH_SIDE = 10
 POST_CLOSE_MIN = 10
 TOKEN_POLL_SEC = 20
@@ -69,9 +71,8 @@ class RecorderService:
         self.stop_flag = threading.Event()
         self.secret = os.environ.get("DASHBOARD_LOGIN_SECRET", "")
         self.log_dir = str(sdk_log_dir())
-        plan = str(self.cfg.system.FYERS_PLAN)
-        limits = Limits.from_table(self.cfg.system.FYERS_DATA_LIMITS[plan])
-        self.budget = ApiBudget({Category.DATA: limits}, float(self.cfg.system.API_BUDGET_FRAC))
+        self.budget = data_budget(self.cfg, state_dir() / "api_ledger")
+        self.poller: ChainPoller | None = None
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -162,7 +163,7 @@ class RecorderService:
             "options": {"expiry": expiries[0] if expiries else None, "ref_price": ref, "tickers": options},
             "hours": [hours.open.isoformat(), hours.close.isoformat()],
         }
-        for stream in ("tbt", "data", "order"):
+        for stream in ("tbt", "data", "order", "chain"):
             recorder.meta(stream, time.time_ns(), meta)
 
         def event(stream: str) -> Any:
@@ -193,6 +194,7 @@ class RecorderService:
         tbt.start()
         data.start()
         order.start()
+        chain_thread = self._start_chain_poller(rec, recorder, today)
 
         end = dt_combine(today, hours.close) + POST_CLOSE_MIN * 60
         last_health = 0.0
@@ -222,6 +224,7 @@ class RecorderService:
                     f.stop()
                 except Exception as exc:
                     log.warning("stop %s: %r", type(f).__name__, exc)
+            chain_thread.join(timeout=15)
             summary = recorder.close()
             manifest = {
                 **meta,
@@ -230,6 +233,7 @@ class RecorderService:
                 "gaps": {k: g.gaps for k, g in gaps.items()},
                 "book_resync_pending": sorted(tbt.resync_pending),
                 "clock_drift_ms": self.clock_sync.drift_ms,
+                "chain": None if self.poller is None else {**self.poller.stats, "stopped": self.poller.stopped},
             }
             (recorder.dir / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
             log.info("recording closed: %s", json.dumps(summary))
@@ -249,7 +253,53 @@ class RecorderService:
             "gaps_open": {k: g.in_gap for k, g in gaps.items()},
             "clock": {"drift_ms": self.clock_sync.drift_ms, "state": self.clock_sync.state().value},
             "budget": {"sent": self.budget.sent[Category.DATA], "refused": self.budget.refused[Category.DATA]},
+            "chain": None if self.poller is None else dict(self.poller.stats),
         }
+
+    def _start_chain_poller(self, rec: TokenRecord, recorder: Recorder, today: dt.date) -> threading.Thread:
+        """Poll the option chain every CHAIN_REFRESH_SEC inside CHAIN_POLL_WINDOW (Options §2.4)."""
+        opt = self.cfg.opt
+        model = fyersModel.FyersModel(
+            client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=self.log_dir
+        )
+        count = int(opt.STRIKE_COUNT)
+
+        def fetch(epoch: str | None) -> Any:
+            return model.optionchain(
+                {"symbol": CHAIN_SYMBOL, "strikecount": count, "timestamp": epoch or "", "greeks": "1"}
+            )
+
+        refresh = float(chain_refresh_sec(str(self.cfg.system.FYERS_PLAN), opt.CHAIN_REFRESH_SEC))
+        self.poller = ChainPoller(
+            fetch,
+            lambda ns, obj: recorder.json("chain", ns, 0, obj),
+            self.budget,
+            refresh,
+            int(opt.CHAIN_SECONDARY_EVERY),
+            int(opt.MIN_DTE),
+            self.guard.on_http_429,
+        )
+        a, b = (dt.time.fromisoformat(x) for x in opt.CHAIN_POLL_WINDOW)
+
+        def loop() -> None:
+            assert self.poller is not None
+            while not self.stop_flag.is_set():
+                t = ist_now().time()
+                if t >= b or self.poller.stopped:
+                    if self.poller.stopped:
+                        log.error("chain poller stopped: %s", self.poller.stopped)
+                    return
+                if t >= a:
+                    try:
+                        self.poller.step(today, time.monotonic())
+                    except Exception as exc:  # a failed poll is skipped and counted, never fatal to the recorder
+                        self.poller.stats["errors"] += 1
+                        log.warning("chain poll: %r", exc)
+                self.stop_flag.wait(refresh)
+
+        th = threading.Thread(target=loop, name="chain-poller", daemon=True)
+        th.start()
+        return th
 
 
 def dt_combine(day: dt.date, t: dt.time) -> float:

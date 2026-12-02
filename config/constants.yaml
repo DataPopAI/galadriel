@@ -31,7 +31,9 @@ system:
   FYERS_PLAN: {value: STANDARD, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4"}
   FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
   FYERS_TRANSACTION_LIMITS: {value: null, unit: table, status: spec_gap, src: "FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)"}
-  API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2"}
+  API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2 (per-second and per-minute windows)"}
+  API_BUDGET_DAY_FRAC: {value: 1.0, unit: frac, src: "Owner rule 2026-12-02: use 100% of the Fyers per-day data limit; shared by every process via the IST-day ledger"}
+  API_HISTORY_RESERVE_MARGIN: {value: 50, unit: count, src: "Owner rule 2026-12-02 (chain first): requests kept back above the session chain reserve for quotes"}
   FYERS_HISTORY_MAX_DAYS: {value: {minute: 100, daily: 366}, unit: table, src: "Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify"}
   EVENT_MAX_AGE_MS: {value: 500, unit: ms, src: "SYSTEM_ARCHITECTURE §3.A.3"}
   EVENT_DROP_ALARM: {value: null, unit: count, status: spec_gap, src: "SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)"}
@@ -337,6 +339,8 @@ opt:
   BREAK_HOLD_SEC: {value: 90, unit: s, src: "OPT §4.9, §11"}
   BREAK_OI_UNWIND_PCT: {value: 0.15, unit: frac, src: "OPT §4.9, §11; FUNCTION_CATALOG §13"}
   BREAK_WINDOW_MIN: {value: 10, unit: min, src: "OPT §4.9, §11"}
+  CHAIN_POLL_WINDOW: {value: ["09:15", "15:30"], unit: list, src: "OPT §2.4, §11.2: index options trade 09:15-15:30"}
+  CHAIN_SECONDARY_EVERY: {value: 4, unit: count, src: "OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget"}
   CHAIN_REFRESH_SEC: {value: {STANDARD: 6, PRIME: 3}, unit: table, src: "OPT §2.4, §11; M35"}
   CHAIN_STALE_SEC: {value: 15, unit: s, src: "OPT §2.4, §7, §11, §13"}
   CHOP_DURATION_MIN: {value: 45, unit: min, src: "OPT §5.8, §11"}

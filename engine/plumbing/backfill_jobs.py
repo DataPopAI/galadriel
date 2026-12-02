@@ -33,11 +33,11 @@ from engine.plumbing.backfill import (
     rfr_series,
     snapshot_ts,
 )
-from engine.plumbing.budget import ApiBudget, Category, Limits, RateLimitGuard
+from engine.plumbing.budget import RateLimitGuard, data_budget
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.fyers_auth import TokenStore, auth_check
 from engine.plumbing.history import Candle, HistoryClient
-from engine.plumbing.paths import cache_dir, sdk_log_dir, token_path
+from engine.plumbing.paths import cache_dir, sdk_log_dir, state_dir, token_path
 from engine.plumbing.symbols import FO_URL, SymbolMaster, parse_master
 from shared.config import startup
 
@@ -71,11 +71,7 @@ class Runner:
         self.model = fyersModel.FyersModel(
             client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=str(sdk_log_dir())
         )
-        plan = str(self.cfg.system.FYERS_PLAN)
-        budget = ApiBudget(
-            {Category.DATA: Limits.from_table(self.cfg.system.FYERS_DATA_LIMITS[plan])},
-            float(self.cfg.system.API_BUDGET_FRAC),
-        )
+        budget = data_budget(self.cfg, state_dir() / "api_ledger")
         caps = {k: int(v) for k, v in self.cfg.system.FYERS_HISTORY_MAX_DAYS.items()}
         self.client = HistoryClient(
             self.model, budget, RateLimitGuard(budget), caps, on_request=self._log_request, stop_check=_market_window
