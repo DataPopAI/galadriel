@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ast
-import re
 import datetime as dt
 import json
 import random
+import re
 from pathlib import Path
 
 from engine.ind.desk import IndicatorsDesk, PriorContext
