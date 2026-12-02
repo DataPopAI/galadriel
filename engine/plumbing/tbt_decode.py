@@ -11,7 +11,7 @@ from fyers_apiv3.FyersWebsocket import msg_pb2 as pm
 
 from engine.plumbing.feeds import to_ns
 
-__all__ = ["DepthUpdate", "LevelUpdate", "decode_depth"]
+__all__ = ["DepthUpdate", "LevelUpdate", "decode_depth", "pm"]
 
 
 @dataclass(frozen=True, slots=True)

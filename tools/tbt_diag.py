@@ -18,9 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from fyers_apiv3.FyersWebsocket import msg_pb2 as pm
-
 from engine.plumbing.recorder import Kind, read_stream
+from engine.plumbing.tbt_decode import pm  # the SDK protobuf, via plumbing (GAL003)
 
 
 def main() -> int:

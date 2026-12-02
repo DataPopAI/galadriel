@@ -74,6 +74,7 @@ class TradeDeriver:
 
     tick: float
     last_vol: int | None = None
+    base_vol: int | None = None  # cumulative volume at the first message seen (the baseline)
     off_tick: int = 0
     vol_regressions: int = 0
 
@@ -84,6 +85,7 @@ class TradeDeriver:
         v = int(vol)
         prev, self.last_vol = self.last_vol, v
         if prev is None:  # the first message is the baseline, never a print
+            self.base_vol = v
             return None
         if v < prev:
             self.vol_regressions += 1
@@ -96,8 +98,22 @@ class TradeDeriver:
             self.off_tick += 1
         return RawPrint(local_ns, exch_ns, ticks, v - prev)
 
+    def opening_block(self, rp: RawPrint, atp: float | None) -> RawPrint | None:
+        """Volume traded before the first in-session print — the futures pre-open call auction (NSE runs
+        one 09:00–09:08 for index futures; its quotes carry the previous session's ``ltp`` and
+        ``last_traded_time``, so it never yields an in-session print). The block is priced at the feed's
+        ``atp`` on the first in-session quote, which then averages only the auction and this print, so
+        the session VWAP includes the same volume the exchange ATP does. None when there was none."""
+        if self.base_vol is None or self.last_vol is None or not atp or atp <= 0:
+            return None
+        block = self.last_vol - rp.qty - self.base_vol
+        if block <= 0:
+            return None
+        return RawPrint(rp.local_ns, rp.exch_ns, round(float(atp) / self.tick), block)
+
     def reset(self) -> None:
         self.last_vol = None
+        self.base_vol = None
 
 
 @dataclass

@@ -630,3 +630,44 @@ def test_replay_uses_the_last_meta_of_a_resumed_recording(tmp_path: Path) -> Non
         r.meta("data", 0, {"commit": commit, "future": {"ticker": "X"}})
         r.close()
     assert _meta(tmp_path / "2026-12-02")["commit"] == "new"
+
+
+def test_preopen_auction_volume_enters_as_one_unclassified_opening_print() -> None:
+    """2026-12-02 recording: pre-open quotes carry the prior session's ltp/ltt while cumulative volume
+    grows; without the opening block the session VWAP drifted from the feed ATP all day (Phase 7)."""
+    from engine.ind.desk import IndicatorsDesk
+
+    day = dt.date(2026, 12, 2)
+    ob = OrderbookDesk(startup(), "F", 0.1, 65, day, dt.time(9, 15), dt.time(15, 30))
+    ind = IndicatorsDesk(startup(), "F", 0.1, day, dt.time(9, 15), dt.time(15, 30))
+    ind.attach(ob)
+    seen: list[tuple[int, int, object]] = []
+    ob.print_sinks.append(lambda p, _t: seen.append((p.price_ticks, p.qty, p.side)))
+    ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    s = 1_000_000_000
+
+    def at(h: int, m: int) -> int:
+        return int(dt.datetime(2026, 12, 2, h, m, tzinfo=ist).timestamp()) * s
+
+    stale_ltt = at(9, 0) // s - 86_400
+    ob.on_quote({"symbol": "F", "ltp": 26066.0, "vol_traded_today": 0, "last_traded_time": stale_ltt}, at(8, 50), 0)
+    for v in (780, 2145, 16510):  # pre-open: volume grows, ltp/ltt stay stale → no in-session print
+        ob.on_quote({"symbol": "F", "ltp": 26066.0, "vol_traded_today": v, "last_traded_time": stale_ltt}, at(9, 5), 0)
+    assert seen == []
+    t = at(9, 15)
+    ob.on_quote(
+        {
+            "symbol": "F",
+            "ltp": 25900.0,
+            "vol_traded_today": 16575,
+            "last_traded_time": t // s,
+            "avg_trade_price": 25901.2,
+        },
+        t,
+        t,
+    )
+    assert seen[0] == (259012, 16510, None)  # the auction block at the feed ATP, no aggressor
+    assert seen[1][:2] == (259000, 65)
+    vw = ind.session.value()
+    assert vw is not None
+    assert abs(vw - (16510 * 25901.2 + 65 * 25900.0) / 16575) < 0.05

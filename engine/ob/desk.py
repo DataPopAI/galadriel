@@ -124,6 +124,7 @@ class OrderbookDesk:
         n = int(exe.PCTILE_MIN_SAMPLES)
         self.book = Book(self.ticker, self.tick)
         self.deriver = TradeDeriver(self.tick)
+        self._session_printed = False
         self.classifier = Classifier()
         self.cvd = CvdState(float(ob.CVD_WINDOW_SEC), float(ob.FLOW_WINDOW_SEC), float(ob.MAX_UNCLASSIFIED_PCT))
         self.fp = FootprintEngine(
@@ -287,6 +288,13 @@ class OrderbookDesk:
         rp = self.deriver.on_quote(msg, local_ns, trade_ns)
         if rp is None or not self._open_ns <= trade_ns < self._close_ns:
             return
+        if not self._session_printed:
+            self._session_printed = True
+            block = self.deriver.opening_block(rp, msg.get("avg_trade_price"))
+            if block is not None:  # the pre-open auction: one print, no aggressor side
+                self._fold_print(
+                    Print(block.local_ns, block.exch_ns, block.price_ticks, block.qty, None, None), trade_ns
+                )
         age = (
             None
             if self.book.last_update_ns == 0 or self.book.resync_pending
@@ -296,6 +304,9 @@ class OrderbookDesk:
             rp, self.book.best_bid(), self.book.best_ask(), age, float(self.cfg.ob.QUOTE_TRADE_SKEW_MS)
         )
         self.last_print = pr
+        self._fold_print(pr, trade_ns)
+
+    def _fold_print(self, pr: Print, trade_ns: int) -> None:
         self.cvd.on_print(pr)
         self.rowflow.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value)
         bar_ts = trade_ns - trade_ns % NS_MIN
