@@ -322,6 +322,7 @@ class OptionsConfig(_Desk):
     ARB_TOLERANCE_PTS: float  # set; OPT §3.3, §11
     ATR_EXPANSION_MULT: float  # set; OPT §5.7, §11
     ATR_PERIOD: int | None  # spec_gap; OPT §5.7, §11
+    BASIS_EWMA_SEC: int  # provisional; OPT §2.3A.2 (basis_ewma half-life unstated in the spec)
     BASIS_JUMP_PTS: float  # set; OPT §2.3A.2, §11
     BASIS_MAX_AGE_SEC: int  # set; OPT §2.3A.2, §11
     BREAKOUT_INVALIDATION_PTS: float  # set; OPT §8, §11
@@ -385,6 +386,7 @@ class OptionsConfig(_Desk):
     LIVE_TRADING_ENABLED: bool  # ref exe.LIVE_TRADING_ENABLED; EXE §6.2B.7, §6.2B.7.3, §6.2B.8
     LOT_SIZE: int | None  # ref exe.LOT_SIZE; EXE §15.12; OPT §11
     MAX_DAILY_LOSS: float | None  # ref risk.MAX_DAILY_LOSS; RISK §7.1, §7.2, §11
+    MAX_PAIN_FLAT_FRAC: float  # provisional; OPT §4.7 (flat-bottom threshold unstated: well depth below 1% of the minimum loss)
     MAX_PREMIUM_ABS: float | None  # ref risk.MAX_PREMIUM_ABS; RISK §4.2, §11
     MAX_PUBLISHED_LEVELS: int  # set; OPT §4.10, §11, §13
     MAX_REQUIRED_MOVE_RATIO: float  # set; OPT §6.4, §11

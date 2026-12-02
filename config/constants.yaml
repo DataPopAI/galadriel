@@ -329,6 +329,7 @@ opt:
   ARB_TOLERANCE_PTS: {value: 1.0, unit: pts, src: "OPT §3.3, §11"}
   ATR_EXPANSION_MULT: {value: 1.2, unit: mult, src: "OPT §5.7, §11"}
   ATR_PERIOD: {value: null, unit: count, status: spec_gap, src: "OPT §5.7, §11"}
+  BASIS_EWMA_SEC: {value: 300, unit: s, status: provisional, src: "OPT §2.3A.2 (basis_ewma half-life unstated in the spec)"}
   BASIS_JUMP_PTS: {value: 25.0, unit: pts, src: "OPT §2.3A.2, §11"}
   BASIS_MAX_AGE_SEC: {value: 5, unit: s, src: "OPT §2.3A.2, §11"}
   BREAKOUT_INVALIDATION_PTS: {value: 12.0, unit: pts, src: "OPT §8, §11"}
@@ -396,6 +397,7 @@ opt:
   LOT_SIZE: {ref: exe.LOT_SIZE}
   MAX_DAILY_LOSS: {ref: risk.MAX_DAILY_LOSS}
   MAX_PREMIUM_ABS: {ref: risk.MAX_PREMIUM_ABS}
+  MAX_PAIN_FLAT_FRAC: {value: 0.01, unit: frac, status: provisional, src: "OPT §4.7 (flat-bottom threshold unstated: well depth below 1% of the minimum loss)"}
   MAX_PUBLISHED_LEVELS: {value: 6, unit: count, src: "OPT §4.10, §11, §13"}
   MAX_REQUIRED_MOVE_RATIO: {value: 0.75, unit: ratio, src: "OPT §6.4, §11"}
   MAX_THETA_PCT_PER_DAY: {value: 0.25, unit: ratio, src: "OPT §6.3, §6.5, §8.A.3, §11; FUNCTION_CATALOG §13"}

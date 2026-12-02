@@ -27,7 +27,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.core import implied_vol
+from engine.opt.parity import ParityIv, minutes_to_expiry, parity_forward, parity_iv
 from engine.plumbing.history import Candle
 
 __all__ = [
@@ -50,11 +50,9 @@ __all__ = [
 log = logging.getLogger("galadriel.backfill")
 UNDERLYING = "NSE:NIFTY50-INDEX"
 VIX = "NSE:INDIAVIX-INDEX"
-CLOSE = dt.time(15, 30)
 DAY_COUNT = "ACT/365 close-to-close 15:30 IST"
 CALC_VERSION = 1
 IV_CALC_VERSION = 2  # parity forward, synchronized 1-minute snapshot, minute-precision T
-MINUTES_PER_YEAR = 525_600
 
 # NSE:NIFTY + YY + (MON | month-code DD) + strike + CE/PE, e.g. NSE:NIFTY24FEB21900CE, NSE:NIFTY26D0825850PE
 OPTION_RE = re.compile(r"^NSE:NIFTY(?P<code>\d{2}(?:[A-Z]{3}|[1-9OND]\d{2}))(?P<strike>\d+)(?P<kind>CE|PE)$")
@@ -174,12 +172,6 @@ def expiry_for(expiries: Sequence[dt.date], d: dt.date, min_dte: int) -> dt.date
     return None
 
 
-def minutes_to_expiry(at: dt.datetime, expiry: dt.date) -> float:
-    """Minutes from ``at`` to the 15:30 IST close of the expiry day, as a year fraction."""
-    end = dt.datetime.combine(expiry, CLOSE, at.tzinfo)
-    return (end - at).total_seconds() / 60.0 / MINUTES_PER_YEAR
-
-
 def snapshot_ts(ce: dict[int, Candle], pe: dict[int, Candle], target: int, max_lag_sec: int) -> int | None:
     """The latest bar open ``<= target`` at which BOTH legs traded, no older than ``max_lag_sec``."""
     common = sorted(set(ce) & set(pe))
@@ -188,37 +180,3 @@ def snapshot_ts(ce: dict[int, Candle], pe: dict[int, Candle], target: int, max_l
         return None
     ts = common[i - 1]
     return ts if target - ts <= max_lag_sec else None
-
-
-def parity_forward(k: float, call: float, put: float, r: float, t: float) -> float:
-    """``F = K + e^(rT)·(C − P)`` — put-call parity on forward-style European options."""
-    return k + math.exp(r * t) * (call - put)
-
-
-@dataclass(frozen=True)
-class ParityIv:
-    k0: float
-    forward: float
-    atm_strike: float
-    ce_iv: float | None
-    pe_iv: float | None
-    t_years: float
-
-    @property
-    def atm_iv(self) -> float | None:
-        vals = [v for v in (self.ce_iv, self.pe_iv) if v is not None]
-        return sum(vals) / len(vals) if vals else None
-
-
-def parity_iv(quotes: dict[float, tuple[float, float]], r: float, t: float) -> ParityIv | None:
-    """K0 = argmin |C − P|; F from parity at K0; ATM = the strike nearest F; IV of both legs at F."""
-    if t <= 0 or not quotes:
-        return None
-    k0 = min(quotes, key=lambda k: (abs(quotes[k][0] - quotes[k][1]), k))
-    c0, p0 = quotes[k0]
-    f = parity_forward(k0, c0, p0, r, t)
-    if f <= 0:
-        return None
-    atm = min(quotes, key=lambda k: (abs(k - f), k))
-    c, p = quotes[atm]
-    return ParityIv(k0, f, atm, implied_vol("CE", c, f, atm, t, r), implied_vol("PE", p, f, atm, t, r), t)
