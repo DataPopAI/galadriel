@@ -34,7 +34,7 @@ def main() -> int:
     kinds: collections.Counter[str] = collections.Counter()
     samples: list[dict[str, object]] = []
     last_gap_marker = None
-    complete = collections.Counter()  # frames whose every level carries price, qty and nord
+    complete: collections.Counter[str] = collections.Counter()  # frames whose every level carries price, qty and nord
     for rec in read_stream(session / "tbt.galrec"):
         kinds[rec.kind.name] += 1
         if rec.kind in (Kind.GAP_START, Kind.GAP_END, Kind.META):
