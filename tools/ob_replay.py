@@ -20,6 +20,7 @@ import hashlib
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,12 @@ def run(
     hours: str | None,
     prior: dict[str, list[float]] | None = None,
     ind_prior: PriorContext | None = None,
+    *,
+    hook: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
+    setup: Callable[[OrderbookDesk, IndicatorsDesk], None] | None = None,
 ) -> tuple[dict[str, Any], OrderbookDesk, IndicatorsDesk]:
+    """``hook(now_ns, ob_snapshot, last_ind_snapshot)`` runs after every Orderbook publish (the Strategies
+    replay drives its trigger layer from it); ``setup`` sees both desks before the first record."""
     cfg = startup()
     meta = _meta(session)
     fut = meta["future"]
@@ -80,6 +86,8 @@ def run(
     )
     ind = IndicatorsDesk(cfg, fut["ticker"], float(fut["tick"]), desk.session_date, t_open, t_close, prior=ind_prior)
     ind.attach(desk)
+    if setup is not None:
+        setup(desk, ind)
     ind_ns = int(cfg.ind.PUBLISH_SEC) * 1_000_000_000
     rec_ns = int(cfg.ind.RECONCILE_SEC) * 1_000_000_000
     next_ind = next_rec = None
@@ -125,6 +133,8 @@ def run(
             for f in snap["data_quality_flags"]:
                 flags[f] += 1
             states[snap["data_state"]] += 1
+            if hook is not None:
+                hook(next_pub, snap, last_ind)
             next_pub += publish_ns
         if stream == "tbt" and rec.kind is Kind.RAW:
             err, updates = decode_depth(rec.payload)
