@@ -12,11 +12,14 @@ fast push swept through. Measured on recorded sessions before any of these feed 
 
 from __future__ import annotations
 
+import bisect
 import collections
+import statistics
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-from engine.core import coef_variation, percentile_rank, robust_z, safe_div
+from engine.core import coef_variation, safe_div
+from engine.core.stats import MAD_SCALE
 
 __all__ = [
     "BigTagger",
@@ -135,15 +138,23 @@ class BigTagger:
         self, now_ns: int, rows: Sequence[tuple[str, int, int, int]], side_depth: dict[str, int]
     ) -> dict[tuple[str, int], bool]:
         """``rows``: ``(side, bucket, qty, max_level_qty)``. Returns the tags currently shown."""
-        rs = [q for _, q in self.row_samples]
-        ls = [q for _, q in self.level_samples]
-        big_min = _quantile(rs, 0.75)  # BIG_MIN_LOTS, derived (§9.2)
+        rs = sorted(q for _, q in self.row_samples)
+        ls = sorted(q for _, q in self.level_samples)
+        big_min = float(rs[min(len(rs) - 1, int(0.75 * len(rs)))]) if rs else None  # BIG_MIN_LOTS (§9.2)
+        # robust_z and percentile_rank of every row against the SAME window: the median, MAD and the
+        # sorted level sample are computed once per evaluation, not once per row (identical results).
+        z_den = None
+        med = 0.0
+        if rs:
+            med = float(statistics.median(rs))
+            mad = float(statistics.median(sorted(abs(v - med) for v in rs)))
+            z_den = None if mad == 0.0 else MAD_SCALE * mad
         out = {}
         for side, bucket, qty, max_level in rows:
             key = (side, bucket)
-            z = robust_z(qty, rs)
+            z = None if z_den is None else (qty - med) / z_den
             share = safe_div(qty, side_depth.get(side, 0))
-            lvl_rank = percentile_rank(max_level, ls, 1)
+            lvl_rank = 100.0 * bisect.bisect_left(ls, max_level) / len(ls) if ls else None
             scale = 0.8 if self.on.get(key) else 1.0  # off at 0.8× the threshold
             cond = (
                 z is not None
@@ -161,13 +172,6 @@ class BigTagger:
                 self.on[key] = False
             out[key] = self.on[key]
         return out
-
-
-def _quantile(xs: Sequence[int], q: float) -> float | None:
-    if not xs:
-        return None
-    s = sorted(xs)
-    return float(s[min(len(s) - 1, int(q * len(s)))])
 
 
 def iceberg_score(
