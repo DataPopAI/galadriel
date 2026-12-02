@@ -223,6 +223,44 @@ def _dsn() -> str:
     return os.environ.get("GATEWAY_DSN") or _env("ENGINE_DSN")
 
 
+@app.get("/api/eod")
+def api_eod(request: Request, date: str = Query(default="")) -> Response:
+    """The newest archived session (or ``?date=``) for every page while the engine is not running."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.eod import eod  # noqa: PLC0415
+
+    try:
+        day = dt.date.fromisoformat(date) if date else None
+    except ValueError:
+        return JSONResponse({"error": "date must be YYYY-MM-DD"}, status_code=400)
+    from shared.config import startup  # noqa: PLC0415
+
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        body = eod(conn, day)
+    body["settings"] = settings_view(startup())
+    return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
+SETTINGS_KEYS = {
+    "Mode and session": [("exe", "AUTO_STOP_TIME"), ("exe", "HARD_FLAT_TIME"), ("exe", "OPEN_BLACKOUT_MIN"),
+                         ("exe", "MIN_TIME_STOP_MIN"), ("exe", "TRADE_SESSION_TYPES")],
+    "Entry gates": [("exe", "ECS_MIN"), ("exe", "ECS_MIN_HARD_CEILING"), ("exe", "VETO_SUP"), ("exe", "EV_MIN_R"),
+                    ("exe", "D_MAX"), ("exe", "P_MAX"), ("strat", "ECS_CALIBRATED")],
+    "Risk limits": [("risk", "DAILY_LOSS_PCT"), ("risk", "MONTHLY_LOSS_PCT"), ("risk", "HARD_RISK_CAP_PCT"),
+                    ("risk", "KELLY_FRACTION"), ("risk", "MAX_TOLERABLE_DD"), ("risk", "CONSECUTIVE_LOSS_HALT"),
+                    ("risk", "MIN_RR"), ("risk", "KILL_SWITCH")],
+}  # fmt: skip
+
+
+def settings_view(cfg: Any) -> dict[str, list[dict[str, Any]]]:
+    """Read-only: the configured values the owner most often asks about. Edited only in config, never here."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for group, keys in SETTINGS_KEYS.items():
+        out[group] = [{"key": f"{d}.{k}", "value": getattr(getattr(cfg, d), k, None)} for d, k in keys]
+    return out
+
+
 @app.post("/api/command")
 async def api_command(request: Request) -> Response:
     """START / STOP into the engine's command queue — the same queue Telegram uses (SYSTEM_ARCHITECTURE §3.C.3)."""

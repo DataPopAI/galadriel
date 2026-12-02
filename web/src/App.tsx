@@ -6,7 +6,8 @@ import { CriticalBanner } from "./components/CriticalBanner";
 import { Dashboard } from "./pages/Dashboard";
 import { AuthPage } from "./pages/AuthPage";
 import { ItDeskPage } from "./pages/ItDeskPage";
-import { Pending } from "./pages/Pending";
+import { JournalEod, OptionsEod, SettingsEod } from "./pages/EodPages";
+import { useEod } from "./eod/useEod";
 
 /** UI_SPEC §0: six pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
 const PAGES = [
@@ -46,6 +47,7 @@ function navDot(label: string, f: Frame | null): string | null {
 
 export function App(): React.JSX.Element {
   const { frame, connected } = useFrame();
+  const { eod, error: eodError } = useEod();
   const [path, go] = usePath();
   const [collapsed, setCollapsed] = useState(false);
 
@@ -66,16 +68,16 @@ export function App(): React.JSX.Element {
       page = <ItDeskPage frame={frame} connected={connected} />;
       break;
     case "/options":
-      page = <Pending title="Options" what="the full option chain, greeks, writer columns and the IV smile" />;
+      page = <OptionsEod eod={eod} error={eodError} />;
       break;
     case "/journal":
-      page = <Pending title="Trading Journal" what="Live / Paper / All trades with their reasons and P&L" />;
+      page = <JournalEod eod={eod} error={eodError} />;
       break;
     case "/settings":
-      page = <Pending title="Risk & Settings" what="risk state, halts, acknowledgements, configuration and Telegram" />;
+      page = <SettingsEod eod={eod} error={eodError} />;
       break;
     default:
-      page = <Dashboard frame={frame} />;
+      page = <Dashboard frame={frame} eod={eod} eodError={eodError} />;
   }
 
   return (

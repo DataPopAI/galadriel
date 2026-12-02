@@ -2,12 +2,13 @@
  * Agent-network background: a randomly moving mesh of points (owner change 2026-12-02, replacing the
  * rotating pixel orb of UI_SPEC §1.5).
  *
- * Points drift in random directions; any two closer than `linkDist` are joined by a line whose opacity
- * falls with distance, so the mesh continuously re-forms. Motion carries information, as the orb's did:
- *   TRADING / ACCUMULATING / ARMED  → full drift
- *   READY / PREPARING               → slow drift
- *   STOPPED / BOOT (or unknown)     → still
- *   HARD_HALT                       → still, colour shifted toward red
+ * Points drift in random directions while the whole cloud slowly rotates about its centre; any two closer
+ * than `linkDist` are joined by a line whose opacity falls with distance, so the mesh continuously
+ * re-forms. It moves ALL the time (owner, 2026-12-02); the pace still carries information:
+ *   TRADING / ACCUMULATING / ARMED  → fast drift and rotation
+ *   READY / PREPARING               → medium
+ *   STOPPED / BOOT                  → slow idle drift
+ *   HARD_HALT                       → slow, colour shifted toward red
  * Capped at 30 fps (ORB_MAX_FPS), paused while the tab is hidden, and held still under the OS
  * reduced-motion setting. Drawn on its own canvas behind the graph at low opacity, so desk circles and
  * labels stay readable. Pure rendering: it never reads or changes trading state beyond the rung it is given.
@@ -52,15 +53,20 @@ export function speedFor(rung: Rung): number {
     case "TRADING":
     case "ACCUMULATING":
     case "ARMED":
-      return 18;
+      return 24;
     case "READY":
     case "PREPARING":
-      return 5;
+      return 14;
     case "BOOT":
     case "STOPPED":
     case "HARD_HALT":
-      return 0;
+      return 9;
   }
+}
+
+/** Radians per second the whole cloud turns about its centre — never zero. */
+export function spinFor(rung: Rung): number {
+  return speedFor(rung) >= 24 ? 0.12 : speedFor(rung) >= 14 ? 0.07 : 0.04;
 }
 
 /** RGB of points and links: sky blue, shifted to red under a hard halt. */
@@ -81,9 +87,27 @@ export function seedPoints(n: number, w: number, h: number, rng: () => number): 
  * Advance every point by `dt` seconds at `speed` px/s. Headings wander a little each step (a random walk
  * on the direction), and points reflect off the edges, so the mesh never settles into a pattern.
  */
-export function step(pts: MeshPoint[], dt: number, speed: number, w: number, h: number, rng: () => number): void {
-  if (speed <= 0 || dt <= 0) return;
+export function step(
+  pts: MeshPoint[],
+  dt: number,
+  speed: number,
+  w: number,
+  h: number,
+  rng: () => number,
+  spin = 0,
+): void {
+  if (dt <= 0) return;
+  const cx = w / 2;
+  const cy = h / 2;
+  const ca = Math.cos(spin * dt);
+  const sa = Math.sin(spin * dt);
   for (const p of pts) {
+    if (spin !== 0) {
+      const rx = p.x - cx;
+      const ry = p.y - cy;
+      p.x = cx + rx * ca - ry * sa;
+      p.y = cy + rx * sa + ry * ca;
+    }
     const turn = (rng() - 0.5) * 0.6 * dt * 4;
     const c = Math.cos(turn);
     const s = Math.sin(turn);
@@ -183,10 +207,12 @@ export function mountAgentMesh(
     if (t - last >= minFrameMs) {
       const dt = last === 0 ? 0 : Math.min(0.1, (t - last) / 1000);
       last = t;
-      step(pts, dt, reduced.matches ? 0 : speedFor(rung), w, h, opts.rng);
+      // reduced motion (an OS accessibility setting) slows the mesh to a crawl, never stops it
+      const k = reduced.matches ? 0.25 : 1;
+      step(pts, dt, speedFor(rung) * k, w, h, opts.rng, spinFor(rung) * k);
       draw();
     }
-    if (speedFor(rung) > 0 && !reduced.matches) raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
   };
 
   const kick = (): void => {

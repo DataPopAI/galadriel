@@ -79,6 +79,7 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .side { grid-column: 3; }
 
 .agents { position: relative; width: 100%; height: 100%; }
+.agents .agents-title { position: absolute; top: 6px; left: 10px; margin: 0; z-index: 2; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: #cbd5e1; pointer-events: none; }
 .agents .mesh { position: absolute; inset: 0; width: 100%; height: 100%; }
 .agents .graph { position: absolute; inset: 0; width: 100%; height: 100%; }
 .agents .graph line { stroke: #334155; stroke-width: 0.4; }
@@ -90,3 +91,28 @@ main { display: flex; flex-direction: column; min-width: 0; }
 
 table.health { border-collapse: collapse; width: 100%; }
 table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.eod-banner { padding: 6px 10px; margin: 0 0 8px; border-left: 3px solid #38bdf8; background: rgba(56,189,248,0.08); font-size: 12px; color: #cbd5e1; }
+.eod-banner.warn { border-color: #f59e0b; background: rgba(245,158,11,0.08); }
+.eod-chart { width: 100%; height: calc(100% - 34px); min-height: 300px; display: block; }
+.eod-chart .cdl line { stroke-width: 1; vector-effect: non-scaling-stroke; }
+.eod-chart .cdl.up line, .eod-chart .cdl.up rect { stroke: #22c55e; fill: #22c55e; }
+.eod-chart .cdl.down line, .eod-chart .cdl.down rect { stroke: #ef4444; fill: #ef4444; }
+.eod-chart .lvl { stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 4 3; }
+.eod-chart .lvl.vwap { stroke: #eab308; }
+.eod-chart .lvl.poc { stroke: #a855f7; stroke-dasharray: none; }
+.eod-chart .lvl.va { stroke: #a855f7; }
+.eod-chart .lvl-label, .eod-chart .tick { fill: #94a3b8; font-size: 10px; }
+.eod-chart .prof { fill: rgba(56,189,248,0.35); }
+.eod-chart .dl.up { fill: rgba(34,197,94,0.7); }
+.eod-chart .dl.down { fill: rgba(239,68,68,0.7); }
+.eod-chart .axis { stroke: #334155; vector-effect: non-scaling-stroke; }
+.eod-side { font-size: 12px; line-height: 1.6; padding: 4px 2px; }
+.tbl { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+.tbl th, .tbl td { padding: 4px 8px; border-bottom: 1px solid #1e293b; text-align: right; }
+.tbl th:first-child, .tbl td:first-child { text-align: left; }
+.tbl .strike { text-align: center; font-weight: 600; background: rgba(148,163,184,0.08); }
+.tbl.kv td:last-child { font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+.muted { color: #94a3b8; }
+.down { color: #ef4444; }
+.up { color: #22c55e; }

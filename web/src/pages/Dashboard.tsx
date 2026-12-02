@@ -1,5 +1,8 @@
 import type { Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
+import { EodChart } from "../eod/EodChart";
+import { num, type Eod } from "../eod/useEod";
+import { EodBanner } from "./EodPages";
 
 /**
  * UI_SPEC §1: legend + stats strip, footprint chart, position card, ladder strip, terminal and the agent
@@ -35,9 +38,20 @@ function tone(v: number | string | null | undefined): string {
   return v > 0 ? "up" : v < 0 ? "down" : "";
 }
 
-export function Dashboard({ frame }: { frame: Frame | null }): React.JSX.Element {
+/** With the engine stopped, the stats strip shows the archived session's own levels (labelled EOD). */
+function eodStats(eod: Eod | null): Record<string, number | string | null> {
+  const i = eod?.indicators;
+  const last = eod?.bars.at(-1);
+  if (!i && !last) return {};
+  const vaPos =
+    i?.close === null || i?.close === undefined || i.vah === null || i.val === null ? null : i.close > i.vah ? "ABOVE_VA" : i.close < i.val ? "BELOW_VA" : "INSIDE_VA";
+  const delta = eod?.bars.some((b) => b.delta !== null) ? eod.bars.reduce((s, b) => s + (b.delta ?? 0), 0) : null;
+  return { poc: i?.poc ?? null, vah: i?.vah ?? null, val: i?.val ?? null, price_vs_va: vaPos, cvd_session: delta };
+}
+
+export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: Eod | null; eodError: string | null }): React.JSX.Element {
   const eng = frame?.engine ?? null;
-  const stats = eng?.stats ?? {};
+  const stats = eng?.stats ?? eodStats(eod);
   const pos = eng?.positions ?? [];
   const lines = eng?.terminal ?? [];
   return (
@@ -64,7 +78,10 @@ export function Dashboard({ frame }: { frame: Frame | null }): React.JSX.Element
           {eng ? (
             <div className="placeholder">Footprint chart — renders from the engine snapshot</div>
           ) : (
-            <div className="placeholder">Engine not running — no chart data. The recorder is {frame?.recorder.active ? "recording" : "idle"}.</div>
+            <>
+              <EodBanner eod={eod} error={eodError} />
+              {eod?.session ? <EodChart eod={eod} /> : null}
+            </>
           )}
         </div>
         <div className="side">
@@ -82,12 +99,25 @@ export function Dashboard({ frame }: { frame: Frame | null }): React.JSX.Element
             )}
           </div>
           <div className="card ladder">
-            <div className="placeholder">Orderbook ladder</div>
+            {eng ? (
+              <div className="placeholder">Orderbook ladder</div>
+            ) : (
+              <div className="eod-side">
+                <b>Session {eod?.session?.date ?? "—"}</b>
+                <div>VWAP {num(eod?.indicators?.vwap)} · σ {num(eod?.indicators?.vwap_stddev)}</div>
+                <div>High {num(eod?.indicators?.high)} · Low {num(eod?.indicators?.low)} · Close {num(eod?.indicators?.close)}</div>
+                <div>Volume {num(eod?.indicators?.total_volume, 0)} · tier {eod?.indicators?.tier ?? "—"}</div>
+                <b>Naked POCs</b>
+                {(eod?.naked_pocs ?? []).length === 0 ? <div className="muted">none</div> : eod?.naked_pocs.map((n) => <div key={n.origin}>{num(n.price)} <span className="muted">({n.origin})</span></div>)}
+              </div>
+            )}
           </div>
         </div>
         <div className="terminal card">
           {lines.length === 0 ? (
-            <div className="t-line muted">{eng ? "No events yet." : "Engine not running — the terminal fills when it starts."}</div>
+            <div className="t-line muted">
+              {eng ? "No events yet." : `Engine not running — the terminal fills when it starts. Recorder ${frame?.recorder.active ? "recording" : "idle"}.`}
+            </div>
           ) : (
             lines.slice(-200).map((l, i) => (
               <div key={`${l.ts}-${String(i)}`} className={`t-line ${(l.severity ?? "INFO").toLowerCase()}`}>

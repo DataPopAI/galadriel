@@ -1,0 +1,112 @@
+import { useEffect, useState } from "react";
+
+/** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
+export interface EodBar {
+  readonly t: string;
+  readonly o: number;
+  readonly h: number;
+  readonly l: number;
+  readonly c: number;
+  readonly v: number | null;
+  readonly delta: number | null;
+  readonly uncl: number | null;
+  readonly src: string;
+}
+export interface EodIndicators {
+  readonly session_date: string;
+  readonly session_type: string | null;
+  readonly vwap: number | null;
+  readonly vwap_stddev: number | null;
+  readonly poc: number | null;
+  readonly poc_strength: number | null;
+  readonly vah: number | null;
+  readonly val: number | null;
+  readonly shape: string | null;
+  readonly high: number | null;
+  readonly low: number | null;
+  readonly close: number | null;
+  readonly total_volume: number | null;
+  readonly tier: string | null;
+  readonly lot_size: number | null;
+}
+export interface ChainRow {
+  readonly expiry: string;
+  readonly strike: number;
+  readonly type: string;
+  readonly ltp: number | null;
+  readonly bid: number | null;
+  readonly ask: number | null;
+  readonly volume: number | null;
+  readonly oi: number | null;
+  readonly oi_change: number | null;
+  readonly iv: number | null;
+  readonly delta: number | null;
+  readonly gamma: number | null;
+  readonly theta: number | null;
+  readonly vega: number | null;
+}
+export interface JournalRow {
+  readonly trade_id: string;
+  readonly mode: string;
+  readonly seq: number;
+  readonly event: string;
+  readonly ts: string;
+  readonly price: number | null;
+  readonly lots: number | null;
+  readonly stop: number | null;
+  readonly target: number | null;
+  readonly description: string;
+}
+export interface Eod {
+  readonly session: { readonly date: string; readonly type: string | null; readonly lot_size: number | null } | null;
+  readonly reason?: string;
+  readonly bars: readonly EodBar[];
+  readonly indicators: EodIndicators | null;
+  readonly previous: readonly EodIndicators[];
+  readonly profile: readonly { price: number; buy: number; sell: number; uncl: number }[];
+  readonly naked_pocs: readonly { origin: string; price: number }[];
+  readonly options: { readonly snapshot_ts: string | null; readonly rows: readonly ChainRow[] };
+  readonly journal: readonly JournalRow[];
+  readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
+  readonly settings?: Readonly<Record<string, readonly { key: string; value: unknown }[]>>;
+}
+
+export function useEod(): { eod: Eod | null; error: string | null } {
+  const [eod, setEod] = useState<Eod | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let dead = false;
+    const load = async (): Promise<void> => {
+      try {
+        const r = await fetch("/api/eod", { cache: "no-store", credentials: "same-origin" });
+        if (r.status === 401) {
+          location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
+          return;
+        }
+        if (!r.ok) throw new Error(`HTTP ${String(r.status)}`);
+        const body = (await r.json()) as Eod;
+        if (!dead) {
+          setEod(body);
+          setError(null);
+        }
+      } catch (e) {
+        if (!dead) setError(e instanceof Error ? e.message : "unavailable");
+      }
+    };
+    void load();
+    const id = window.setInterval(() => void load(), 5 * 60_000);
+    return () => {
+      dead = true;
+      window.clearInterval(id);
+    };
+  }, []);
+  return { eod, error };
+}
+
+export function num(v: unknown, dp = 2): string {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "number") return v.toLocaleString("en-IN", { maximumFractionDigits: dp, minimumFractionDigits: 0 });
+  if (Array.isArray(v)) return v.join(", ");
+  if (typeof v === "string" || typeof v === "boolean") return String(v);
+  return JSON.stringify(v);
+}

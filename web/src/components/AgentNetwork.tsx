@@ -63,6 +63,7 @@ export function AgentNetwork({
   const pos = (id: string): { x: number; y: number } => NODES.find((n) => n.id === id) ?? { x: 0, y: 0 };
   return (
     <div className="agents">
+      <h3 className="agents-title">AI Agents</h3>
       <canvas ref={canvas} className="mesh" />
       <svg className="graph" viewBox="0 0 100 100" preserveAspectRatio="none">
         {EDGES.map(([a, b]) => (
