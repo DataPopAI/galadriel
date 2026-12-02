@@ -39,7 +39,7 @@ meta:
     - "LONG OPTIONS ONLY. No short legs, no spreads, no written premium, ever."
     - "NO SCALPING. MIN_TARGET_PTS 15, MIN_TIME_STOP_MIN 15, MIN_GAIN_COST_MULT 5.0."
     - "No cap on trades per day. The loss budget is the governor, not a trade count."
-    - "Intraday only. Data begins 09:15 IST; there is no F&O pre-open auction."
+    - "Intraday only. The order book (TBT) begins 09:15 IST. NSE does run a 09:00-09:08 pre-open call auction for index futures (2026-12-02 recording: 16,510 contracts); its volume enters as one opening print at the feed ATP, in VWAP and profile only (owner decision 2026-12-02). No entries before 09:35."
   counts:
     registered: 22
     tier_idea: 3
