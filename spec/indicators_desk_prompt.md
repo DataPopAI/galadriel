@@ -161,6 +161,8 @@ Every `RECONCILE_SEC` (default 60), compare session VWAP against the feed's `atp
 
 A persistent drift almost always means dropped prints, double-counted prints, or a session-boundary leak. Investigate rather than tune the threshold.
 
+**Conflation allowance (owner decision, 2026-12-02).** The Fyers data socket does not deliver trades one by one: each push carries cumulative volume and one last-traded price (2026-12-02: median 130 contracts per push, p99 4,225). Every push is therefore priced at a single price, and on a fast one-way open that error accumulates early and is then diluted by the day's volume — on the 2026-12-02 recording the drift fell monotonically from a 0.97 median in 09:15–09:30 to 0.49 by 10:30 and 0.26 at the close. No trade-level feed exists to remove it, and rebuilding VWAP from `atp` would make this check compare `atp` with itself. The reconciliation **acceptance criterion** is therefore: drift ≤ `VWAP_DRIFT_WARN` at every check **from `VWAP_RECONCILE_FROM` (default 10:30)** onward, **and** the session median drift ≤ `VWAP_DRIFT_WARN`. The live flags (`VWAP_DRIFT`, `VWAP_UNRELIABLE`) are unchanged and still raise whenever the thresholds are crossed, including before 10:30.
+
 ### 4.7 Derived VWAP features to publish
 - `position`: `ABOVE` / `BELOW` / `AT` (within `VWAP_AT_PTS`, default 3).
 - `distance_pts` and `z` (4.3).
@@ -1176,7 +1178,7 @@ A rupee comparison spanning a lot-size change must be labelled as such or refuse
 
 PUBLISH_SEC, STATE_SNAPSHOT_SEC, PRINTS_STALE_SEC, BOUNDARY_SEC,
 BAND_MULTIPLES, CANDLE_VWAP_PRICE, ROLLING_VWAP_MIN, VWAP_SLOPE_MIN, VWAP_AT_PTS,
-SWING_PTS, GAP_PTS, MAX_ANCHORS, RECONCILE_SEC, VWAP_DRIFT_WARN, VWAP_DRIFT_FAIL,
+SWING_PTS, GAP_PTS, MAX_ANCHORS, RECONCILE_SEC, VWAP_DRIFT_WARN, VWAP_DRIFT_FAIL, VWAP_RECONCILE_FROM,
 PROFILE_TICK, PROFILE_WINDOW_MIN, CANDLE_PROFILE_METHOD, VA_PCT, VA_STEP_BUCKETS, VA_TIE_PREFER,
 HVN_MULT, LVN_MULT, POC_MIN_STRENGTH, PROFILE_MIN_MATURITY, PROFILE_MIN_VOL_COVERAGE, MAX_UNCLASSIFIED_PCT,
 NAKED_POC_LOOKBACK, MAX_NAKED_POCS, COMPOSITE_SESSIONS,
@@ -1194,7 +1196,7 @@ CLOSE_SETTLE_MIN, BUCKET_RETENTION_SESSIONS, MAX_HISTORY_REQUESTS_PER_DAY, CALC_
 2. **Numerical stability:** 100,000 synthetic prints near 25,000 with a true standard deviation of 15 points produce a computed standard deviation within 0.01 of truth. The naive `S2/S0 − VWAP²` form must be shown to fail this test, and the centred form to pass it.
 3. **Zero volume:** before the first print, VWAP and every band are `null`, never the last price.
 4. **Session boundary:** accumulators reset at the open; no value from the prior session leaks into the new one; prior values appear intact under `previous_session`.
-5. **`atp` reconciliation:** against a recorded session, drift stays under `VWAP_DRIFT_WARN` for the whole session.
+5. **`atp` reconciliation:** against a recorded session, drift stays under `VWAP_DRIFT_WARN` at every check from `VWAP_RECONCILE_FROM` (10:30) onward, and the session median drift is under `VWAP_DRIFT_WARN` (§4.6 conflation allowance, owner decision 2026-12-02).
 6. **Drift escalation:** dropping 5% of prints produces `VWAP_DRIFT`, and dropping 25% produces `VWAP_UNRELIABLE`, with both values still published.
 7. **Tier labelling:** a restart at mid-session yields `MIXED` with an accurate `tick_volume_pct`.
 8. **Value area:** on a synthetic profile with a hand-computable answer, VAH and VAL match exactly, including the tie rule and the `VA_STEP_BUCKETS` setting.

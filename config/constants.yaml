@@ -326,6 +326,7 @@ ind:
   VWAP_AT_PTS: {value: 3.0, unit: pts, src: "IND §4.7, §12"}
   VWAP_DRIFT_FAIL: {value: 2.0, unit: ratio, src: "IND §4.6, §12"}
   VWAP_DRIFT_WARN: {value: 0.5, unit: ratio, src: "IND §4.6, §12, §13"}
+  VWAP_RECONCILE_FROM: {value: "10:30", unit: time, src: "IND §4.6 conflation allowance, §13 test 5 (owner decision 2026-12-02)"}
   VWAP_SLOPE_MIN: {value: 15, unit: min, src: "IND §4.7, §12"}
 
 # --- Options Desk ------------------------------------------------------------------------------

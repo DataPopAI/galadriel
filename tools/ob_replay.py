@@ -94,6 +94,13 @@ def run(
     next_ind = next_rec = None
     ind_digest = hashlib.sha256()
     drifts: list[float] = []
+    drifts_late: list[float] = []  # IND §4.6 conflation allowance: checks from VWAP_RECONCILE_FROM
+    rf = cfg.ind.VWAP_RECONCILE_FROM
+    rf_t = rf if isinstance(rf, dt.time) else dt.time.fromisoformat(str(rf))
+    reconcile_from_ns = (
+        int(dt.datetime.combine(desk.session_date, rf_t, dt.timezone(dt.timedelta(hours=5, minutes=30))).timestamp())
+        * 1_000_000_000
+    )
     ind_flags: collections.Counter[str] = collections.Counter()
     last_ind: dict[str, Any] = {}
     n_ind = 0
@@ -136,6 +143,8 @@ def run(
                 d = last_ind["vwap"]["drift"]
                 if d is not None:
                     drifts.append(d)
+                    if next_ind >= reconcile_from_ns:
+                        drifts_late.append(d)
                 next_rec += rec_ns
             sec_cost[next_ind // 1_000_000_000] += time.perf_counter() - t_snap
             next_ind += ind_ns
@@ -240,6 +249,14 @@ def run(
                 "atp_within_warn": sum(1 for x in drifts if x <= float(cfg.ind.VWAP_DRIFT_WARN)) / len(drifts)
                 if drifts
                 else None,
+                "phase7_vwap_gate": {
+                    "rule": "every check from VWAP_RECONCILE_FROM <= WARN and session median <= WARN (IND §4.6, §13.5)",
+                    "max_from_reconcile_time": max(drifts_late) if drifts_late else None,
+                    "session_median": sorted(drifts)[len(drifts) // 2] if drifts else None,
+                    "pass": bool(drifts_late)
+                    and max(drifts_late) <= float(cfg.ind.VWAP_DRIFT_WARN)
+                    and sorted(drifts)[len(drifts) // 2] <= float(cfg.ind.VWAP_DRIFT_WARN),
+                },
                 "flag_share": dict(ind_flags.most_common()),
                 "final": {
                     "vwap": last_ind.get("vwap", {}).get("session", {}).get("value"),

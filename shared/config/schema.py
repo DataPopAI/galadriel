@@ -319,6 +319,7 @@ class IndicatorsConfig(_Desk):
     VWAP_AT_PTS: float  # set; IND §4.7, §12
     VWAP_DRIFT_FAIL: float  # set; IND §4.6, §12
     VWAP_DRIFT_WARN: float  # set; IND §4.6, §12, §13
+    VWAP_RECONCILE_FROM: dt.time  # set; IND §4.6 conflation allowance, §13 test 5 (owner decision 2026-12-02)
     VWAP_SLOPE_MIN: int  # set; IND §4.7, §12
 
 
