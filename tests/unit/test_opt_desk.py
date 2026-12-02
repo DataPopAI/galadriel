@@ -71,7 +71,7 @@ def test_replay_is_deterministic_and_publishes_the_snapshot(tmp_path: Path) -> N
     assert 0.10 < lo <= med <= hi < 0.14  # parity IV recovers the 12% the quotes were built at
     lv = a["last_levels"]
     assert len(lv["published"]) <= 6
-    assert lv["gamma"]["flags"] == ["UNVALIDATED_CONVENTION", "OI_UNIT_UNVERIFIED"]  # never a guessed unit
+    assert lv["gamma"]["flags"] == ["UNVALIDATED_CONVENTION"]  # OI_UNIT = UNITS from config (verified 2026-12-02)
     assert lv["max_pain"]["label"] == "CONTEXT_ONLY"
     assert a["last_filter"]["strikes_requested"] == 17
 
@@ -100,3 +100,18 @@ def test_expiry_day_gamma_peak_sits_at_spot_not_fp() -> None:
     assert peak(26000.0) == 26000.0
     assert peak(26040.0) == 26050.0
     assert gam(26000.0, 26000) == pytest.approx(max(gam(26000.0, k) for k in (25950, 26000, 26050)))
+
+
+def test_liquidity_thresholds_are_contracts_scaled_to_the_feed_unit() -> None:
+    """§3.2 thresholds are in contracts; Fyers reports units (verified), so the desk multiplies by LOT."""
+    from engine.opt.desk import OptionsDesk
+    from shared.config import startup
+
+    cfg = startup()
+    day = dt.date(2026, 12, 2)
+    units = OptionsDesk(cfg, day, 65, None)
+    assert units.oi_unit == "UNITS"
+    assert units.lp.min_oi == float(cfg.opt.MIN_STRIKE_OI) * 65
+    assert units.lp.min_volume == float(cfg.opt.MIN_STRIKE_VOLUME) * 65
+    contracts = OptionsDesk(cfg, day, 65, None, oi_unit="CONTRACTS")
+    assert contracts.lp.min_oi == float(cfg.opt.MIN_STRIKE_OI)

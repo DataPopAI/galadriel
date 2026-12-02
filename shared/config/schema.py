@@ -409,15 +409,15 @@ class OptionsConfig(_Desk):
     MIN_PREMIUM: float  # set; OPT §3.2, §11
     MIN_ROOM_PTS: float  # set; OPT §7, §11
     MIN_RR: float  # ref risk.MIN_RR; RISK §4.4, §11
-    MIN_STRIKE_OI: int  # set; OPT §3.1, §3.2, §11
+    MIN_STRIKE_OI: int  # set; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS)
     MIN_STRIKE_SCORE: float  # set; OPT §6.5, §7, §11
-    MIN_STRIKE_VOLUME: int  # set; OPT §3.1, §3.2, §11
+    MIN_STRIKE_VOLUME: int  # set; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS)
     NWB_BAND_EM: float  # provisional; OPT §4.11.5, §11
     NWB_MIN_NOTIONAL: float | None  # calibrated; OPT §4.11.5, §11
     OI_CONCENTRATION_MIN: float  # set; OPT §4.2, §4.12.2, §11; FUNCTION_CATALOG §13
     OI_CONCENTRATION_PCT: float  # set; OPT §4.2, §11; FUNCTION_CATALOG §13
     OI_SIGNIFICANCE: float  # set; OPT §4.3, §4.9, §4.11.1, §11; FUNCTION_CATALOG §13
-    OI_UNIT: Literal['CONTRACTS', 'UNITS'] | None  # spec_gap; OPT §4.4, §4.11.1, §11; M (opt_gamma_regime)
+    OI_UNIT: Literal['CONTRACTS', 'UNITS']  # set; OPT §4.4, §4.11.1, §11; verified 2026-12-02 12:51 IST on a live optionchain (NIFTY 08-Dec, strikecount 5): 22/22 non-zero oi, and every volume, divisible by LOT 65 (e.g. 25500PE oi 6,931,340 = 106,636 contracts); matches Fyers community 24815
     OI_WINDOW_MIN: int  # set; OPT §3.4, §4.11.1, §11
     OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
     ORB_MIN: int  # set; OPT §8, §11

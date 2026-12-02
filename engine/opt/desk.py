@@ -39,12 +39,17 @@ class OptionsDesk:
     fut_expiry: dt.date | None
     tick: float = 0.05
     rfr: float = 0.0
-    oi_unit: str | None = None  # CONTRACTS | UNITS once verified (§4.4.9); None → every rupee/GEX figure null
+    oi_unit: str | None = None  # CONTRACTS | UNITS (§4.4.9); None → opt.OI_UNIT; still None → rupee/GEX figures null
     gamma_validated: bool = False
     externals: list[ExternalLevel] = field(default_factory=list)  # Indicators / Orderbook levels (§4.10)
 
     def __post_init__(self) -> None:
         o = self.cfg.opt
+        if self.oi_unit is None:
+            self.oi_unit = o.OI_UNIT
+        # MIN_STRIKE_VOLUME / MIN_STRIKE_OI are in contracts (§3.2); the feed counts units unless verified
+        # CONTRACTS, so an unverified unit takes the stricter (×LOT) reading — fail closed.
+        per = 1.0 if self.oi_unit == "CONTRACTS" else float(self.lot_size)
         self.basis = BasisMonitor(float(o.BASIS_JUMP_PTS), float(o.BASIS_MAX_AGE_SEC), float(o.BASIS_EWMA_SEC))
         self.spreads = SpreadSampler(float(o.SPREAD_SAMPLE_SEC), int(o.SPREAD_MIN_SAMPLES))
         self.stale = StaleQuotes(int(o.STALE_QUOTE_TICKS), float(o.STALE_QUOTE_FP_MOVE))
@@ -67,8 +72,8 @@ class OptionsDesk:
         self.spike = None if o.IV_SPIKE_MIN is None else IvSpike(float(o.IV_SPIKE_MIN) * 60)
         self.lp = LiquidityParams(
             float(o.SPREAD_HARD_MAX),
-            float(o.MIN_STRIKE_VOLUME),
-            float(o.MIN_STRIKE_OI),
+            float(o.MIN_STRIKE_VOLUME) * per,
+            float(o.MIN_STRIKE_OI) * per,
             float(o.MIN_PREMIUM),
             float(o.ARB_TOLERANCE_PTS),
         )

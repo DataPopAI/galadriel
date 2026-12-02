@@ -130,7 +130,7 @@ def test_secrets_are_not_in_the_file() -> None:
 
 def test_spec_gaps_are_reported_not_invented() -> None:
     gaps = {c.key for c in load().spec_gaps()}
-    assert "opt.OI_UNIT" in gaps
+    assert "opt.ATR_PERIOD" in gaps
     for c in load().spec_gaps():
         assert c.value is None
 
