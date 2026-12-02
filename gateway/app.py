@@ -14,6 +14,8 @@ from __future__ import annotations
 import html
 import os
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -21,7 +23,24 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from engine.plumbing.fyers_auth import AuthError, LoginState, TokenStore, exchange_auth_code, login_url
 from engine.plumbing.paths import token_path
 
-app = FastAPI(title="Galadriel gateway", docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Telegram runs in this process (TELEGRAM_SPEC §5); off when its secrets are absent (logged)."""
+    svc = None
+    if os.environ.get("GALADRIEL_TELEGRAM_OFF") != "1":
+        from gateway.telegram.service import from_env  # noqa: PLC0415 - only the deployed gateway needs it
+        from shared.config import startup  # noqa: PLC0415
+
+        svc = from_env(startup())
+        if svc is not None:
+            svc.start()
+    yield
+    if svc is not None:
+        svc.stop.set()
+
+
+app = FastAPI(title="Galadriel gateway", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 _states = LoginState()
 
 

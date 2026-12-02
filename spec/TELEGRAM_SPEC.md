@@ -106,7 +106,12 @@ group where others could see trade data.
 | `/status` | Readiness rung, mode (switch and effective), `arm_state` with the blocking condition named, open groups, today's realised P&L per mode | — | read-only |
 | `/position` | Each open group: strike, lots, entry, current premium, open R, stop (underlying and premium), runner trail if active, time in trade | — | read-only |
 | `/pnl` | Today's trades and P&L, **LIVE and PAPER separately, never summed** | — | `journal_query()` |
+| `/update` | **Owner rule 2026-12-02.** Engine state, positions, today's P&L per mode (never summed), the latest trade opportunities identified, the eligible strategies and today's scheduled events | — | read-only |
 | `/help` | The list above | — | — |
+
+**Plain words work too (owner rule 2026-12-02).** `Start`, `Stop`, `Update`, `Status`, `Position`,
+`PnL` and `Help` — any case, with or without the slash — route to the same handlers. `Stop` still needs
+the inline confirmation button.
 
 **`/stop` is the one command that must be reliable.** Two taps (command, then the button)
 prevent a pocket-tap from flattening a winning position; 30 s keeps it fast. After the
@@ -142,7 +147,10 @@ the journal holds (Memory §4.5B) — the Telegram text and the journal can neve
 | **ERROR** | Every red terminal event (UI_SPEC §1.4 ERROR row): feed down, auth expired, order rejected, reconciliation mismatch, desk exception, NaN halt, hard halt, `RATE_LIMIT_HIT`, `HARD_FLAT_BREACH`, `STOP_VERIFY_FAILED`, `BROKER_LOST_WITH_POSITION` | On, **never suppressed**; identical repeats within `TG_ERROR_DEDUP_SEC` (300) collapse into one with a count |
 | **AUTH** | `08:45` if today's Fyers token is missing: "Fyers login needed before START — https://trade.blemai.app/auth". Fyers requires 2FA once a day, and START step 1 needs today's token | On |
 | **DAILY** | End-of-day summary after AUTO_STOP (§4.3) | On |
-| **Refusals / opportunities / flow / levels** | — | **Not sent.** They stay in the terminal and `decision_log`; on a phone they would bury the trades |
+| **OPPORTUNITY** | **Owner rule 2026-12-02** (supersedes "not sent"): each new trade opportunity the trigger layer identifies — strategy, direction, relation, level, price, why, and whether it became a trade or which gate refused it. One message per strategy and direction per `TG_OPPORTUNITY_DEDUP_MIN` (15) | On (`TG_NOTIFY_OPPORTUNITIES`) |
+| **UPDATE** | **Owner rule 2026-12-02:** an unprompted session update every `TG_UPDATE_EVERY_MIN` (30) while the engine runs — same content as `/update` | On |
+| **EVENT** | **Owner rule 2026-12-02:** at `TG_EVENT_ALERT_TIME` (08:40) on a day with a scheduled event in `opt.EVENT_CALENDAR` — each event's window, how it changes decisions (IV_CRUSH_RISK on holds that overlap it, blocked while IVP > 60 or unknown; jump strategy blocked within 15 min), and what the system will do (the no-entry window, normal trading after it) | On |
+| **Flow / levels / individual refusals** | — | **Not sent.** They stay in the terminal and `decision_log` |
 
 `TG_NOTIFY_PAPER` (default **true**) — while the fund runs PAPER, the owner sees exactly what
 LIVE would look like. Set false later to receive LIVE only.
@@ -232,7 +240,7 @@ engine → bus event (trade_events, terminal_log ERROR/SYSTEM rows)
 | Process | **UI gateway**, never the engine (SYSTEM_ARCHITECTURE §3.C.2). A dead gateway costs notifications, never a decision |
 | Durability | Every message is a `telegram_outbox` row before sending: `{id, category, priority, mode, text, created_ts, sent_ts, attempts, telegram_message_id}`. Sent on restart if unsent |
 | Pace | One chat, so ≤ 1 message/second: `TG_MIN_INTERVAL_MS` 1100. Telegram may allow short bursts and then answers 429 |
-| Priority | ERROR › EXIT › ENTRY › SCALE_OUT › SESSION › AUTH › DAILY |
+| Priority | ERROR › EXIT › ENTRY › SCALE_OUT › OPPORTUNITY › SESSION › EVENT › AUTH › UPDATE › DAILY |
 | 429 | Wait `parameters.retry_after` exactly, then resend. Never parallel retries |
 | Other failures | Backoff 2, 4, 8 … max 60 s; after `TG_MAX_ATTEMPTS` (20) mark `FAILED`, raise `TELEGRAM_DOWN` (amber, IT Desk page) |
 | Late messages | Sent with a header `⏱ delayed — event at 10:42:07` when sent > `TG_LATE_SEC` (60) after the event, so a late "entered" is never read as current |
@@ -265,7 +273,8 @@ superseded (a newer readiness message replaces an unsent older one).
 `TELEGRAM_OWNER_CHAT_ID`, `TG_TRANSPORT` (**LONG_POLL**), `TG_POLL_TIMEOUT_SEC` (30),
 `TG_STOP_CONFIRM_SEC` (30), `TG_MIN_INTERVAL_MS` (1100), `TG_MAX_ATTEMPTS` (20), `TG_LATE_SEC`
 (60), `TG_ERROR_DEDUP_SEC` (300), `TG_NOTIFY_PAPER` (true), `TG_NOTIFY_STOP_MOVES` (false),
-`TG_SILENT_CATEGORIES` ([SESSION, DAILY]), `TG_AUTH_REMINDER_TIME` (08:45),
+`TG_SILENT_CATEGORIES` ([SESSION, DAILY]), `TG_AUTH_REMINDER_TIME` (08:45), `TG_EVENT_ALERT_TIME`
+(08:40), `TG_NOTIFY_OPPORTUNITIES` (true), `TG_OPPORTUNITY_DEDUP_MIN` (15), `TG_UPDATE_EVERY_MIN` (30),
 `TG_DAILY_SUMMARY_AFTER` (AUTO_STOP), `APP_BASE_URL` (`https://trade.blemai.app`),
 `FYERS_REDIRECT_URL` (`https://trade.blemai.app/fyers/callback`), `FYERS_APP_PROFILE`
 (DEV | PROD).

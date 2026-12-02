@@ -50,6 +50,7 @@ tg:
   TELEGRAM_ENABLED: {value: true, unit: bool, src: "TG §7"}
   TELEGRAM_OWNER_CHAT_ID: {value: null, unit: str, status: secret, src: "TG §3, §6, §7"}
   TELEGRAM_OWNER_USER_ID: {value: null, unit: str, status: secret, src: "TG §3, §6, §7"}
+  TG_EVENT_ALERT_TIME: {value: "08:40", unit: time, src: "Owner rule 2026-12-02: a morning Telegram alert for each scheduled event today (opt.EVENT_CALENDAR), explaining how it changes the system's decisions"}
   TG_AUTH_REMINDER_TIME: {value: "08:45", unit: time, src: "TG §7"}
   TG_DAILY_SUMMARY_AFTER: {value: AUTO_STOP, unit: str, src: "TG §7"}
   TG_ERROR_DEDUP_SEC: {value: 300, unit: s, src: "TG §4, §7"}
@@ -58,9 +59,12 @@ tg:
   TG_MIN_INTERVAL_MS: {value: 1100, unit: ms, src: "TG §5, §7"}
   TG_NOTIFY_PAPER: {value: true, unit: bool, src: "TG §4, §7"}
   TG_NOTIFY_STOP_MOVES: {value: false, unit: bool, src: "TG §4, §7"}
+  TG_NOTIFY_OPPORTUNITIES: {value: true, unit: bool, src: "Owner rule 2026-12-02 (supersedes TG §4 'Refusals / opportunities ... Not sent'): send each new trade opportunity the trigger layer identifies"}
+  TG_OPPORTUNITY_DEDUP_MIN: {value: 15, unit: min, src: "Owner rule 2026-12-02: one opportunity message per strategy and direction per 15 min (= MIN_TIME_STOP_MIN), so a trigger re-firing every 2 s is one message"}
   TG_POLL_TIMEOUT_SEC: {value: 30, unit: s, src: "TG §2, §7"}
   TG_SILENT_CATEGORIES: {value: [SESSION, DAILY], unit: list, src: "TG §4.4, §7"}
   TG_STOP_CONFIRM_SEC: {value: 30, unit: s, src: "TG §3, §7"}
+  TG_UPDATE_EVERY_MIN: {value: 30, unit: min, src: "Owner rule 2026-12-02: unprompted session update (state, positions, today's P&L per mode, opportunities, events) every 30 min while the session runs"}
   TG_TRANSPORT: {value: LONG_POLL, unit: enum, choices: [LONG_POLL, WEBHOOK], src: "TG §2, §7"}
 
 # --- Dashboard (UI_SPEC §8) --------------------------------------------------------------------

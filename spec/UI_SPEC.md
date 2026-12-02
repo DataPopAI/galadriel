@@ -54,7 +54,7 @@ card carries a mode badge.
 │  │   CVD PANE (session CVD, zero line, divs)    │  + step/refresh/    │
 │  ├───────────────────────────────┬──────────────┤    Center/Pause     │
 │  │  TERMINAL (black)             │ AGENT NETWORK│                     │
-│  │                               │(sky-blue orb)│                     │
+│  │                               │(point mesh)  │                     │
 └──┴───────────────────────────────┴──────────────┴─────────────────────┘
 ```
 
@@ -203,7 +203,7 @@ measured:
 values, so it is instant, free and cannot embellish. Every line is also written to
 `terminal_log` in Supabase, keyed by session and mode.
 
-### 1.5 Agent network [O] — bottom right, black, with the pixel orb
+### 1.5 Agent network [O] — bottom right, black, with the moving point mesh
 
 **Nodes [O]:** one circle per desk, labelled — Orderbook · Indicators · Options · Strategies ·
 Execution · Risk · Memory · IT.
@@ -236,16 +236,17 @@ the UI:
 Green would claim it is working; red would raise a false alarm every day. A false red trains
 the owner to ignore red, which defeats the indicator.
 
-**Pixel orb [O]:** a sky-blue, pixelated orb behind the graph, its pixels drifting in random
-directions while the system is running.
+**Moving point mesh [O] (owner change 2026-12-02, replacing the rotating pixel orb):** a sky-blue
+mesh behind the graph — about 64 points drifting in random directions, any two closer than ~70 px
+joined by a line whose opacity falls with distance, so the mesh keeps re-forming.
 
-- **Motion is tied to state, so it carries information:** drifting while TRADING or
-  ACCUMULATING; slow while READY; **still when stopped**; shifts toward red under a hard halt.
-  An orb that keeps moving while the system is stopped would be decoration that lies.
+- **Motion is tied to state, so it carries information:** full drift while TRADING, ARMED or
+  ACCUMULATING; slow while READY or PREPARING; **still when stopped**; still and shifted toward red
+  under a hard halt. A mesh that keeps moving while the system is stopped would be decoration that lies.
 - Low opacity so circles and labels stay readable; drawn on its own canvas behind the graph.
-- **Performance:** capped at 30 fps and paused when the tab is hidden, so it never competes
-  with the footprint chart's rendering budget (M15, M14.3). Respects the OS reduced-motion
-  setting by holding the orb still.
+- **Performance:** capped at `ORB_MAX_FPS` (30) and paused when the tab is hidden, so it never competes
+  with the footprint chart's rendering budget (M15, M14.3). Respects the OS reduced-motion setting by
+  holding the mesh still. Implementation: `web/src/agentMesh.ts`.
 
 ---
 

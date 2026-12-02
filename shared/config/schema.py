@@ -46,15 +46,19 @@ class TelegramConfig(_Desk):
     TG_AUTH_REMINDER_TIME: dt.time  # set; TG §7
     TG_DAILY_SUMMARY_AFTER: str  # set; TG §7
     TG_ERROR_DEDUP_SEC: int  # set; TG §4, §7
+    TG_EVENT_ALERT_TIME: dt.time  # set; Owner rule 2026-12-02: a morning Telegram alert for each scheduled event today (opt.EVENT_CALENDAR), explaining how it changes the system's decisions
     TG_LATE_SEC: int  # set; TG §5, §7
     TG_MAX_ATTEMPTS: int  # set; TG §5, §7
     TG_MIN_INTERVAL_MS: int  # set; TG §5, §7
+    TG_NOTIFY_OPPORTUNITIES: bool  # set; Owner rule 2026-12-02 (supersedes TG §4 'Refusals / opportunities ... Not sent'): send each new trade opportunity the trigger layer identifies
     TG_NOTIFY_PAPER: bool  # set; TG §4, §7
     TG_NOTIFY_STOP_MOVES: bool  # set; TG §4, §7
+    TG_OPPORTUNITY_DEDUP_MIN: int  # set; Owner rule 2026-12-02: one opportunity message per strategy and direction per 15 min (= MIN_TIME_STOP_MIN), so a trigger re-firing every 2 s is one message
     TG_POLL_TIMEOUT_SEC: int  # set; TG §2, §7
     TG_SILENT_CATEGORIES: tuple[str, ...]  # set; TG §4.4, §7
     TG_STOP_CONFIRM_SEC: int  # set; TG §3, §7
     TG_TRANSPORT: Literal['LONG_POLL', 'WEBHOOK']  # set; TG §2, §7
+    TG_UPDATE_EVERY_MIN: int  # set; Owner rule 2026-12-02: unprompted session update (state, positions, today's P&L per mode, opportunities, events) every 30 min while the session runs
 
 
 class UiConfig(_Desk):
