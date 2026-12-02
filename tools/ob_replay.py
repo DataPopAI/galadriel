@@ -173,6 +173,12 @@ def run(
             "A1_tbt_seq_steps": {str(k): v for k, v in sorted(desk.book.seq_jumps.items())},
             "tbt_updates": desk.book.updates,
             "sequence_gaps": desk.book.sequence_gaps,
+            "gap_heals": desk.book.heals,
+            "heal_ms_p50_p90_max": (
+                [sorted(desk.book.heal_ms)[int(f * (len(desk.book.heal_ms) - 1))] for f in (0.5, 0.9, 1.0)]
+                if desk.book.heal_ms
+                else None
+            ),
             "decode_errors": decode_errors,
             "price_unit_errors": desk.book.price_unit_errors,
             "prints_off_tick": desk.deriver.off_tick,

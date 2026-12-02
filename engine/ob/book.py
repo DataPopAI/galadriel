@@ -75,6 +75,9 @@ def ofi_event(prev: tuple[int, int, int, int], cur: tuple[int, int, int, int]) -
     return (bq if bp >= pbp else 0) - (pbq if bp <= pbp else 0) - (aq if ap <= pap else 0) + (paq if ap >= pap else 0)
 
 
+_FIELDS = ("price", "qty", "nord")
+
+
 @dataclass
 class Book:
     """The futures book for one ticker. ``apply`` processes every message; analytics read the state."""
@@ -95,6 +98,13 @@ class Book:
     price_unit_errors: int = 0
     ofi_ready: bool = False  # the first three levels have been populated on both sides at least once
     ofi_events: collections.deque[tuple[int, tuple[int, ...]]] = field(default_factory=collections.deque)
+    # Field-level heal after a SEQUENCE_GAP (A1: Fyers TBT conflates to ~2 frames/s and skips sequence
+    # numbers). A missed diff can only have changed fields; once every (side, level, field) has been
+    # rewritten after the gap, the missed diff no longer affects any value and the book is exact again.
+    unhealed: set[tuple[str, int, str]] = field(default_factory=set)
+    gap_since_ns: int = 0
+    heals: int = 0
+    heal_ms: list[float] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         paise = round(self.tick * 100)
@@ -112,7 +122,10 @@ class Book:
             self.seq_jumps[max(min(step, 3), -1)] += 1
             if step != 1:
                 self.sequence_gaps += 1
+                if not self.resync_pending or not self.unhealed:
+                    self.gap_since_ns = local_ns
                 self.resync_pending = True
+                self.unhealed = {(sd, k, f) for sd in ("BID", "ASK") for k in range(N_LEVELS) for f in _FIELDS}
                 flag = "SEQUENCE_GAP"
         if u.seq is not None:
             self.seq = u.seq
@@ -120,6 +133,7 @@ class Book:
             self.bids = [_Slot() for _ in range(N_LEVELS)]
             self.asks = [_Slot() for _ in range(N_LEVELS)]
             self.resync_pending = False
+            self.unhealed.clear()
         prev_top = self._top(OFI_DEPTH)
         for lv in u.levels:
             if not 0 <= lv.num < N_LEVELS:
@@ -133,6 +147,14 @@ class Book:
                 slot.qty = lv.qty
             if lv.nord is not None:
                 slot.nord = lv.nord
+            if self.unhealed:
+                for f, val in (("price", lv.price_paise), ("qty", lv.qty), ("nord", lv.nord)):
+                    if val is not None:
+                        self.unhealed.discard((lv.side, lv.num, f))
+        if self.resync_pending and flag is None and not u.snapshot and self.gap_since_ns and not self.unhealed:
+            self.resync_pending = False  # healed field by field (see ``unhealed``)
+            self.heals += 1
+            self.heal_ms.append((local_ns - self.gap_since_ns) / 1e6)
         if u.tbq is not None:
             self.tbq = u.tbq
         if u.tsq is not None:

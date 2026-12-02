@@ -671,3 +671,36 @@ def test_preopen_auction_volume_enters_as_one_unclassified_opening_print() -> No
     vw = ind.session.value()
     assert vw is not None
     assert abs(vw - (16510 * 25901.2 + 65 * 25900.0) / 16575) < 0.05
+
+
+def test_sequence_gap_heals_once_every_field_is_rewritten() -> None:
+    from engine.ob.book import N_LEVELS, Book
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    b = Book("F", 0.1)
+
+    def full(seq: int, snap: bool, qty: int) -> DepthUpdate:
+        lv = tuple(
+            LevelUpdate(sd, k, (260000 + (k + 1) * (1 if sd == "ASK" else -1)) * 10, qty, 3)
+            for sd in ("BID", "ASK")
+            for k in range(N_LEVELS)
+        )
+        return DepthUpdate("F", snap, seq, 1, None, None, lv)
+
+    b.apply(full(1, True, 65), 0)
+    assert not b.resync_pending
+    assert b.apply(full(3, False, 130), 10) == "SEQUENCE_GAP"  # seq 2 missed
+    assert b.resync_pending
+    # a partial diff (qty only on bids) does not heal
+    part = tuple(LevelUpdate("BID", k, None, 195, None) for k in range(N_LEVELS))
+    b.apply(DepthUpdate("F", False, 4, 1, None, None, part), 20)
+    assert b.resync_pending is False  # the gap frame itself rewrote every field: next clean frame heals
+    assert b.heals == 1
+    # a gap followed only by partial diffs stays pending
+    b.apply(DepthUpdate("F", False, 6, 1, None, None, part), 30)
+    b.apply(DepthUpdate("F", False, 7, 1, None, None, part), 40)
+    assert b.resync_pending
+    b.apply(full(8, False, 260), 50)  # an in-sequence frame that rewrites every field heals at once
+    assert not b.resync_pending
+    assert b.heals == 2
+    assert b.heal_ms[-1] == (50 - 30) / 1e6
