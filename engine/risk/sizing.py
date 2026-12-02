@@ -261,6 +261,8 @@ def size_lots(  # noqa: PLR0917
     the owner chooses otherwise). ``deployable_cash`` already excludes CASH_BUFFER_PCT (§2.2).
     MAX_ORDER_LOTS / MAX_POSITION_LOTS default to the cash constraint of §4.3.1 (``lots × LOT ×
     premium`` must be payable); explicit values in config override it downwards only."""
+    if str(cfg.risk.SIZING_POLICY) == "AFFORD":
+        return size_afford(req, mult, room, sizing_base, deployable_cash, open_lots, lot_size, cfg)
     r = cfg.risk
     flags: list[str] = []
     mlpl = float(req["max_loss_per_lot"])
@@ -320,3 +322,75 @@ def size_lots(  # noqa: PLR0917
                f"exceeding {what} ({capped:.2%} of {_inr(sizing_base)}).")  # fmt: skip
     return SizeResult(0, reason, capped, budget, binding, base_lots, conv.size_mult, 0.0, gran, tuple(flags), msg,
                       steps)  # fmt: skip
+
+
+def size_afford(  # noqa: PLR0917
+    req: Any,
+    mult: Multipliers,
+    room: Room,
+    sizing_base: float,
+    deployable_cash: float,
+    open_lots: int,
+    lot_size: int,
+    cfg: Any,
+) -> SizeResult:
+    """Owner sizing policy (2026-12-02 23:14), replacing the §4.2 fraction chain:
+
+        lots = min( floor(available / (premium_per_lot + round_trip_cost)),           what the balance buys
+                    floor(min(MAX_TRADE_RISK_PCT × capital, daily/weekly/monthly/
+                              drawdown room) / (risk_per_lot + round_trip_cost)),   loss at the stop ≤ 10%
+                    position caps )
+
+    ₹20,000 at ₹150 × 65 = ₹9,750 a lot buys 2 lots. Risk is the loss at the STOP (``risk_per_lot``), not
+    the full premium. Performance / goal / drawdown multipliers do not scale it; the probation multiplier of
+    the resume protocol (§7.7 step 4) still does, and every halt and limit still refuses."""
+    r = cfg.risk
+    flags = ["SIZING_POLICY_AFFORD"]
+    prem_cost = float(req["premium_per_lot"])
+    stop_risk = float(req["risk_per_lot"])
+    cost = float(req.get("round_trip_cost_per_lot") or 0.0)
+    if prem_cost <= 0 or stop_risk <= 0:
+        raise ValueError("premium_per_lot and risk_per_lot must be positive")
+    per_lot_cash = prem_cost + cost
+    per_lot_risk = stop_risk + cost
+    trade_cap = float(r.MAX_TRADE_RISK_PCT) * sizing_base
+    caps = {"trade_risk_cap": trade_cap, "daily_room": room.daily, "weekly_room": room.weekly,
+            "monthly_room": room.monthly, "drawdown_room": room.drawdown}  # fmt: skip
+    binding = min(caps, key=lambda k: caps[k])
+    budget = max(0.0, caps[binding])
+    lot_caps = {
+        "cash": math.floor(max(0.0, deployable_cash) / per_lot_cash + 1e-9),
+        "risk": math.floor(budget / per_lot_risk + 1e-9),
+    }
+    if r.MAX_ORDER_LOTS is not None:
+        lot_caps["max_order_lots"] = int(r.MAX_ORDER_LOTS)
+    if r.MAX_POSITION_LOTS is not None:
+        lot_caps["max_position_lots"] = int(r.MAX_POSITION_LOTS) - open_lots
+    lot_binding = min(lot_caps, key=lambda k: lot_caps[k])
+    base_lots = max(0, lot_caps[lot_binding])
+    lots = math.floor(base_lots * mult.resume + 1e-9) if mult.resume < 1.0 else base_lots
+    if mult.resume < 1.0:
+        flags.append("RESUME_PROBATION")
+    gran = per_lot_risk / sizing_base if sizing_base > 0 else None
+    steps = {"capital": sizing_base, "available": deployable_cash, "cash_per_lot": per_lot_cash,
+             "risk_per_lot_at_stop": per_lot_risk, "trade_risk_cap": trade_cap, "risk_budget": budget,
+             "lots_affordable": float(lot_caps["cash"]), "lots_within_risk": float(lot_caps["risk"])}  # fmt: skip
+    eff = lots * per_lot_risk / sizing_base if sizing_base > 0 else 0.0
+    if lots >= 1:
+        return SizeResult(lots, "APPROVED", eff, budget, lot_binding if lot_binding != "risk" else binding, base_lots,
+                          1.0, lots * prem_cost, gran, tuple(flags), "", steps)  # fmt: skip
+    if lot_binding == "cash":
+        reason = "CAPITAL_INSUFFICIENT"
+        msg = (f"CAPITAL_INSUFFICIENT: one lot costs {_inr(per_lot_cash)} (₹{prem_cost:,.0f} premium + "
+               f"₹{cost:,.0f} costs), available {_inr(deployable_cash)}.")  # fmt: skip
+    elif lot_binding in {"max_order_lots", "max_position_lots"}:
+        reason, msg = "POSITION_LIMIT", f"{lot_binding} leaves {lot_caps[lot_binding]} lots ({open_lots} open)"
+    elif binding == "trade_risk_cap":
+        reason = "CAPITAL_INSUFFICIENT"
+        msg = (f"CAPITAL_INSUFFICIENT: the stop loses {_inr(per_lot_risk)} per lot, above the per-trade cap "
+               f"{_inr(trade_cap)} ({float(r.MAX_TRADE_RISK_PCT):.0%} of {_inr(sizing_base)}).")  # fmt: skip
+    else:
+        reason = {"daily_room": "DAILY_LIMIT_REACHED", "weekly_room": "WEEKLY_LIMIT_REACHED",
+                  "monthly_room": "MONTHLY_LIMIT_REACHED", "drawdown_room": "DRAWDOWN_HALT"}[binding]  # fmt: skip
+        msg = f"{reason}: {_inr(budget)} of {binding.replace('_', ' ')} left, the stop loses {_inr(per_lot_risk)} a lot"
+    return SizeResult(0, reason, 0.0, budget, binding, base_lots, 1.0, 0.0, gran, tuple(flags), msg, steps)

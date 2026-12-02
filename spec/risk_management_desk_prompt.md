@@ -446,6 +446,36 @@ choose, **keep sizing on the full premium.**
 - Recompute R:R independently from `stop_underlying`, the target, and the option's delta rather than trusting the submitted figure. A mismatch beyond `RR_TOLERANCE` (default 0.2) raises `RR_DISAGREE`, uses your own figure, and logs the discrepancy.
 - Net costs before judging: `rr_net = (gain_at_target − round_trip_cost) / (max_loss + round_trip_cost)`. On small premiums, costs can move a 1.6 R:R below the 1.5 floor, and the pre-cost number is the wrong one to gate on.
 
+### 4.5 Owner sizing policy — in force from 2026-12-02 (`SIZING_POLICY = AFFORD`)
+
+The owner replaced the §4.2 fraction chain and answered §4.3.3 (2026-12-02 23:14 IST):
+
+```
+lots = min( floor( available_balance / (premium_per_lot + round_trip_cost_per_lot) ),     what the balance buys
+            floor( min(MAX_TRADE_RISK_PCT × capital, daily, weekly, monthly and
+                       drawdown room) / (risk_per_lot + round_trip_cost_per_lot) ),         stop loss ≤ 10% of capital
+            MAX_ORDER_LOTS, MAX_POSITION_LOTS − open lots (when set),
+            the Execution §6.2C.3 net-delta cap )
+```
+
+- Example: ₹20,000 available, premium ₹150 × 65 = ₹9,750 a lot → **2 lots**, provided the loss at the stop
+  of the 2 lots is ≤ ₹2,000.
+- Risk is the loss **at the stop** (`risk_per_lot`), not the full premium (§4.3.3 answered).
+- `CASH_BUFFER_PCT` 0; round-trip costs are still reserved per lot.
+- `MAX_TRADE_RISK_PCT` = `HARD_RISK_CAP_PCT` = **0.10**.
+- `DAILY_LOSS_PCT` = **0.15**: trading stops for the day once the loss reaches 15% of the opening balance
+  (soft `DAILY_LOSS`, clears next session). `WEEKLY_LOSS_PCT` and `MONTHLY_LOSS_PCT` raised to 0.20 so they
+  do not pre-empt it; `MAX_TOLERABLE_DD` stays 0.20 (hard halt, human review). `RISK_OVERRIDE_ACK` = true.
+- `PAPER_CAPITAL` = **₹50,000**: the PAPER ledger's capital (the funded balance read ₹0.18). LIVE always
+  reads the broker's available balance (§2.3).
+- The performance, goal and drawdown multipliers and conviction sizing do not scale AFFORD size. Every halt,
+  limit, blackout, the goal stop, the no-addition-to-losers rule, `NEGATIVE_EXPECTANCY` and the resume
+  probation multiplier still apply. `SIZING_POLICY = SPEC` restores the §4.2 chain unchanged.
+
+What this trades away, stated once: at 10% risked per trade, the §1.3 arithmetic no longer holds — two
+losing trades reach the 15% daily stop, and two such days reach the 20% hard halt. §1.1's doctrine is the
+spec's recommendation; this section is the owner's decision.
+
 ---
 
 ## 5. Performance-driven risk multiplier (may exceed 1.0)

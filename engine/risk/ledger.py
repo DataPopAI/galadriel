@@ -50,6 +50,15 @@ def capital_read(broker_balance: float | None, last_good: float | None, last_goo
     return CapitalRead(None, "UNKNOWN", ("CAPITAL_UNKNOWN",))
 
 
+def ledger_capital(mode: str, broker_balance: float | None, last_good: float | None, last_good_age_h: float | None,
+                   cfg_risk: Any) -> CapitalRead:  # fmt: skip
+    """PAPER uses PAPER_CAPITAL when set (owner 2026-12-02: ₹50,000 — the funded balance read ₹0.18, which
+    would leave paper unable to buy a lot). LIVE always goes through ``capital_read`` (the broker's balance)."""
+    if mode == "PAPER" and cfg_risk.PAPER_CAPITAL is not None:
+        return CapitalRead(float(cfg_risk.PAPER_CAPITAL), "PAPER_CAPITAL", ("PAPER_CAPITAL",))
+    return capital_read(broker_balance, last_good, last_good_age_h, cfg_risk)
+
+
 # --- §3 expectancy ---------------------------------------------------------------------------------
 
 

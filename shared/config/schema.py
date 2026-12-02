@@ -577,14 +577,14 @@ class RiskConfig(_Desk):
     BOOTSTRAP_RISK_PCT: float  # set; RISK §3.2, §11
     CAPITAL_OVERRIDE: float | None  # override; RISK §2.3, §11, §12
     CAPITAL_STALE_HOURS: int  # set; RISK §2.3, §11
-    CASH_BUFFER_PCT: float  # set; RISK §2.2, §11
+    CASH_BUFFER_PCT: float  # set; RISK §2.2, §11. Owner decision 2026-12-02 23:14: buy whatever lots the balance affords (round-trip costs are still reserved per lot)
     CLEARANCE_TIMEOUT_MS: int  # set; RISK §8.4, §11, §12
     CLOSE_BLACKOUT_MIN: int  # set; RISK §7.8, §11
     CONSECUTIVE_LOSS_HALT: int  # set; RISK §7.4, §8.3, §11
     CONSECUTIVE_LOSS_WARN: int  # set; RISK §7.4, §11
     CONVICTION_MIN_LOTS: int  # set; RISK §4.2A.2, §4.2A.5, §11
     CONVICTION_MIN_SPAN: float  # set; RISK §4.2A, §4.2A.3, §4.2A.5, §11
-    DAILY_LOSS_PCT: float  # set; RISK §7.1, §11
+    DAILY_LOSS_PCT: float  # set; RISK §7.1, §11. Owner decision 2026-12-02 23:14: stop trading for the day once the loss reaches 15% of the opening balance (spec default 0.04)
     DD_RECOVERY_HYSTERESIS: float  # set; RISK §7.3, §11
     DD_SCALE_UP_MAX: float  # set; RISK §5.4, §11
     DRIFT_PERSIST_SESSIONS: int  # set; RISK §7.2.3, §11
@@ -595,7 +595,7 @@ class RiskConfig(_Desk):
     GIVEBACK_PCT: float  # set; RISK §7.2.2, §11
     GIVEBACK_TRIGGER_PCT: float  # set; RISK §7.2.2, §11
     GOAL_ACHIEVED_MULT: float  # set; RISK §6.4, §11, §13
-    HARD_RISK_CAP_PCT: float  # set; RISK §4.2, §11
+    HARD_RISK_CAP_PCT: float  # set; RISK §4.2, §11. Owner decision 2026-12-02 23:14: each trade may risk up to 10% of capital at its stop (spec default 0.03)
     KELLY_FRACTION: float  # set; RISK §1.4, §4.2, §11
     KILL_SWITCH: bool  # set; RISK §7.5, §11
     MAX_DAILY_LOSS: float | None  # derived; RISK §7.1, §7.2, §11
@@ -604,13 +604,15 @@ class RiskConfig(_Desk):
     MAX_POSITION_LOTS: float | None  # derived; RISK §4.2, §7.8, §11
     MAX_PREMIUM_ABS: float | None  # derived; RISK §4.2, §11
     MAX_TOLERABLE_DD: float  # set; RISK §1.3, §1.3A, §1.3A.2, §7.1, §11, §12, §13, §14
+    MAX_TRADE_RISK_PCT: float  # set; Owner decision 2026-12-02 23:14: loss at the stop of one trade ≤ 10% of capital (AFFORD sizing)
     MAX_WEEKLY_LOSS: float | None  # derived; RISK §7.1, §11
     MIN_RR: float  # set; RISK §4.4, §11
     MIN_SAMPLE: int  # set; RISK §3.2, §3.3, §5.4, §11, §12
     MIN_WEEK_TRADES: int  # set; RISK §5.2, §11
-    MONTHLY_LOSS_PCT: float  # set; RISK §7.1, §11
+    MONTHLY_LOSS_PCT: float  # set; RISK §7.1, §11. Raised to MAX_TOLERABLE_DD with the 15% daily rule (Owner decision 2026-12-02 23:14) — at 0.12 it would stop trading before the owner's daily limit could ever bind
     OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
     PACE_BEHIND: float  # set; RISK §6.5, §11
+    PAPER_CAPITAL: int  # set; Owner decision 2026-12-02 23:14: the PAPER ledger capital (the Fyers balance read ₹0.18 on 2026-12-02); LIVE always reads the broker balance (RISK §2.3)
     PERF_MAX: float  # set; RISK §4.2, §5.2, §11, §13
     PERF_MIN: float  # set; RISK §4.2, §5.2, §11, §12
     RECONCILE_MIN: int  # set; RISK §2.3, §9.1, §11
@@ -620,18 +622,19 @@ class RiskConfig(_Desk):
     RESUME_MIN_SCORE: float  # set; RISK §7.7, §11, §13
     RESUME_PROBATION_TRADES: int  # set; RISK §7.7, §11
     RESUME_RISK_MULT: float  # set; RISK §7.7, §11, §12
-    RISK_OVERRIDE_ACK: bool  # set; RISK §1.3A.3, §7.1, §11
+    RISK_OVERRIDE_ACK: bool  # set; RISK §1.3A.3, §7.1, §11. Owner decision 2026-12-02 23:14: acknowledges the raised loss limits above
     RR_TOLERANCE: float  # set; RISK §4.4, §11
     SELECTIVITY_STEP: float  # set; RISK §6.5, §11
     SIZE_MULT_MIN: float  # set; RISK §4.2A, §4.2A.3, §4.2A.4, §4.2A.5, §11
     SIZE_ON_REALISED_ONLY: bool  # set; RISK §2.2, §11
+    SIZING_POLICY: str  # set; Owner decision 2026-12-02 23:14. AFFORD = lots the available balance pays for (premium + round-trip costs), capped so the loss at the stop ≤ MAX_TRADE_RISK_PCT of capital and fits the remaining daily room. SPEC = the RISK §4.2 fraction chain (full-premium, multipliers)
     STEP_DOWN: float  # set; RISK §5.2, §11
     STEP_UP: float  # set; RISK §5.2, §11
     SURVIVE_STREAK: int  # set; RISK §1.3, §1.3A, §1.3A.2, §11, §12
     TAPER_DAYS: int  # set; RISK §6.6, §11
     TAPER_ENABLED: bool  # set; RISK §6.6, §11
     TAPER_MULT: float  # set; RISK §6.6, §11
-    WEEKLY_LOSS_PCT: float  # set; RISK §7.1, §11
+    WEEKLY_LOSS_PCT: float  # set; RISK §7.1, §11. Raised to MAX_TOLERABLE_DD with the 15% daily rule (Owner decision 2026-12-02 23:14) — at 0.08 it would pre-empt the daily limit
 
 
 class StrategiesConfig(_Desk):

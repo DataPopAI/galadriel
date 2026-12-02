@@ -17,7 +17,11 @@ from engine.risk import reconcile as rc
 from engine.risk import sizing as sz
 from shared.config import startup
 
-CFG = startup()
+OWNER = startup()  # config in force: owner AFFORD sizing, 15% daily, ₹50,000 paper capital
+# The spec's own defaults (RISK §11) — the §12 acceptance tests are written against these.
+_SPEC = {"SIZING_POLICY": "SPEC", "DAILY_LOSS_PCT": 0.04, "WEEKLY_LOSS_PCT": 0.08, "MONTHLY_LOSS_PCT": 0.12,
+         "CASH_BUFFER_PCT": 0.2, "HARD_RISK_CAP_PCT": 0.03, "RISK_OVERRIDE_ACK": False}  # fmt: skip
+CFG = SimpleNamespace(risk=OWNER.risk.model_copy(update=_SPEC), exe=OWNER.exe)
 T = dt.time
 
 
@@ -471,3 +475,62 @@ def test_simulation_harness_never_breaches_max_dd_or_goal_ceiling() -> None:
             pnl = s.lots * 9_750.0 * (2.5 if rnd.random() < p_win else -1.0)
             led.close(lg.ClosedTrade(f"t{i}", "PAPER", pnl, s.lots * 3_250.0, s.lots * 9_750.0))
             assert led.drawdown <= 0.2 + 1e-9, (seed, i, led.drawdown)
+
+
+# --- owner AFFORD policy (2026-12-02 23:14) ---------------------------------------------------------
+
+
+def _afford(capital: float, room: float = 1e12, **kw: Any) -> sz.SizeResult:
+    led = lg.Ledger.seed("PAPER", capital)
+    base = sz.BaseRisk(0.005, 0.0184, None, "BOOTSTRAP", sz.loss_autocorr_adjust([], OWNER.risk), ())
+    return sz.size_lots(req(**kw), base,
+                        sz.Multipliers(), sz.Room(room, 1e12, 1e12), led.sizing_base(OWNER.risk),
+                        led.deployable_cash(OWNER.risk), 0, 0.0, 0, 0.62, 65, OWNER)  # fmt: skip
+
+
+def test_owner_config_in_force() -> None:
+    r = OWNER.risk
+    assert r.SIZING_POLICY == "AFFORD"
+    assert r.PAPER_CAPITAL == 50_000
+    assert lm.loss_limits(50_000, 50_000, 50_000, r).daily == pytest.approx(7_500.0)
+    assert lg.ledger_capital("PAPER", 0.18, None, None, r).capital == 50_000
+    assert lg.ledger_capital("LIVE", 0.18, None, None, r).capital == pytest.approx(0.18)
+
+
+def test_afford_buys_what_the_balance_pays_for() -> None:
+    # owner's example: ₹20,000, ₹150 × 65 = ₹9,750 a lot → 2 lots (stop risk small enough for the 10% cap)
+    s = _afford(20_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0)
+    assert s.lots == 2
+    assert _afford(50_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0).lots == 5
+
+
+def test_afford_caps_stop_loss_at_ten_percent() -> None:
+    s = _afford(50_000, risk_per_lot=3_250.0, round_trip_cost_per_lot=100.0)  # ₹5,000 cap / ₹3,350 → 1 lot
+    assert s.lots == 1
+    z = _afford(20_000, risk_per_lot=3_250.0, round_trip_cost_per_lot=100.0)  # ₹2,000 cap < ₹3,350
+    assert z.lots == 0
+    assert z.reason == "CAPITAL_INSUFFICIENT"
+    assert "10%" in z.message
+
+
+def test_afford_respects_daily_room_and_cash() -> None:
+    assert _afford(50_000, room=500.0, risk_per_lot=900.0).reason == "DAILY_LIMIT_REACHED"
+    c0 = _afford(9_000, risk_per_lot=100.0)
+    assert c0.reason == "CAPITAL_INSUFFICIENT"
+    assert "available" in c0.message
+
+
+def test_afford_end_to_end_clearance() -> None:
+    cap = lg.ledger_capital("PAPER", 0.18, None, None, OWNER.risk).capital
+    assert cap is not None
+    st = c.DeskState({"PAPER": lg.Ledger.seed("PAPER", cap)})
+    r = req(risk_per_lot=900.0, round_trip_cost_per_lot=60.0)
+    resp = c.clearance_respond(r, st, ctx(), OWNER)
+    # the Execution §6.2C.3 net-delta cap binds: 1σ over 40 min (~64 pts at IV 12%) on 5 ATM lots would lose
+    # ~₹10,300, more than the ₹7,500 daily limit — so 3 lots
+    assert resp["reason"] == "APPROVED"
+    assert resp["approved_lots"] == 3
+    assert "NET_DELTA_CAP" in resp["flags"]
+    calm = c.clearance_respond(r, st, ctx(iv_atm=0.07), OWNER)
+    assert calm["approved_lots"] == 5
+    assert "SIZING_POLICY_AFFORD" in resp["flags"]
