@@ -470,8 +470,8 @@ class OptionsConfig(_Desk):
 
 
 class OrderbookConfig(_Desk):
-    ABSORB_HOLD_SEC: int | None  # spec_gap; OB §9.4, §14
-    ABSORB_MULT: float | None  # spec_gap; OB §9.4, §14
+    ABSORB_HOLD_SEC: int  # provisional; OB §9.4, §14; measured: median seconds last price stays within ±BUCKET after a top-5 % second, 393 events, 2026-12-02 (p25 5)
+    ABSORB_MULT: float  # provisional; OB §9.4, §14; measured: p95 of 1 s volume ÷ trailing 300 s mean per second, 7,856 seconds, 2026-12-02 (p99 30.7)
     BAR_DIV_MIN_PRIOR: int  # set; OB §6.5.3b, §6.5.7
     BAR_DIV_RATIO: float  # provisional; OB §6.5.3b, §6.5.7; orderflow_knowledge v7 bar_delta_divergence
     BAR_SCALE_MODE: str  # set; OB §11 ladder: bar width proportional to the square root of quantity (switchable to linear or log)
@@ -491,8 +491,8 @@ class OrderbookConfig(_Desk):
     CLUSTER_WINDOW_BARS: int  # set; OB §6.6.5, §6.6.8
     CQ_W_LOW: float  # ref exe.CQ_W_LOW; EXE §4.2B.1, §4.2B.4, §14
     CQ_W_MED: float  # ref exe.CQ_W_MED; EXE §4.2B.1, §4.2B.4, §14
-    CVD_SLOPE_N: int | None  # spec_gap; OB §5.2, §14
-    CVD_SLOPE_SEC: int | None  # spec_gap; OB §5.2, §14
+    CVD_SLOPE_N: int  # provisional; OB §5.2, §14; measured: median prints per 60 s window over 385 windows, 2026-12-02 (p10 11)
+    CVD_SLOPE_SEC: int  # provisional; OB §5.2, §14; measured: = FLOW_WINDOW_SEC (the spec flow horizon); 2026-12-02 calibration
     CVD_WINDOW_SEC: int  # set; OB §5.2, §14
     DEFAULT_ON_LAYERS: tuple[str, ...]  # set; UI_SPEC §1.1 default-on layers
     DEGRADED_SCORE_BUMP: float  # set; OB §8.2, §14, §16
@@ -500,7 +500,7 @@ class OrderbookConfig(_Desk):
     FAILED_AUCTION_MAX_VOL_PCTILE: int  # provisional; OB §6.7.8; orderflow_knowledge failed_auction (volume_beyond_pctile <= 40)
     FLIP_LOOKBACK_MIN: int  # set; OB §6.5.3c, §6.5.7; orderflow_knowledge v7 delta_flip_retest
     FLIP_MIN_DELTA_PCTILE: int  # provisional; OB §6.5.3c (FLIP_MIN_DELTA), §6.5.7; orderflow_knowledge v7 delta_flip_retest (60th percentile of per-level |delta|)
-    FLOW_MIN_VOL: int | None  # spec_gap; OB §6.2, §14
+    FLOW_MIN_VOL: int  # provisional; OB §6.2, §14; measured: p10 classified lots per 60 s window over 385 windows, 2026-12-02 (p50 67) — FI withheld in the quietest 10 %
     FLOW_WINDOW_SEC: int  # set; OB §6.2, §14
     FOOTPRINT_MAX_BARS: int  # set; OB §6.5.5
     FOOTPRINT_TICK: float  # set; OB §6.5.1 (= PROFILE_TICK, asserted at startup)
@@ -508,25 +508,25 @@ class OrderbookConfig(_Desk):
     ICE_CV_REF: float  # set; OB §9.3, §14
     ICE_EXEC_MULT: float  # set; OB §9.3, §14
     ICE_MIN_REFILLS: int  # set; OB §9.3, §14
-    ICE_REFILL_MS: int | None  # spec_gap; OB §9.3, §14
+    ICE_REFILL_MS: int  # provisional; OB §9.3, §14; measured: p90 latency of ≥50 % drop → ≥ICE_REFILL_PCT refill at an unchanged native level, 9,106 events, 2026-12-02 (p50 1,499 ms; TBT is conflated to ~500 ms frames, so latencies are frame-quantised)
     ICE_REFILL_PCT: float  # set; OB §9.3, §14; FUNCTION_CATALOG §13
     IMBALANCE_MIN_VOL_PCTILE: int  # set; OB §6.3, §14; orderflow_knowledge.yaml imbalance
     IMBALANCE_RATIO: float  # set; OB §6.3, §14; orderflow_knowledge.yaml imbalance.IMBALANCE_RATIO_MID
     INDICATORS_STALE_SEC: int  # set; OB §6.7.5, §7.3, §14, §15, §16
-    MAGNET_HOLD_SEC: int | None  # spec_gap; OB §8.3, §14
+    MAGNET_HOLD_SEC: int | None  # spec_gap; OB §8.3, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session
     MAGNET_HYSTERESIS: float  # set; OB §8.3, §14
     MAGNET_MIN_DIST: float  # set; OB §8.3, §14
     MAGNET_MIN_SCORE: float  # set; OB §8.2, §8.3, §14, §16
     MAGNET_WEIGHTS: Mapping[str, float]  # set; OB §8.2 (defaults 0.35, 0.25, 0.20, 0.20), §8.3, §8.4
     MAGNET_WEIGHTS_DEGRADED: Mapping[str, float]  # set; OB §8.2, §8.3, §8.4
-    MAX_CLOCK_SKEW_MS: int | None  # spec_gap; OB §10.A.2, §10.A.5, §12.2, §14
+    MAX_CLOCK_SKEW_MS: int  # provisional; OB §10.A.2, §10.A.5, §12.2, §14; measured: 1.5 × p99.9 of TBT |local − exchange| over 46,240 frames, 2026-12-02 (p50 979 ms, p99.9 5,229 ms; a ~1 s median offset — verify VPS NTP and feed_time resolution)
     MAX_DASHED_ZONES: int  # set; OB §6.7.7
     MAX_TRAP_ZONES: int  # set; OB §6.7.8
     MAX_UNCLASSIFIED_PCT: float  # set; OB §5.2, §6.5.6, §12.2, §14; FUNCTION_CATALOG §13
-    MIN_COVERAGE_PTS: float | None  # spec_gap; OB §12.2, §14
-    OFI_WINDOW_SEC: int | None  # spec_gap; OB §6.4, §14
+    MIN_COVERAGE_PTS: float  # provisional; OB §12.2, §14; measured: p5 of min(depth reach below/above mid) over 25,183 published seconds, 2026-12-02 replay (p50 13.6)
+    OFI_WINDOW_SEC: int  # provisional; OB §6.4, §14; measured: best Spearman ρ of summed level-1 OFI vs next-window mid change over {5,10,15,30,60} s, 2026-12-02: 0.101/0.144/0.133/0.113/0.028
     OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
-    PERSIST_MIN_SCORE: float | None  # spec_gap; OB §8.2, §14
+    PERSIST_MIN_SCORE: float | None  # spec_gap; OB §8.2, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session
     PERSIST_WINDOW_SEC: int  # set; OB §8.2, §14
     POC_MIG_BARS: int  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
     POC_MIG_MIN_MONO: float  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
@@ -550,12 +550,12 @@ class OrderbookConfig(_Desk):
     SLICE_WINDOW_SEC: int  # set; OB §9.4, §14
     STACK_MIN_ROWS: int  # set; OB §6.3, §6.5.6, §14
     STALE_MS: int  # set; OB §10.A.2, §10.A.5, §12.2, §14, §16
-    SWEEP_LEVELS: int | None  # spec_gap; OB §9.4, §14
+    SWEEP_LEVELS: int  # provisional; OB §9.4, §14; measured: p99 native levels consumed on one side within 1,500 ms, 12,093 windows, 2026-12-02 (p90 10)
     SWEEP_MAX_TIME_BEYOND_SEC: int  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
     SWEEP_MIN_PENETRATION_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
     SWEEP_MIN_REVERSAL_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
     SWEEP_MIN_VOL_PCTILE: int  # set; OB §6.7.8; orderflow_knowledge liquidity_sweep
-    SWEEP_WINDOW_MS: int | None  # spec_gap; OB §9.4, §14
+    SWEEP_WINDOW_MS: int  # provisional; OB §9.4, §14; measured: 3 × median TBT inter-frame gap (500 ms), 2026-12-02
     TRAP_DIST_FLOOR_PTS: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader
     TRAP_DIST_FROM_EXTREME_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader
     TRAP_MAX_AGE_SESSIONS: int  # set; OB §6.7.8

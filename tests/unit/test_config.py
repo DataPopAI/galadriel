@@ -130,7 +130,7 @@ def test_secrets_are_not_in_the_file() -> None:
 
 def test_spec_gaps_are_reported_not_invented() -> None:
     gaps = {c.key for c in load().spec_gaps()}
-    assert "ob.ABSORB_MULT" in gaps
+    assert "ob.MAGNET_HOLD_SEC" in gaps  # ABSORB_MULT and twelve others measured 2026-12-02
     for c in load().spec_gaps():
         assert c.value is None
 
