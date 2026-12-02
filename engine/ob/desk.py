@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,9 +84,19 @@ class ProfileInput:
     vah: float | None
     val: float | None
     shape: str | None
-    hvn: tuple[float, ...] = ()
-    lvn: tuple[float, ...] = ()
-    vol_at: Mapping[float, float] = field(default_factory=dict)
+    hvn: tuple[tuple[float, float], ...] = ()  # zones (low, high), prices
+    lvn: tuple[tuple[float, float], ...] = ()
+    vol_at: Mapping[float, float] = field(default_factory=dict)  # bucket low price -> volume
+    bucket: float = 5.0  # PROFILE_TICK the vol_at keys step by
+
+    def row_volume(self, lo: float, hi: float) -> float:
+        """Profile volume in the price range ``[lo, hi)``: the buckets whose low edge falls inside it."""
+        return sum(v for px, v in self.vol_at.items() if lo <= px < hi)
+
+    def row_is_poc_or_hvn(self, lo: float, hi: float) -> bool:
+        if self.poc is not None and lo <= self.poc < hi:
+            return True
+        return any(z_lo < hi and z_hi > lo for z_lo, z_hi in self.hvn)
 
 
 @dataclass
@@ -193,6 +203,9 @@ class OrderbookDesk:
             int(self.cfg.ui.TERM_DEDUP_SEC) * 1_000_000_000, int(self.cfg.ui.TERM_INFO_MAX_PER_MIN)
         )
         self.archive: list[tuple[str, dict[str, Any]]] = []
+        # consumers of the classified print stream and completed bars (the Indicators Desk, §7.2)
+        self.print_sinks: list[Callable[[Print, int], None]] = []
+        self.bar_sinks: list[Callable[[Bar], None]] = []
         self.bar_index: dict[int, int] = {}
         self.last_detections: BarDetections | None = None
         self.flags_latched: set[str] = set()
@@ -288,6 +301,8 @@ class OrderbookDesk:
         closed = self.fp.on_print(pr, bar_ts)
         if closed is not None:
             self._on_bar_close(closed)
+        for sink in self.print_sinks:
+            sink(pr, trade_ns)
         self.liq.on_print(pr.price_ticks, pr.qty, trade_ns, self.fp.current.bar_ts if self.fp.current else bar_ts)
 
     def advance(self, now_ns: int) -> None:
@@ -302,6 +317,8 @@ class OrderbookDesk:
     # -- per completed 1-minute bar ------------------------------------------------------------------
 
     def _on_bar_close(self, b: Bar) -> None:
+        for sink in self.bar_sinks:
+            sink(b)
         self.bar_index[b.bar_ts] = len(self.bar_index)
         idx = self.bar_index[b.bar_ts]
         # swing ATR on SWING_ATR_TF_MIN bars, from 1-minute bars by summation
@@ -624,14 +641,19 @@ class OrderbookDesk:
             return out
         min_score = float(ob.MAGNET_MIN_SCORE) + (0.0 if prof_ok else float(ob.DEGRADED_SCORE_BUMP))
         last_t = round(last / self.tick)
+        p = self.profile if prof_ok else None
+        bw = float(ob.BUCKET)
         for side, book_side, key in (("BUY", "BID", "buy"), ("SELL", "ASK", "sell")):
-            cands = [
-                MagnetCandidate(
-                    r.bucket, float(r.sum_qty), None, None, None, f"{book_side}_LIQ"
-                )  # persistence needs PERSIST_MIN_SCORE
-                for r in rows
-                if r.side == book_side
-            ]
+            cands = []
+            for r in rows:
+                if r.side != book_side:
+                    continue
+                # a bid row floors its prices into [b, b+B); an ask row ceils them into (b−B, b] (§3)
+                lo = r.bucket * self.tick if book_side == "BID" else r.bucket * self.tick - bw
+                vol = None if p is None else p.row_volume(lo, lo + bw)
+                poc_hvn = None if p is None else p.row_is_poc_or_hvn(lo, lo + bw)
+                # persistence needs PERSIST_MIN_SCORE (SPEC_GAP)
+                cands.append(MagnetCandidate(r.bucket, float(r.sum_qty), vol, poc_hvn, None, f"{book_side}_LIQ"))
             scored = [(c, magnet_score(c, cands, w)) for c in cands]
             sel = self.magnets[side].select(
                 scored, last_t, round(float(ob.MAGNET_MIN_DIST) / self.tick), min_score, now_ns

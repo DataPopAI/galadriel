@@ -26,6 +26,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from engine.ind.desk import IndicatorsDesk, PriorContext
 from engine.ob.desk import OrderbookDesk
 from engine.ob.flow import Quality
 from engine.plumbing.recorder import Kind, read_stream
@@ -58,7 +59,10 @@ def _hours(meta: dict[str, Any], override: str | None) -> tuple[dt.time, dt.time
 
 
 def run(
-    session: Path, hours: str | None, prior: dict[str, list[float]] | None = None
+    session: Path,
+    hours: str | None,
+    prior: dict[str, list[float]] | None = None,
+    ind_prior: PriorContext | None = None,
 ) -> tuple[dict[str, Any], OrderbookDesk]:
     cfg = startup()
     meta = _meta(session)
@@ -74,6 +78,16 @@ def run(
         t_close,
         prior=prior or {},
     )
+    ind = IndicatorsDesk(cfg, fut["ticker"], float(fut["tick"]), desk.session_date, t_open, t_close, prior=ind_prior)
+    ind.attach(desk)
+    ind_ns = int(cfg.ind.PUBLISH_SEC) * 1_000_000_000
+    rec_ns = int(cfg.ind.RECONCILE_SEC) * 1_000_000_000
+    next_ind = next_rec = None
+    ind_digest = hashlib.sha256()
+    drifts: list[float] = []
+    ind_flags: collections.Counter[str] = collections.Counter()
+    last_ind: dict[str, Any] = {}
+    n_ind = 0
     publish_ns = int(cfg.ob.PUBLISH_MS) * 1_000_000
     digest = hashlib.sha256()
     next_pub = None
@@ -89,6 +103,22 @@ def run(
         w0 = time.perf_counter()
         if next_pub is None:
             next_pub = rec.local_ns - rec.local_ns % publish_ns + publish_ns
+        if next_ind is None:
+            next_ind = rec.local_ns - rec.local_ns % ind_ns + ind_ns
+            next_rec = rec.local_ns - rec.local_ns % rec_ns + rec_ns
+        while rec.local_ns >= next_ind:
+            last_ind = ind.snapshot(next_ind)
+            n_ind += 1
+            ind_digest.update(json.dumps(last_ind, sort_keys=True, default=str).encode())
+            for f in last_ind["quality"]["flags"]:
+                ind_flags[f] += 1
+            desk.profile = ind.profile_input(next_ind)
+            if next_rec is not None and next_ind >= next_rec:
+                d = last_ind["vwap"]["drift"]
+                if d is not None:
+                    drifts.append(d)
+                next_rec += rec_ns
+            next_ind += ind_ns
         while rec.local_ns >= next_pub:
             snap = desk.publish_snapshot(next_pub)
             digest.update(json.dumps(snap, sort_keys=True, default=str).encode())
@@ -104,6 +134,7 @@ def run(
         elif stream == "data" and rec.kind is Kind.JSON:
             msg = rec.json()
             if isinstance(msg, dict) and msg.get("symbol") == desk.ticker:
+                ind.on_feed(msg.get("avg_trade_price"), msg.get("vol_traded_today"), rec.exch_ns or rec.local_ns)
                 if desk.book.last_update_ns:
                     quote_age_ms.append((rec.local_ns - desk.book.last_update_ns) / 1e6)
                 desk.on_quote(msg, rec.local_ns, rec.exch_ns)
@@ -123,7 +154,7 @@ def run(
         "prior_samples": {k: len(v) for k, v in (prior or {}).items()},
         "records": n,
         "wall_sec": round(wall, 2),
-        "digest": digest.hexdigest(),
+        "digest": hashlib.sha256((digest.hexdigest() + ind_digest.hexdigest()).encode()).hexdigest(),
         "snapshots": sum(states.values()),
         "data_state": dict(states),
         "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
@@ -152,6 +183,32 @@ def run(
         "terminal_lines": len(desk.terminal.lines),
         "tick_regime": desk.tick_regime_diag(),
         "spec_gaps": desk.spec_gaps(),
+        "indicators": {
+            "digest": ind_digest.hexdigest(),
+            "snapshots": n_ind,
+            "atp_drift_max": max(drifts) if drifts else None,
+            "atp_drift_p50": sorted(drifts)[len(drifts) // 2] if drifts else None,
+            "atp_checks": len(drifts),
+            "atp_within_warn": sum(1 for x in drifts if x <= float(cfg.ind.VWAP_DRIFT_WARN)) / len(drifts)
+            if drifts
+            else None,
+            "flag_share": dict(ind_flags.most_common()),
+            "final": {
+                "vwap": last_ind.get("vwap", {}).get("session", {}).get("value"),
+                "atp": last_ind.get("vwap", {}).get("atp_feed"),
+                "poc": last_ind.get("profile", {}).get("session", {}).get("poc"),
+                "vah": last_ind.get("profile", {}).get("session", {}).get("vah"),
+                "val": last_ind.get("profile", {}).get("session", {}).get("val"),
+                "shape": last_ind.get("profile", {}).get("session", {}).get("shape"),
+                "auction_state": last_ind.get("auction", {}).get("auction_state"),
+                "opening_type": last_ind.get("auction", {}).get("opening_type"),
+                "ib": [
+                    last_ind.get("registry_fields", {}).get("ib_high"),
+                    last_ind.get("registry_fields", {}).get("ib_low"),
+                ],
+            },
+            "spec_gaps": ind.spec_gaps(),
+        },
     }, desk
 
 

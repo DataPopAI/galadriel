@@ -1,0 +1,567 @@
+"""The Indicators Desk: live VWAP, profile and auction state from the Orderbook Desk's prints (Indicators §3, §9).
+
+Inputs are the Orderbook Desk's **classified prints** and **completed 1-minute bars** (§2), the feed's
+``atp`` and cumulative volume for reconciliation (§4.6), and a ``PriorContext`` loaded at START from
+the archive. The profile is keyed by the same integer bucket the footprint uses
+(``price_ticks // (PROFILE_TICK / tick)``), so it equals the footprint summed over bars by
+construction (§5.1); unclassified prints are kept in their bucket (§5.8).
+
+Publication is continuous and degraded rather than silent (§0 rule 4): every unknown is null with a
+flag. Decision consumers take the levels and compute position against live price themselves; every
+``*_at_snapshot`` field is display only (§9 naming rule).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from engine.exe.swing import ZigZag
+from engine.ind.auction import (
+    AuctionState,
+    OpenBar,
+    OpeningType,
+    auction_state,
+    early_auction_state,
+    efficiency_ratio,
+    er_percentile,
+    opening_type,
+)
+from engine.ind.extras import ib_range, jump_stat, lm_window, r1_return
+from engine.ind.naked import NakedPocs
+from engine.ind.profile import Profile, hvn_lvn_zones, maturity, poc, profile_vs_prior, shape, value_area
+from engine.ind.vwap import (
+    Anchor,
+    MinuteVwap,
+    RollingVwap,
+    VwapAcc,
+    band_state,
+    position,
+    reconcile_atp,
+    vwap_crosses,
+    vwap_slope,
+)
+from engine.ob.desk import ProfileInput  # one-way: ob imports nothing from ind
+from shared.config.schema import Config
+
+__all__ = ["IndicatorsDesk", "PriorContext"]
+
+NS = 1_000_000_000
+NS_MIN = 60 * NS
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+IB_WINDOW_MIN = 60  # registry vp_ib_extension IB_WINDOW_MIN: 09:15-10:15 ("must_be_built" ib_high, ib_low)
+R1_TIME = dt.time(9, 45)  # registry must_be_built r1_return: previous close through 09:45
+
+
+@dataclass
+class PriorContext:
+    """Everything the desk needs from history, loaded once at START (Execution §6.2B.1.1 steps 6–10)."""
+
+    session_date: dt.date | None = None
+    poc: float | None = None
+    vah: float | None = None
+    val: float | None = None
+    vwap: float | None = None
+    vwap_tier: str | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+    atr_1min: float | None = None  # prior session's 1-min ATR, from the Options Desk (opening type)
+    trailing_full_vols: list[float] = field(default_factory=list)  # maturity denominator
+    er_tod: Mapping[int, Sequence[float]] = field(default_factory=dict)  # minute index -> ER samples
+    trailing_r1: list[float] = field(default_factory=list)
+    weekly: VwapAcc | None = None  # this week's prior sessions, merged
+    naked: list[tuple[dt.date, float]] = field(default_factory=list)
+    session_dates: list[dt.date] = field(default_factory=list)  # exchange calendar, for lookbacks
+    returns_1m: list[float] = field(default_factory=list)  # trailing 1-min log returns, within sessions
+
+
+@dataclass
+class IndicatorsDesk:
+    cfg: Config
+    ticker: str
+    tick: float  # instrument tick
+    session_date: dt.date
+    session_open: dt.time
+    session_close: dt.time
+    prior: PriorContext | None = None
+
+    def __post_init__(self) -> None:
+        ind = self.cfg.ind
+        self.ptick = float(ind.PROFILE_TICK)
+        self.bucket_ticks = round(self.ptick / self.tick)
+        if abs(self.bucket_ticks * self.tick - self.ptick) > 1e-9:
+            raise RuntimeError(f"PROFILE_TICK {self.ptick} is not a multiple of the tick {self.tick}: halt")
+        self.session = VwapAcc()
+        self.minutes = MinuteVwap()
+        self.rolling = RollingVwap(int(ind.ROLLING_VWAP_MIN))
+        self.profile = Profile(self.ptick)
+        self.prof_min: deque[tuple[int, dict[int, list[float]]]] = deque()
+        self.naked = NakedPocs(int(ind.NAKED_POC_LOOKBACK), int(ind.MAX_NAKED_POCS))
+        p = self.prior
+        if p is not None:
+            for d, px in p.naked:
+                self.naked.add(d, px)
+            self.naked.start_session(self.session_date, p.session_dates)
+        self.zz = ZigZag(1.0)  # swings beyond SWING_PTS: threshold = 1 × SWING_PTS
+        self.bars: list[OpenBar] = []
+        self.closes: list[float] = []
+        self.vwap_at_close: list[float] = []
+        self.close_minus_vwap: list[float] = []
+        self.returns = list(p.returns_1m) if p is not None else []
+        self.first_px: float | None = None
+        self.last_px: float | None = None
+        self.last_print_ns = 0
+        self.high: tuple[float, int] | None = None  # price, minute ts
+        self.low: tuple[float, int] | None = None
+        self.touched_2 = self.touched_3 = False
+        self.atp: float | None = None
+        self.feed_vol: float | None = None
+        self.feed_ts = 0
+        self.reconcile_log: list[tuple[int, float | None, str | None]] = []
+        self.atr_1min: float | None = None  # today's, from the Options Desk; opt.ATR_PERIOD is a SPEC_GAP
+        self.opening: OpeningType | None = None
+        self.state: AuctionState | None = None
+        self.er: float | None = None
+        self.er_p: float | None = None
+        self.consumed: list[tuple[float, str]] = []
+        o = dt.datetime.combine(self.session_date, self.session_open, IST)
+        self.open_ns = int(o.timestamp()) * NS
+
+    # -- inputs -----------------------------------------------------------------------------------
+
+    def on_print(self, price_ticks: int, qty: int, side: str | None, ts_ns: int) -> None:
+        """One classified print from the Orderbook Desk (``side`` None = UNCLASSIFIED)."""
+        if qty <= 0:
+            return
+        px = price_ticks * self.tick
+        minute = ts_ns - ts_ns % NS_MIN
+        self.session.add(px, qty, ts_ns)
+        self.minutes.add(minute, px, qty, ts_ns)
+        k = price_ticks // self.bucket_ticks
+        self.profile.add_bucket(
+            k, qty if side == "BUY" else 0, qty if side == "SELL" else 0, qty if side is None else 0
+        )
+        if not self.prof_min or self.prof_min[-1][0] != minute:
+            self.prof_min.append((minute, {}))
+        cell = self.prof_min[-1][1].setdefault(k, [0.0, 0.0, 0.0])
+        cell[0 if side == "BUY" else 1 if side == "SELL" else 2] += qty
+        if self.first_px is None:
+            self.first_px = px
+        self.last_px, self.last_print_ns = px, ts_ns
+        if self.high is None or px > self.high[0]:
+            self.high = (px, minute)
+        if self.low is None or px < self.low[0]:
+            self.low = (px, minute)
+        for x in self.naked.on_price(px, self.session_date):
+            self.consumed.append((x.price, x.origin_date.isoformat()))
+        z = self.session.z(px)
+        if z is not None:
+            self.touched_2 |= abs(z) >= 2
+            self.touched_3 |= abs(z) >= 3
+
+    def on_feed(self, atp: float | None, vol_traded_today: float | None, ts_ns: int) -> None:
+        """The feed's ``atp`` and cumulative volume, for §4.6 reconciliation only."""
+        if atp:
+            self.atp = float(atp)
+        if vol_traded_today:
+            self.feed_vol = float(vol_traded_today)
+        self.feed_ts = ts_ns
+
+    def on_bar_close(self, bar_ts: int, o: float, h: float, low: float, c: float) -> None:
+        """A completed 1-minute futures bar (prices in points)."""
+        ind, exe = self.cfg.ind, self.cfg.exe
+        idx = (bar_ts - self.open_ns) // NS_MIN
+        self.bars.append(OpenBar(int(idx), h, low, c))
+        if self.closes:
+            self.returns.append(math.log(c / self.closes[-1]))
+        self.closes.append(c)
+        v = self.session.value()
+        if v is not None:
+            self.vwap_at_close.append(v)
+            self.close_minus_vwap.append(c - v)
+        g = self.minutes.groups.get(bar_ts)
+        if g is not None:
+            self.rolling.add_minute(bar_ts, g)
+        self.zz.update(bar_ts, h, low, float(ind.SWING_PTS))
+        n = int(exe.ER_WINDOW)
+        self.er, net = efficiency_ratio(
+            self.closes, n, self.atr_1min, float(ind.ER_PATH_ATR_MULT), float(ind.ER_NET_ATR_MULT)
+        )
+        tod = (self.prior.er_tod if self.prior else {}).get(int(idx), ())
+        # min valid samples of the trailing CALIB_SESSIONS window: NORM_CALIB_SESSIONS (guarded ERs can be null)
+        self.er_p = er_percentile(self.er, tod, int(exe.NORM_CALIB_SESSIONS))
+        if self.opening is None:
+            p = self.prior
+            levels = [x for x in ((p.poc, p.vah, p.val, p.vwap, p.high, p.low, p.close) if p else ()) if x is not None]
+            self.opening = opening_type(
+                self.bars,
+                self.first_px,
+                None if p is None else p.atr_1min,
+                int(ind.OPEN_WINDOW_MIN),
+                float(ind.OPEN_DRIVE_ATR),
+                float(ind.OPEN_PROBE_ATR),
+                float(ind.OPEN_RETURN_TOL_ATR),
+                int(ind.OPEN_SETTLE_MIN),
+                int(ind.OPEN_AUCTION_CROSSES),
+                levels,
+                float(exe.CONTEXT_LEVEL_TOL_PTS),
+                c,
+                None if p is None else p.val,
+                None if p is None else p.vah,
+            )
+        self._net = net
+
+    # -- derived ----------------------------------------------------------------------------------
+
+    def _maturity(self) -> float | None:
+        return maturity(self.profile.total(), self.prior.trailing_full_vols if self.prior else [])
+
+    def profile_levels(self, price: float | None) -> dict[str, Any]:
+        ind = self.cfg.ind
+        flags: list[str] = []
+        pc = poc(self.profile, price, float(ind.POC_MIN_STRENGTH))
+        va = (
+            None
+            if pc is None
+            else value_area(self.profile, pc.key, float(ind.VA_PCT), int(ind.VA_STEP_BUCKETS), str(ind.VA_TIE_PREFER))
+        )
+        hvn, lvn = hvn_lvn_zones(self.profile, float(ind.HVN_MULT), float(ind.LVN_MULT))
+        mat = self._maturity()
+        sh = shape(
+            self.profile,
+            None if pc is None else pc.volume,
+            hvn,
+            lvn,
+            mat,
+            float(ind.PROFILE_MIN_MATURITY),
+            float(ind.SHAPE_TREND_POC_MAX),
+            float(ind.SHAPE_SKEW_MIN),
+        )
+        unc = self.profile.unclassified_pct()
+        quality_low = unc is not None and unc > float(ind.MAX_UNCLASSIFIED_PCT)
+        if quality_low:
+            flags.append("PROFILE_QUALITY_LOW")
+        if mat is None or mat < float(ind.PROFILE_MIN_MATURITY):
+            flags.append("PROFILE_DEVELOPING")
+        if pc is not None and pc.weak:
+            flags.append("POC_WEAK")
+        if pc is not None and pc.tie:
+            flags.append("POC_TIE")
+        null = quality_low or pc is None
+        return {
+            "poc": None if null or pc is None else pc.price,
+            "poc_strength": None if pc is None else pc.strength,
+            "vah": None if null or va is None else va.vah,
+            "val": None if null or va is None else va.val,
+            "maturity": mat,
+            "shape": sh.shape,
+            "shape_provisional": True,
+            "shape_inputs": {
+                "poc_share": sh.poc_share,
+                "skew": sh.skew,
+                "n_hvn": sh.n_hvn,
+                "lvn_between": sh.lvn_between,
+            },
+            "lvn_decision_price": sh.lvn_decision_price,
+            "hvn": [{"low": z.low, "high": z.high, "volume": z.volume} for z in hvn],
+            "lvn": [{"low": z.low, "high": z.high, "volume": z.volume} for z in lvn],
+            "unclassified_pct": unc,
+            "flags": flags,
+            "_poc_vol": None if pc is None else pc.volume,
+        }
+
+    def _rolling_profile(self, now_minute: int) -> Profile:
+        cut = now_minute - (int(self.cfg.ind.PROFILE_WINDOW_MIN) - 1) * NS_MIN
+        while self.prof_min and self.prof_min[0][0] < cut:
+            self.prof_min.popleft()
+        p = Profile(self.ptick)
+        for _, cells in self.prof_min:
+            for k, (b, s, u) in cells.items():
+                p.add_bucket(k, b, s, u)
+        return p
+
+    def anchors(self) -> list[Anchor]:
+        ind, p = self.cfg.ind, self.prior
+        out: list[Anchor] = []
+        if self.high is not None:
+            out.append(Anchor("SESSION_HIGH", self.high[1], self.high[0]))
+        if self.low is not None:
+            out.append(Anchor("SESSION_LOW", self.low[1], self.low[0]))
+        for kind in ("HIGH", "LOW"):
+            s = self.zz.last(kind)
+            if s is not None:
+                out.append(Anchor(f"SWING_{kind}", s.bar_ts, s.price))
+        if (
+            p is not None
+            and p.close is not None
+            and self.first_px is not None
+            and abs(self.first_px - p.close) >= float(ind.GAP_PTS)
+        ):
+            out.append(Anchor("GAP_OPEN", self.open_ns, self.first_px))
+        return out[: int(ind.MAX_ANCHORS)]
+
+    def auction(self, price: float | None, lv: Mapping[str, Any]) -> AuctionState:
+        ind, p = self.cfg.ind, self.prior
+        mat = lv["maturity"]
+        if mat is not None and mat >= float(ind.PROFILE_MIN_MATURITY):
+            return auction_state(
+                self.er,
+                self.er_p,
+                getattr(self, "_net", None),
+                lv["shape"],
+                price,
+                lv["val"],
+                lv["vah"],
+                mat,
+                float(ind.PROFILE_MIN_MATURITY),
+                float(ind.ER_IMBALANCE_PCTILE),
+                float(ind.ER_BALANCE_PCTILE),
+                lv["poc"],
+                None if p is None else p.poc,
+                lv["lvn_decision_price"],
+            )
+        return early_auction_state(
+            self.opening,
+            self.er,
+            self.er_p,
+            price,
+            None if p is None else p.val,
+            None if p is None else p.vah,
+            float(ind.ER_IMBALANCE_PCTILE),
+            float(ind.EARLY_PCTILE_BUMP),
+            lv["shape"],
+            mat,
+        )
+
+    # -- consumers ---------------------------------------------------------------------------------
+
+    def attach(self, ob: Any) -> None:
+        """Subscribe to an Orderbook Desk's classified prints and completed bars (§2)."""
+        ob.print_sinks.append(
+            lambda pr, ts: self.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value, ts)
+        )
+        ob.bar_sinks.append(
+            lambda b: self.on_bar_close(
+                b.bar_ts, b.open * self.tick, b.high * self.tick, b.low * self.tick, b.close * self.tick
+            )
+        )
+
+    def profile_input(self, now_ns: int) -> ProfileInput:
+        """The Orderbook Desk's §7.1 view of this desk's profile (it never computes one itself)."""
+        lv = self.profile_levels(self.last_px)
+        return ProfileInput(
+            ts_ns=now_ns,
+            poc=lv["poc"],
+            vah=lv["vah"],
+            val=lv["val"],
+            shape=lv["shape"],
+            hvn=tuple((z["low"], z["high"]) for z in lv["hvn"]),
+            lvn=tuple((z["low"], z["high"]) for z in lv["lvn"]),
+            vol_at={k * self.ptick: self.profile.vol(k) for k in self.profile.keys()},  # noqa: SIM118  (Profile.keys(), the contiguous range)
+            bucket=self.ptick,
+        )
+
+    # -- publication ------------------------------------------------------------------------------
+
+    def snapshot(self, now_ns: int) -> dict[str, Any]:
+        """The §9 contract. ``ts_input`` is the last contributing input, not the publication time."""
+        ind, p = self.cfg.ind, self.prior
+        price = self.last_px
+        ks = [float(k) for k in ind.BAND_MULTIPLES]
+        flags: list[str] = []
+        if self.last_print_ns == 0 or (now_ns - self.last_print_ns) / NS > float(ind.PRINTS_STALE_SEC):
+            flags.append("PRINTS_UNAVAILABLE")
+        if p is None:
+            flags.append("HISTORY_UNAVAILABLE")
+        s = self.session
+        v, sd = s.value(), s.std()
+        z = s.z(price)
+        rec = reconcile_atp(v, self.atp, s.w, self.feed_vol, float(ind.VWAP_DRIFT_WARN), float(ind.VWAP_DRIFT_FAIL))
+        if rec.flag:
+            flags.append(rec.flag)
+        if s.tier() in ("CANDLE", "MIXED"):
+            flags.append("CANDLE_TIER")
+        slope, slope_n = vwap_slope(self.vwap_at_close[-int(ind.VWAP_SLOPE_MIN) :], sd)
+        now_min = now_ns - now_ns % NS_MIN
+        cur = self.minutes.groups.get(now_min)
+        roll = self.rolling.value(now_min, cur)
+        lv = self.profile_levels(price)
+        flags += lv.pop("flags")
+        lv.pop("_poc_vol")
+        rp = self._rolling_profile(now_min)
+        rpc = poc(rp, price, float(ind.POC_MIN_STRENGTH))
+        rva = (
+            None
+            if rpc is None
+            else value_area(rp, rpc.key, float(ind.VA_PCT), int(ind.VA_STEP_BUCKETS), str(ind.VA_TIE_PREFER))
+        )
+        st = self.auction(price, lv)
+        self.state = st
+        anchored = []
+        for a in self.anchors():
+            acc = self.minutes.since(a.anchor_ts)
+            anchored.append(
+                {
+                    "label": a.label,
+                    "anchor_ts": _iso(a.anchor_ts),
+                    "anchor_price": a.anchor_price,
+                    "value": acc.value(),
+                    "tier": acc.tier(),
+                }
+            )
+        weekly = None
+        if p is not None and p.weekly is not None:
+            wk = p.weekly.copy()
+            wk.merge(s)
+            weekly = {"value": wk.value(), "tier": wk.tier()}
+        ib = ib_range([(b.ts_min, b.high, b.low) for b in self.bars], IB_WINDOW_MIN)
+        r1_idx = (_secs(R1_TIME) - _secs(self.session_open)) // 60 - 1  # the bar that closes at 09:45
+        r1_bar = next((b for b in self.bars if b.ts_min == r1_idx), None)
+        r1, r1_sig = r1_return(
+            None if p is None else p.close,
+            None if r1_bar is None else r1_bar.close,
+            [] if p is None else p.trailing_r1,
+            int(self.cfg.exe.NORM_CALIB_SESSIONS),
+        )
+        bars_per_session = max(1, round((_secs(self.session_close) - _secs(self.session_open)) / 60))
+        js = jump_stat(self.returns, lm_window(bars_per_session))
+        return {
+            "desk": "INDICATORS",
+            "ts_input": _iso(max(self.last_print_ns, self.feed_ts)) if self.last_print_ns else None,
+            "ts_published": _iso(now_ns),
+            "symbol": self.ticker,
+            "session_date": self.session_date.isoformat(),
+            "vwap": {
+                "session": {
+                    "value": v,
+                    "stddev": sd,
+                    "sigma": sd,
+                    "bands": s.bands(ks),
+                    "tier": s.tier(),
+                    "tick_volume_pct": s.tick_volume_pct(),
+                    "anchor_ts": _iso(self.open_ns),
+                    "position_at_snapshot": position(price, v, float(ind.VWAP_AT_PTS)),
+                    "distance_pts_at_snapshot": None if price is None or v is None else price - v,
+                    "z_at_snapshot": z,
+                    "snapshot_price": price,
+                    "slope": slope,
+                    "slope_norm": slope_n,
+                    "band_state": band_state(z, ks),
+                    "touched_2": self.touched_2,
+                    "touched_3": self.touched_3,
+                    "crosses_today": vwap_crosses(self.close_minus_vwap),
+                },
+                "rolling": {"minutes": int(ind.ROLLING_VWAP_MIN), "value": roll.value(), "tier": roll.tier()},
+                "previous_session": {
+                    "value": None if p is None else p.vwap,
+                    "tier": None if p is None else p.vwap_tier,
+                },
+                "weekly": weekly,
+                "anchored": anchored,
+                "atp_feed": self.atp,
+                "drift": rec.drift,
+                "volume_diff_pct": rec.volume_diff_pct,
+            },
+            "profile": {
+                "session": {
+                    **lv,
+                    "position_at_snapshot": _va_pos(price, lv["val"], lv["vah"]),
+                    "snapshot_price": price,
+                    "buckets": self.profile.buckets(),
+                    "tier": s.tier(),
+                    "source": self.profile.source,
+                    "bucket_size": self.ptick,
+                    "va_method": {
+                        "pct": float(ind.VA_PCT),
+                        "step_buckets": int(ind.VA_STEP_BUCKETS),
+                        "tie_prefer": str(ind.VA_TIE_PREFER),
+                    },
+                },
+                "rolling": {
+                    "minutes": int(ind.PROFILE_WINDOW_MIN),
+                    "poc": None if rpc is None else rpc.price,
+                    "vah": None if rva is None else rva.vah,
+                    "val": None if rva is None else rva.val,
+                },
+                "previous_session": None
+                if p is None
+                else {
+                    "poc": p.poc,
+                    "vah": p.vah,
+                    "val": p.val,
+                    "high": p.high,
+                    "low": p.low,
+                    "close": p.close,
+                },
+                "profile_vs_prior": profile_vs_prior(
+                    lv["poc"],
+                    lv["val"],
+                    lv["vah"],
+                    None if p is None else p.poc,
+                    None if p is None else p.val,
+                    None if p is None else p.vah,
+                    self.ptick,
+                    float(ind.PROFILE_COMPARE_OVERLAP_PCT),
+                ),
+                "naked_pocs": self.naked.published(price),
+                "unclassified_pct": lv["unclassified_pct"],
+            },
+            "auction": {
+                "auction_state": st.state,
+                "state_source": st.state_source,
+                "er": st.er,
+                "er_pctile": st.er_pctile,
+                "profile_shape": st.profile_shape,
+                "maturity": st.maturity,
+                "value_migration_pts": st.value_migration_pts,
+                "lvn_decision_price": st.lvn_decision_price,
+                "opening_type": None if self.opening is None else self.opening.kind,
+                "opening_direction": None if self.opening is None else self.opening.direction,
+                "opening_type_provisional": True,
+            },
+            "registry_fields": {
+                "ib_high": None if ib is None else ib[0],
+                "ib_low": None if ib is None else ib[1],
+                "r1_return": r1,
+                "r1_sigma": r1_sig,
+                "jump_stat": js,
+                "jump_n": bars_per_session,
+            },
+            "quality": {
+                "flags": sorted(set(flags + list(st.flags))),
+                "degraded": bool(set(flags) - {"PROFILE_DEVELOPING"}),
+                "inputs_ok": {
+                    "prints": "PRINTS_UNAVAILABLE" not in flags,
+                    "history": p is not None,
+                    "feed": self.atp is not None,
+                },
+            },
+            "spec_gaps": self.spec_gaps(),
+        }
+
+    def spec_gaps(self) -> list[str]:
+        gaps = []
+        if self.cfg.ind.BOUNDARY_SEC is None:
+            gaps.append("BOUNDARY_SEC (SESSION_BOUNDARY flag)")
+        if self.atr_1min is None:
+            gaps.append("opt.ATR_PERIOD (ER guards: auction_state UNDEFINED)")
+        return gaps
+
+
+def _va_pos(price: float | None, val: float | None, vah: float | None) -> str | None:
+    if price is None or val is None or vah is None:
+        return None
+    return "ABOVE_VA" if price > vah else "BELOW_VA" if price < val else "INSIDE_VA"
+
+
+def _iso(ns: int) -> str:
+    return dt.datetime.fromtimestamp(ns / NS, tz=IST).isoformat(timespec="milliseconds")
+
+
+def _secs(t: dt.time) -> int:
+    return t.hour * 3600 + t.minute * 60 + t.second
