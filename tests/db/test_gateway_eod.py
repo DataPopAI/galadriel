@@ -10,6 +10,7 @@ import psycopg
 import pytest
 
 from gateway.eod import eod, latest_session
+from shared.config import startup
 from tests.db.test_ind_archive import seed_candles, weekdays
 from tests.db.test_migrations import _wipe
 from tools import ind_backfill, migrate
@@ -47,5 +48,15 @@ def test_latest_session_bars_and_indicators(db: psycopg.Connection) -> None:
     assert [p["session_date"] for p in out["previous"]] == [d.isoformat() for d in reversed(days[:-1])]
     assert out["options"] == {"snapshot_ts": None, "rows": []}
     assert out["journal"] == []
+    full = eod(db, None, startup())
+    assert len(full["vwap_curve"]["values"]) == 385
+    assert full["vwap_curve"]["tier"] == "CANDLE"
+    assert full["vwap_curve"]["values"][-1] is not None
+    assert full["levels"]  # POC/VAH/VAL/VWAP/high/low + previous-day levels, merged into zones
+    z = full["levels"][0]
+    assert z["role"] in ("SUPPORT", "RESISTANCE")
+    assert z["sources"]
+    assert full["bubbles"] == []  # no footprint archived for candle-only sessions
+    assert full["ladder"] == []
     older = eod(db, days[0])
     assert older["session"]["date"] == days[0].isoformat()

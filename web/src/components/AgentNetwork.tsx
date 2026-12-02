@@ -27,18 +27,13 @@ const EDGES: readonly [string, string][] = [
   ["Execution", "Memory"],
 ];
 
-function ring(h: DeskHealth | undefined): string {
-  if (!h) return "grey";
-  switch (h.status) {
-    case "OK":
-      return "green blink";
-    case "FAULT":
-      return "red blink";
-    case "DEGRADED":
-      return "amber";
-    case "IDLE":
-      return "grey";
-  }
+/** Owner request 2026-12-02: green blinks while the session is live and the desks are working
+ * (rung ACCUMULATING / ARMED / TRADING); otherwise the green stays lit, steady. Faults keep red/amber. */
+const WORKING: ReadonlySet<Rung> = new Set<Rung>(["ACCUMULATING", "ARMED", "TRADING"]);
+function ring(h: DeskHealth | undefined, working: boolean): string {
+  if (h?.status === "FAULT") return "red blink";
+  if (h?.status === "DEGRADED") return "amber";
+  return working ? "green blink" : "green";
 }
 
 export function AgentNetwork({
@@ -71,7 +66,7 @@ export function AgentNetwork({
         ))}
       </svg>
       {NODES.map((n) => (
-        <div key={n.id} className={`node ${ring(desks?.[n.id])}`} style={{ left: `${String(n.x * 100)}%`, top: `${String(n.y * 100)}%` }}>
+        <div key={n.id} className={`node ${ring(desks?.[n.id], WORKING.has(rung))}`} style={{ left: `${String(n.x * 100)}%`, top: `${String(n.y * 100)}%` }}>
           <span>{n.id}</span>
         </div>
       ))}

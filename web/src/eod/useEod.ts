@@ -69,6 +69,21 @@ export interface Eod {
   readonly journal: readonly JournalRow[];
   readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
   readonly settings?: Readonly<Record<string, readonly { key: string; value: unknown }[]>>;
+  readonly vwap_curve?: { readonly tier: string; readonly method: string; readonly values: readonly (number | null)[] };
+  readonly levels?: readonly EodZone[];
+  readonly bubbles?: readonly { t: string; price: number; side: string; vol: number }[];
+  readonly ladder?: readonly { price: number; bought: number; sold: number; uncl: number }[];
+  readonly display?: { readonly show_bubbles: boolean; readonly show_cluster_zones: boolean };
+}
+/** One merged support/resistance zone (Options §4.10 scoring over archived levels). */
+export interface EodZone {
+  readonly low: number;
+  readonly high: number;
+  readonly role: string;
+  readonly strength: number;
+  readonly class: string;
+  readonly sources: readonly string[];
+  readonly families: readonly string[];
 }
 
 export function useEod(): { eod: Eod | null; error: string | null } {

@@ -534,8 +534,8 @@ ob:
   ROWS_PER_SIDE: {value: 11, unit: count, src: "OB §4, §14"}
   R_MAX: {value: 14, unit: count, src: "OB §6.6.3, §6.6.8"}
   R_MIN: {value: 3, unit: min, src: "OB §6.6.3, §6.6.8"}
-  SHOW_BUBBLES: {value: false, unit: bool, src: "UI_SPEC §1.1: trade bubbles off by default, one toggle"}
-  SHOW_CLUSTER_ZONES: {value: false, unit: bool, src: "UI_SPEC §1.1: cluster zones off by default, one toggle"}
+  SHOW_BUBBLES: {value: true, unit: bool, src: "UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02 (bubbles at major levels)"}
+  SHOW_CLUSTER_ZONES: {value: true, unit: bool, src: "UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02"}
   SHOW_LEVEL_ZONES: {value: true, unit: bool, src: "OB §6.7.7"}
   SLICE_CV_MAX: {value: 0.25, unit: ratio, src: "OB §9.4, §14"}
   SLICE_MIN_PRINTS: {value: 5, unit: count, src: "OB §9.4, §14"}

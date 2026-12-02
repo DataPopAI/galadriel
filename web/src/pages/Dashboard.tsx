@@ -1,5 +1,6 @@
 import type { Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
+import { EodLadder } from "../eod/EodLadder";
 import { EodChart } from "../eod/EodChart";
 import { num, type Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
@@ -80,7 +81,7 @@ export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: 
           ) : (
             <>
               <EodBanner eod={eod} error={eodError} />
-              {eod?.session ? <EodChart eod={eod} /> : null}
+              {eod?.session ? <EodChart key={`${eod.session.date}-${String(eod.bars.length)}`} eod={eod} /> : null}
             </>
           )}
         </div>
@@ -107,8 +108,7 @@ export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: 
                 <div>VWAP {num(eod?.indicators?.vwap)} · σ {num(eod?.indicators?.vwap_stddev)}</div>
                 <div>High {num(eod?.indicators?.high)} · Low {num(eod?.indicators?.low)} · Close {num(eod?.indicators?.close)}</div>
                 <div>Volume {num(eod?.indicators?.total_volume, 0)} · tier {eod?.indicators?.tier ?? "—"}</div>
-                <b>Naked POCs</b>
-                {(eod?.naked_pocs ?? []).length === 0 ? <div className="muted">none</div> : eod?.naked_pocs.map((n) => <div key={n.origin}>{num(n.price)} <span className="muted">({n.origin})</span></div>)}
+                <EodLadder eod={eod} />
               </div>
             )}
           </div>

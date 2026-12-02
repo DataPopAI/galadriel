@@ -542,8 +542,8 @@ class OrderbookConfig(_Desk):
     ROWS_PER_SIDE: int  # set; OB §4, §14
     R_MAX: int  # set; OB §6.6.3, §6.6.8
     R_MIN: int  # set; OB §6.6.3, §6.6.8
-    SHOW_BUBBLES: bool  # set; UI_SPEC §1.1: trade bubbles off by default, one toggle
-    SHOW_CLUSTER_ZONES: bool  # set; UI_SPEC §1.1: cluster zones off by default, one toggle
+    SHOW_BUBBLES: bool  # set; UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02 (bubbles at major levels)
+    SHOW_CLUSTER_ZONES: bool  # set; UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02
     SHOW_LEVEL_ZONES: bool  # set; OB §6.7.7
     SHOW_TRAP_ZONES: bool  # set; OB §6.7.8
     SLICE_CV_MAX: float  # set; OB §9.4, §14

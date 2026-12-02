@@ -46,7 +46,7 @@ def latest_session(conn: psycopg.Connection[Any]) -> dt.date | None:
     return None if not row else row[0]
 
 
-def eod(conn: psycopg.Connection[Any], day: dt.date | None = None) -> dict[str, Any]:
+def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = None) -> dict[str, Any]:
     day = day or latest_session(conn)
     if day is None:
         return {"session": None, "reason": "no archived session yet"}
@@ -135,7 +135,21 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None) -> dict[str, 
         """SELECT DISTINCT ON (test_id) test_id, run_at, sessions, verdict, window_from, window_to
            FROM galadriel.retrospective_results ORDER BY test_id, run_at DESC"""
     ).fetchall()
+    extra: dict[str, Any] = {}
+    if cfg is not None:
+        method = str(cfg.ind.CANDLE_VWAP_PRICE)
+        extra = {
+            "vwap_curve": {"tier": "CANDLE", "method": method, "values": vwap_curve(out_bars, method)},
+            "levels": level_zones(conn, day, today_ind, ind[1:], prof, cfg),
+            "bubbles": bubbles(conn, day, float(cfg.ob.BUBBLE_MIN_PCTILE)),
+            "ladder": ladder(conn, day),
+            "display": {
+                "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
+                "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
+            },
+        }
     return {
+        **extra,
         "session": {
             "date": day.isoformat(),
             "type": bars[0][6] if bars else None,
@@ -173,3 +187,134 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None) -> dict[str, 
             for t, r, n, v, a, b in research
         ],
     }
+
+
+# --- derived views, each computed by the desks' own tested functions -----------------------------
+
+
+def vwap_curve(bars: list[dict[str, Any]], method: str) -> list[float | None]:
+    """Session VWAP minute by minute from the 1-minute candles (Indicators §4.4 CANDLE tier: each bar
+    at its ``CANDLE_VWAP_PRICE`` stand-in). Labelled as an approximation; the archived exact (PRINTS)
+    session value is published beside it."""
+    from engine.ind.vwap import candle_price  # noqa: PLC0415
+
+    pv = v = 0.0
+    out: list[float | None] = []
+    for b in bars:
+        vol = b.get("v") or 0.0
+        if vol > 0:
+            pv += candle_price(method, b["o"], b["h"], b["l"], b["c"]) * vol
+            v += vol
+        out.append(None if v == 0 else round(pv / v, 2))
+    return out
+
+
+def level_zones(  # noqa: PLR0917
+    conn: psycopg.Connection[Any],
+    day: dt.date,
+    ind: dict[str, Any] | None,
+    prev: list[dict[str, Any]],
+    profile_rows: list[tuple[Any, ...]],
+    cfg: Any,
+) -> list[dict[str, Any]]:
+    """Support/resistance zones from every price-derived source the archive holds, merged by the
+    Options Desk's own ``publish`` (§4.10: within LEVEL_MERGE_PTS one zone, every source listed).
+    Option-chain sources (OI walls, GEX, IV walls) join automatically once chain snapshots are stored;
+    without them strengths are proximity + confluence only, so zones are returned ranked, all of them."""
+    from engine.ind.profile import Profile, hvn_lvn_zones  # noqa: PLC0415
+    from engine.opt.levels import ExternalLevel, publish  # noqa: PLC0415
+
+    ext: list[Any] = []
+
+    def add(price: Any, family: str, source: str) -> None:
+        if price is not None:
+            ext.append(ExternalLevel(float(price), family, f"{source}_{float(price):g}"))
+
+    if ind:
+        add(ind.get("poc"), "PROFILE", "POC")
+        add(ind.get("vah"), "PROFILE", "VAH")
+        add(ind.get("val"), "PROFILE", "VAL")
+        add(ind.get("vwap"), "PROFILE", "VWAP")
+        add(ind.get("high"), "PROFILE", "SESSION_HIGH")
+        add(ind.get("low"), "PROFILE", "SESSION_LOW")
+    if prev:
+        p = prev[0]
+        for k, name in (("poc", "PD_POC"), ("vah", "PD_VAH"), ("val", "PD_VAL"), ("high", "PDH"), ("low", "PDL"),
+                        ("close", "PDC")):  # fmt: skip
+            add(p.get(k), "PROFILE", name)
+    for (price,) in conn.execute(
+        "SELECT price FROM galadriel.naked_pocs WHERE status = 'NAKED' AND origin_date < %s", (day,)
+    ).fetchall():
+        add(price, "PROFILE", "NAKED_POC")
+    for side, price in conn.execute(
+        "SELECT side, price FROM galadriel.unfinished_auctions WHERE status = 'OPEN' AND session_date <= %s", (day,)
+    ).fetchall():
+        add(price, "FOOTPRINT", f"UNFINISHED_{side}")
+    for side, lo, hi in conn.execute(
+        "SELECT side, lo, hi FROM galadriel.cluster_zones "
+        "WHERE state IN ('ACTIVE', 'TESTED') AND created_session <= %s",
+        (day,),
+    ).fetchall():
+        add((float(lo) + float(hi)) / 2, "FOOTPRINT", f"CLUSTER_{str(side).upper()}")
+    if profile_rows:
+        tick = float(cfg.ind.PROFILE_TICK)
+        prof = Profile(tick)
+        for price, buy, sell, uncl in profile_rows:
+            prof.add_bucket(prof.key(float(price)), float(buy), float(sell), float(uncl))
+        hvn, _lvn = hvn_lvn_zones(prof, float(cfg.ind.HVN_MULT), float(cfg.ind.LVN_MULT))
+        for n in hvn:
+            add((n.low + n.high) / 2, "PROFILE", "HVN")
+    ref = None if not ind else ind.get("close")
+    if ref is None or not ext:
+        return []
+    o = cfg.opt
+    _pub, scored = publish([], ext, float(ref), dict(o.LEVEL_STRENGTH_WEIGHTS), False, float(o.PROXIMITY_DECAY_PTS),
+                           int(o.CONFLUENCE_CAP), float(o.LEVEL_MERGE_PTS), float(o.LEVEL_MIN_STRENGTH),
+                           float(o.LEVEL_MAJOR_STRENGTH), int(o.MAX_PUBLISHED_LEVELS), {})  # fmt: skip
+    return [
+        {
+            "low": z.zone_low,
+            "high": z.zone_high,
+            "role": z.role,
+            "strength": round(z.strength, 3),
+            "class": z.klass,
+            "sources": z.sources,
+            "families": z.families,
+        }
+        for z in sorted(scored, key=lambda z: -z.strength)
+    ]
+
+
+def bubbles(conn: psycopg.Connection[Any], day: dt.date, min_pctile: float) -> list[dict[str, Any]]:
+    """Orderbook §6.6.3: footprint cells at or above BUBBLE_MIN_PCTILE of the session's per-bucket-per-bar
+    classified volumes; side = the dominant aggressor; an exactly balanced cell is not a bubble."""
+    import bisect  # noqa: PLC0415
+
+    cells = conn.execute(
+        "SELECT bar_ts, price, buy_vol, sell_vol FROM galadriel.footprint_1m WHERE session_date = %s", (day,)
+    ).fetchall()
+    vols = sorted(float(b) + float(s) for _, _, b, s in cells if float(b) + float(s) > 0)
+    if not vols:
+        return []
+    out = []
+    for ts, price, b, s in cells:
+        v = float(b) + float(s)
+        if v <= 0 or b == s:
+            continue
+        rank = 100.0 * bisect.bisect_left(vols, v) / len(vols)
+        if rank >= min_pctile:
+            out.append({"t": ts.isoformat(), "price": float(price), "side": "BUY" if b > s else "SELL", "vol": v})
+    return out
+
+
+def ladder(conn: psycopg.Connection[Any], day: dt.date) -> list[dict[str, Any]]:
+    """The day's EXECUTED volume per 5-point row (bought at the ask / sold at the bid / unclassified),
+    from the archived footprint. Resting depth is live-only and is not archived, so it is not shown."""
+    return [
+        {"price": float(p), "bought": float(b), "sold": float(s), "uncl": float(u)}
+        for p, b, s, u in conn.execute(
+            "SELECT price, sum(buy_vol), sum(sell_vol), sum(unclassified_vol) FROM galadriel.footprint_1m "
+            "WHERE session_date = %s GROUP BY price ORDER BY price DESC",
+            (day,),
+        ).fetchall()
+    ]

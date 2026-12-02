@@ -237,8 +237,9 @@ def api_eod(request: Request, date: str = Query(default="")) -> Response:
     from shared.config import startup  # noqa: PLC0415
 
     with psycopg.connect(_dsn(), autocommit=True) as conn:
-        body = eod(conn, day)
-    body["settings"] = settings_view(startup())
+        cfg = startup()
+        body = eod(conn, day, cfg)
+    body["settings"] = settings_view(cfg)
     return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
 
 
