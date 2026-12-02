@@ -35,7 +35,13 @@ WAL_TABLES = frozenset(
         "api_budget_log",
         "preparation_report",
         "telegram_outbox",
+        "trade_log_close",  # not a table: the one UPDATE the writer performs (closes an open trade_log row)
     }
+)
+# trade_log_close may set only these columns, and only on a row that is still open (exit_ts IS NULL);
+# the trade_log_guard trigger then freezes it (Memory §4.6).
+CLOSE_COLUMNS = frozenset(
+    {"exit_ts", "exit_price", "exit_trigger", "fees", "slippage", "gross_pnl", "net_pnl", "r_multiple"}
 )
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -117,6 +123,20 @@ class WalWriter:
                         (rec.wal_id, rec.table),
                     ).fetchone()
                     if claimed is None:
+                        continue
+                    if rec.table == "trade_log_close":
+                        sets = [c for c in cols if c in CLOSE_COLUMNS]
+                        if set(cols) - CLOSE_COLUMNS - {"trade_id", "mode"} or not sets:
+                            raise ValueError(f"WAL {rec.wal_id}: trade_log_close may set only {sorted(CLOSE_COLUMNS)}")
+                        upd = sql.SQL(
+                            "UPDATE galadriel.trade_log SET {} WHERE trade_id = %s AND mode = %s AND exit_ts IS NULL"
+                        ).format(sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in sets))
+                        cur = conn.execute(
+                            upd, [*[_adapt(rec.row[c]) for c in sets], rec.row["trade_id"], rec.row["mode"]]
+                        )
+                        if cur.rowcount != 1:
+                            raise ValueError(f"WAL {rec.wal_id}: no open trade {rec.row['trade_id']} to close")
+                        written += 1
                         continue
                     stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({})").format(
                         sql.Identifier(rec.table),
