@@ -169,3 +169,13 @@ def test_7_late_start_is_mixed_with_accurate_tick_share_and_no_profile() -> None
     assert "PROFILE_QUALITY_LOW" in snap["quality"]["flags"]
     assert "CANDLE_TIER" in snap["quality"]["flags"]
     assert len(d.bars) == 30
+
+
+def test_27_profile_tick_is_decoupled_from_the_ladder_bucket() -> None:
+    """No code path reads the Orderbook ladder BUCKET to set PROFILE_TICK, or the reverse (§5.1.1)."""
+    for f in (ROOT / "engine" / "ind").glob("*.py"):
+        assert "BUCKET" not in f.read_text(encoding="utf-8").replace("BUCKET_RETENTION", ""), f.name
+    cfg = startup()
+    d = IndicatorsDesk(cfg, "X", 0.1, DAY, dt.time(9, 15), dt.time(15, 40))
+    assert d.ptick == float(cfg.ind.PROFILE_TICK)
+    assert "PROFILE_TICK" not in (ROOT / "engine" / "ob" / "rows.py").read_text(encoding="utf-8")
