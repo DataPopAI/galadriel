@@ -34,7 +34,8 @@ def strat(d: dict[str, Any]) -> None:
         st = ",".join(f"{k}:{n}" for k, n in v["trigger"].items())
         print(f"  {sid[:28]:28} {st[:60]:60} fired={v['fired']} miss={list(v['missing'])[:3]}")
     print(
-        f"  bad statuses: {sorted(bad_status) or 'none'}; NOT_BUILT fields outside the register: {sorted(unlisted) or 'none'}"
+        f"  bad statuses: {sorted(bad_status) or 'none'}; "
+        f"NOT_BUILT fields outside the register: {sorted(unlisted) or 'none'}"
     )
     groups: dict[tuple[Any, ...], list[str]] = {}
     for c in d["candidate_list"]:
