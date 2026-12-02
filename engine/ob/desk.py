@@ -297,7 +297,7 @@ class OrderbookDesk:
                 )
         age = (
             None
-            if self.book.last_update_ns == 0 or self.book.resync_pending
+            if self.book.last_update_ns == 0 or not self.book.top_valid()
             else (local_ns - self.book.last_update_ns) / 1e6
         )
         pr = self.classifier.classify(

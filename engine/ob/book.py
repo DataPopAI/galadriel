@@ -182,6 +182,17 @@ class Book:
 
     # -- reads ---------------------------------------------------------------------------------------
 
+    def top_valid(self) -> bool:
+        """Best bid and best ask are exact: no gap pending, or both level-0 prices rewritten since it.
+
+        A missed diff can only have set fields, so level 0's price, once rewritten after the gap, is the
+        current best price even while deeper fields await their heal — enough for trade classification."""
+        if not self.resync_pending:
+            return True
+        if not self.gap_since_ns:  # never had a snapshot: nothing is known to be exact
+            return False
+        return ("BID", 0, "price") not in self.unhealed and ("ASK", 0, "price") not in self.unhealed
+
     def live_bids(self) -> list[_Slot]:
         return [s for s in self.bids if s.live()]
 

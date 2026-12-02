@@ -704,3 +704,26 @@ def test_sequence_gap_heals_once_every_field_is_rewritten() -> None:
     assert not b.resync_pending
     assert b.heals == 2
     assert b.heal_ms[-1] == (50 - 30) / 1e6
+
+
+def test_top_of_book_is_valid_for_classification_once_level0_prices_are_rewritten() -> None:
+    from engine.ob.book import N_LEVELS, Book
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    b = Book("F", 0.1)
+    assert not b.top_valid()  # no snapshot yet
+    lv = tuple(
+        LevelUpdate(sd, k, (260000 + (k + 1) * (1 if sd == "ASK" else -1)) * 10, 65, 3)
+        for sd in ("BID", "ASK")
+        for k in range(N_LEVELS)
+    )
+    b.apply(DepthUpdate("F", True, 1, 1, None, None, lv), 0)
+    assert b.top_valid()
+    qty_only = (LevelUpdate("BID", 0, None, 130, None), LevelUpdate("ASK", 0, None, 130, None))
+    b.apply(DepthUpdate("F", False, 3, 1, None, None, qty_only), 10)  # gap, prices not rewritten
+    assert b.resync_pending
+    assert not b.top_valid()
+    top = (LevelUpdate("BID", 0, 2599990, None, None), LevelUpdate("ASK", 0, 2600010, None, None))
+    b.apply(DepthUpdate("F", False, 4, 1, None, None, top), 20)
+    assert b.resync_pending  # deeper fields still unhealed
+    assert b.top_valid()

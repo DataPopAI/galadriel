@@ -102,6 +102,7 @@ def run(
     flags: collections.Counter[str] = collections.Counter()
     states: collections.Counter[str] = collections.Counter()
     sec_cost: dict[int, float] = collections.defaultdict(float)
+    sec_n: collections.Counter[int] = collections.Counter()
     quote_age_ms: list[float] = []
     decode_errors = 0
     n = 0
@@ -149,12 +150,16 @@ def run(
                     quote_age_ms.append((rec.local_ns - desk.book.last_update_ns) / 1e6)
                 desk.on_quote(msg, rec.local_ns, rec.exch_ns)
         sec_cost[rec.local_ns // 1_000_000_000] += time.perf_counter() - w0
+        sec_n[rec.local_ns // 1_000_000_000] += 1
     wall = time.perf_counter() - t_start
     # 10× replay backlog: each simulated second must be processed within 0.1 s of wall time
     lag = max_lag = 0.0
+    worst_at = None
     for s in sorted(sec_cost):
         lag = max(0.0, lag + sec_cost[s] - 0.1)
-        max_lag = max(max_lag, lag)
+        if lag > max_lag:
+            max_lag, worst_at = lag, s
+    costly = sorted(sec_cost.items(), key=lambda kv: -kv[1])[:8]
     q = desk.cvd.session_q
     total = sum(q.values()) + desk.cvd.session_uncl
     ages = sorted(quote_age_ms)
@@ -169,6 +174,8 @@ def run(
             "snapshots": sum(states.values()),
             "data_state": dict(states),
             "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
+            "max_lag_at_local_s": worst_at,
+            "costliest_seconds": [[k, round(v, 3), sec_n[k]] for k, v in costly],
             "max_snapshot_age_at_10x_ms": round(max_lag * 1000 + 1000 * max(sec_cost.values(), default=0) / 10, 1),
             "A1_tbt_seq_steps": {str(k): v for k, v in sorted(desk.book.seq_jumps.items())},
             "tbt_updates": desk.book.updates,
