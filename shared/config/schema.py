@@ -458,6 +458,8 @@ class OrderbookConfig(_Desk):
     CVD_WINDOW_SEC: int  # set; OB §5.2, §14
     DEFAULT_ON_LAYERS: tuple[Any, ...] | None  # spec_gap; OB §6.7.7
     DEGRADED_SCORE_BUMP: float  # set; OB §8.2, §14, §16
+    FAILED_AUCTION_MAX_MIN: int  # provisional; OB §6.7.8; orderflow_knowledge failed_auction
+    FAILED_AUCTION_MAX_VOL_PCTILE: int  # provisional; OB §6.7.8; orderflow_knowledge failed_auction (volume_beyond_pctile <= 40)
     FLIP_LOOKBACK_MIN: int  # set; OB §6.5.3c, §6.5.7; orderflow_knowledge v7 delta_flip_retest
     FLIP_MIN_DELTA_PCTILE: int  # provisional; OB §6.5.3c (FLIP_MIN_DELTA), §6.5.7; orderflow_knowledge v7 delta_flip_retest (60th percentile of per-level |delta|)
     FLOW_MIN_VOL: int | None  # spec_gap; OB §6.2, §14
@@ -490,10 +492,14 @@ class OrderbookConfig(_Desk):
     PERSIST_WINDOW_SEC: int  # set; OB §8.2, §14
     POC_MIG_BARS: int  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
     POC_MIG_MIN_MONO: float  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
+    POOL_BUFFER_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_pool
+    POOL_BUFFER_MIN_PTS: float  # set; OB §6.7.8; orderflow_knowledge liquidity_pool (pool_price = level +/- max(POOL_BUFFER_ATR * atr, 2))
+    POOL_MIN_SWING_PTS: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_pool
     PUBLISH_MS: int  # set; OB §2, §12.1, §14
     QUOTE_TRADE_SKEW_MS: int  # set; OB §5.1, §14
     RECENTER_EDGE_PCT: float  # set; OB §4, §14; FUNCTION_CATALOG §13
     RENDER_MS: int  # set; OB §11, §14
+    ROUND_NUMBER_STEP: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_pool (validate empirically before weighting)
     ROWS_PER_SIDE: int  # set; OB §4, §14
     R_MAX: int  # set; OB §6.6.3, §6.6.8
     R_MIN: int  # set; OB §6.6.3, §6.6.8
@@ -507,6 +513,10 @@ class OrderbookConfig(_Desk):
     STACK_MIN_ROWS: int  # set; OB §6.3, §6.5.6, §14
     STALE_MS: int  # set; OB §10.A.2, §10.A.5, §12.2, §14, §16
     SWEEP_LEVELS: int | None  # spec_gap; OB §9.4, §14
+    SWEEP_MAX_TIME_BEYOND_SEC: int  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
+    SWEEP_MIN_PENETRATION_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
+    SWEEP_MIN_REVERSAL_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_sweep
+    SWEEP_MIN_VOL_PCTILE: int  # set; OB §6.7.8; orderflow_knowledge liquidity_sweep
     SWEEP_WINDOW_MS: int | None  # spec_gap; OB §9.4, §14
     TRAP_DIST_FLOOR_PTS: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader
     TRAP_DIST_FROM_EXTREME_ATR: float  # provisional; OB §6.7.8; orderflow_knowledge trapped_trader

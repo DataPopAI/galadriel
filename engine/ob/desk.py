@@ -36,6 +36,7 @@ from engine.ob.levels import (
     magnet_weights,
     trapped_trader,
 )
+from engine.ob.liquidity import ExcursionTracker, LiquidityParams, liquidity_pools
 from engine.ob.pctile import Dist
 from engine.ob.rows import BigTagger, IcebergTracker, RowFlow
 from engine.ob.terminal import Terminal
@@ -101,6 +102,8 @@ class OrderbookDesk:
     prior: Mapping[str, list[float]] = field(default_factory=dict)  # §6.10 prior-session samples
     profile: ProfileInput | None = None
     atr_for_traps: float | None = None  # "current ATR": opt.ATR_PERIOD is a SPEC_GAP until set
+    pdh: float | None = None  # prior day's high/low, for liquidity pools (loaded at START)
+    pdl: float | None = None
 
     def __post_init__(self) -> None:
         ob, exe = self.cfg.ob, self.cfg.exe
@@ -154,6 +157,24 @@ class OrderbookDesk:
             {k: int(v) for k, v in (exe.MIN_BARS_CONTEXT or {}).items()},
         )
         self.traps = TrapBook(int(ob.TRAP_RELEASE_FADE_MIN) * NS_MIN, int(ob.MAX_TRAP_ZONES))
+        self.dist_bar_vol = Dist("bar_vol", n, prior=self.prior.get("bar_vol"))
+        self.bar_vol: dict[int, int] = {}
+        self.liq = ExcursionTracker(
+            LiquidityParams(
+                buffer_atr=float(ob.POOL_BUFFER_ATR),
+                buffer_min_pts=float(ob.POOL_BUFFER_MIN_PTS),
+                min_swing_pts=float(ob.POOL_MIN_SWING_PTS),
+                round_step=float(ob.ROUND_NUMBER_STEP),
+                sweep_pen_atr=float(ob.SWEEP_MIN_PENETRATION_ATR),
+                sweep_max_beyond_sec=float(ob.SWEEP_MAX_TIME_BEYOND_SEC),
+                sweep_rev_atr=float(ob.SWEEP_MIN_REVERSAL_ATR),
+                sweep_min_vol_pctile=float(ob.SWEEP_MIN_VOL_PCTILE),
+                sweep_confirm_bars=int((exe.MIN_BARS_CONTEXT or {})["liquidity_sweep"]),
+                fa_max_min=float(ob.FAILED_AUCTION_MAX_MIN),
+                fa_max_vol_pctile=float(ob.FAILED_AUCTION_MAX_VOL_PCTILE),
+            ),
+            self.tick,
+        )
         hold = ob.MAGNET_HOLD_SEC
         self.magnets = {
             s: MagnetSelector(s, float(ob.MAGNET_HYSTERESIS), None if hold is None else int(float(hold) * 1e9))
@@ -267,6 +288,7 @@ class OrderbookDesk:
         closed = self.fp.on_print(pr, bar_ts)
         if closed is not None:
             self._on_bar_close(closed)
+        self.liq.on_print(pr.price_ticks, pr.qty, trade_ns, self.fp.current.bar_ts if self.fp.current else bar_ts)
 
     def advance(self, now_ns: int) -> None:
         """Clock tick: expire windows; close the current bar once its minute has passed."""
@@ -332,8 +354,18 @@ class OrderbookDesk:
         )
         self.bubbles.extend(new_b)
         self.clusters.add_bar(b, new_b, self.bar_index)
-        # trap zones (trapped_trader; sweep and failed-auction sources join when those primitives are built)
-        new_traps = trapped_trader(
+        # trap zones: trapped_trader, liquidity_sweep and failed_auction (§6.7.8)
+        self.bar_vol[b.bar_ts] = b.volume
+        self.dist_bar_vol.add(b.volume)
+        liq_traps = self.liq.on_bar_close(
+            b.bar_ts, b.close, self.bar_index, self.atr_for_traps, self.bar_vol, self.dist_bar_vol.rank
+        )
+        self.liq.set_pools(
+            liquidity_pools(
+                self.zigzag.swings, self.pdh, self.pdl, b.close * self.tick, self.atr_for_traps, self.liq.p, self.tick
+            )
+        )
+        new_traps = liq_traps + trapped_trader(
             b,
             det.imbalances,
             self.bucket_ticks,
@@ -351,6 +383,11 @@ class OrderbookDesk:
                 )
         # development states: one observation per concept and band per bar
         fired: list[tuple[str, int]] = [("stacked_imbalance", lo) for _, lo, _ in det.stacked]
+        fired += [
+            ("liquidity_sweep", z.low if z.side == "TRAPPED_SELLERS" else z.high)
+            for z in liq_traps
+            if z.source == "liquidity_sweep"
+        ]
         if det.unfinished_high:
             fired.append(("unfinished_auction", b.high))
         if det.unfinished_low:

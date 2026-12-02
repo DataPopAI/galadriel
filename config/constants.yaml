@@ -512,6 +512,16 @@ ob:
   FOOTPRINT_MAX_BARS: {value: 60, unit: bars, src: "OB §6.5.5"}
   FOOTPRINT_TICK: {value: 5.0, unit: pts, src: "OB §6.5.1 (= PROFILE_TICK, asserted at startup)"}
   MAX_TRAP_ZONES: {value: 4, unit: count, src: "OB §6.7.8"}
+  FAILED_AUCTION_MAX_MIN: {value: 30, unit: min, status: provisional, src: "OB §6.7.8; orderflow_knowledge failed_auction"}
+  FAILED_AUCTION_MAX_VOL_PCTILE: {value: 40, unit: pctile, status: provisional, src: "OB §6.7.8; orderflow_knowledge failed_auction (volume_beyond_pctile <= 40)"}
+  POOL_BUFFER_ATR: {value: 0.1, unit: ratio, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_pool"}
+  POOL_BUFFER_MIN_PTS: {value: 2, unit: pts, src: "OB §6.7.8; orderflow_knowledge liquidity_pool (pool_price = level +/- max(POOL_BUFFER_ATR * atr, 2))"}
+  POOL_MIN_SWING_PTS: {value: 20, unit: pts, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_pool"}
+  ROUND_NUMBER_STEP: {value: 100, unit: pts, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_pool (validate empirically before weighting)"}
+  SWEEP_MAX_TIME_BEYOND_SEC: {value: 180, unit: s, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_sweep"}
+  SWEEP_MIN_PENETRATION_ATR: {value: 0.1, unit: ratio, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_sweep"}
+  SWEEP_MIN_REVERSAL_ATR: {value: 0.3, unit: ratio, status: provisional, src: "OB §6.7.8; orderflow_knowledge liquidity_sweep"}
+  SWEEP_MIN_VOL_PCTILE: {value: 80, unit: pctile, src: "OB §6.7.8; orderflow_knowledge liquidity_sweep"}
   POC_MIG_BARS: {value: 10, unit: bars, src: "OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration"}
   POC_MIG_MIN_MONO: {value: 0.7, unit: ratio, src: "OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration"}
   SHOW_TRAP_ZONES: {value: true, unit: bool, src: "OB §6.7.8"}

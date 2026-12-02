@@ -22,7 +22,7 @@ from engine.plumbing.clock import IST
 __all__ = ["OB_CALC_VERSION", "SAMPLE_NAMES", "load_prior_samples", "session_type_for", "write_session"]
 
 OB_CALC_VERSION = 1
-SAMPLE_NAMES = ("fp_cell_vol", "fp_native_side_vol", "fp_cell_abs_delta")
+SAMPLE_NAMES = ("fp_cell_vol", "fp_native_side_vol", "fp_cell_abs_delta", "bar_vol")
 
 
 def _ts(ns: int) -> dt.datetime:
@@ -110,7 +110,11 @@ def write_session(conn: psycopg.Connection[Any], desk: OrderbookDesk, session_ty
             cz,
         )
         counts["cluster_zones"] = len(cz)
-        dists = {d.name: d for d in (desk.fp.dist_cell_vol, desk.fp.dist_native_vol, desk.fp.dist_cell_absdelta) if d}
+        dists = {
+            d.name: d
+            for d in (desk.fp.dist_cell_vol, desk.fp.dist_native_vol, desk.fp.dist_cell_absdelta, desk.dist_bar_vol)
+            if d
+        }
         cur.executemany(
             "INSERT INTO galadriel.ob_session_samples (symbol, session_date, session_type, name, n, samples, "
             "calc_version) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
