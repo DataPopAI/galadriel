@@ -4,7 +4,8 @@
 
 Replays the futures quotes of the data stream only and compares, every minute, the feed ``atp`` with:
   * derived   — Σ Δvol·ltp / Σ Δvol from the first quote (what the desk does);
-  * seeded    — the same, seeded with the first quote's cumulative volume at its ``atp``;
+  * seeded    — the same, but the session's first volume increment priced at the feed ``atp`` (the
+                quote carrying it can hold a stale ``ltp``);
   * mid_px    — Δvol priced at the mean of the previous and current ``ltp`` (conflation check).
 Also reports the first quote (time, cumulative volume) and volume regressions or jumps.
 """
@@ -28,6 +29,7 @@ def main() -> int:
     first = None
     pv = v = pv_mid = 0.0
     seed_pv = seed_v = 0.0
+    first_dv_pv: float | None = None
     prev_vol = prev_ltp = None
     rows: list[dict[str, object]] = []
     jumps: list[tuple[int, float]] = []
@@ -45,18 +47,20 @@ def main() -> int:
         vol, ltp = float(vol), float(ltp)
         if first is None:
             first = {"local_ns": rec.local_ns, "vol": vol, "ltp": ltp, "atp": atp}
-            if atp:
-                seed_pv, seed_v = vol * float(atp), vol
             prev_vol, prev_ltp = vol, ltp
             next_min = rec.local_ns - rec.local_ns % 60_000_000_000 + 60_000_000_000
             continue
         dv = vol - (prev_vol or 0.0)
+        if dv > 0 and not seed_v and atp:
+            seed_pv, seed_v = dv * float(atp), dv  # first volume of the session, priced at the feed ATP
         if dv < 0:
             regress += 1
         elif dv > 0:
             pv += dv * ltp
             v += dv
             pv_mid += dv * (ltp + (prev_ltp or ltp)) / 2
+            if first_dv_pv is None:
+                first_dv_pv = dv * ltp
             if dv > 200_000:
                 jumps.append((rec.local_ns, dv))
         prev_vol, prev_ltp = max(vol, prev_vol or 0.0), ltp
@@ -67,7 +71,7 @@ def main() -> int:
                     "t": rec.local_ns,
                     "atp": a,
                     "derived": round(pv / v - a, 3),
-                    "seeded": round((pv + seed_pv) / (v + seed_v) - a, 3),
+                    "seeded": round((pv - (first_dv_pv or 0.0) + seed_pv) / v - a, 3) if seed_v else None,
                     "mid_px": round(pv_mid / v - a, 3),
                     "vol_seen": v,
                     "vol_feed": vol,
@@ -76,7 +80,7 @@ def main() -> int:
             next_min += 60_000_000_000
 
     def q(key: str) -> list[float]:
-        s = sorted(abs(float(r[key])) for r in rows)  # type: ignore[arg-type]
+        s = sorted(abs(float(r[key])) for r in rows if r[key] is not None)  # type: ignore[arg-type]
         return [s[int(f * (len(s) - 1))] for f in (0.5, 0.9, 1.0)] if s else []
 
     print(
