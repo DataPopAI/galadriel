@@ -62,6 +62,9 @@ class Print:
     qty: int
     side: Side | None  # None = UNCLASSIFIED: excluded from delta, counted in unclassified_qty
     quality: Quality | None
+    # the pre-open call auction block: volume with no aggressor by construction — counted in price and
+    # volume (footprint bar, profile, VWAP) but never as UNCLASSIFIED and never in CVD/flow windows
+    auction: bool = False
 
     @property
     def delta(self) -> int:
@@ -236,6 +239,8 @@ class CvdState:
         return self._flow_win
 
     def on_print(self, p: Print) -> None:
+        if p.auction:
+            return
         self.session_cvd += p.delta
         if p.side is Side.BUY:
             self.session_buy += p.qty

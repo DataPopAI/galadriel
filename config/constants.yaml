@@ -309,6 +309,7 @@ ind:
   PRIOR_PROFILE_ALPHA: {value: 0.45, unit: ratio, src: "IND §6.5"}
   PROFILE_COMPARE_OVERLAP_PCT: {value: 0.2, unit: frac, src: "IND §6.5; FUNCTION_CATALOG §12.1"}
   PROFILE_MIN_MATURITY: {value: 0.25, unit: ratio, src: "IND §5.5.1, §5.6, §6.7.2, §12"}
+  PROFILE_MIN_VOL_COVERAGE: {value: 0.98, unit: frac, status: provisional, src: "IND §5.8 (amended 2026-12-02): POC/VAH/VAL need volume at price, not aggressor side; profile volume / feed vol_traded_today. 0.98 tolerates rounding and a late first quote; 2026-12-02 replay after the pre-open fix ≈ 1.00"}
   PROFILE_TICK: {value: 5.0, unit: ratio, src: "IND §5.1, §5.1.1, §6.5, §8.10, §12, §13, §14.A"}
   PROFILE_WINDOW_MIN: {value: 60, unit: min, src: "IND §5.1, §12"}
   PUBLISH_SEC: {value: 2, unit: s, src: "IND §3, §9, §12"}

@@ -293,7 +293,8 @@ class OrderbookDesk:
             block = self.deriver.opening_block(rp, msg.get("avg_trade_price"))
             if block is not None:  # the pre-open auction: one print, no aggressor side
                 self._fold_print(
-                    Print(block.local_ns, block.exch_ns, block.price_ticks, block.qty, None, None), trade_ns
+                    Print(block.local_ns, block.exch_ns, block.price_ticks, block.qty, None, None, auction=True),
+                    trade_ns,
                 )
         age = (
             None
@@ -307,8 +308,9 @@ class OrderbookDesk:
         self._fold_print(pr, trade_ns)
 
     def _fold_print(self, pr: Print, trade_ns: int) -> None:
-        self.cvd.on_print(pr)
-        self.rowflow.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value)
+        self.cvd.on_print(pr)  # skips the auction block itself
+        if not pr.auction:  # an auction fill is not executed resting depth at a ladder row
+            self.rowflow.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value)
         bar_ts = trade_ns - trade_ns % NS_MIN
         if self.fp.current is not None and bar_ts < self.fp.current.bar_ts:
             bar_ts = self.fp.current.bar_ts  # a late-stamped push never reopens a closed minute
@@ -317,7 +319,8 @@ class OrderbookDesk:
             self._on_bar_close(closed)
         for sink in self.print_sinks:
             sink(pr, trade_ns)
-        self.liq.on_print(pr.price_ticks, pr.qty, trade_ns, self.fp.current.bar_ts if self.fp.current else bar_ts)
+        if not pr.auction:
+            self.liq.on_print(pr.price_ticks, pr.qty, trade_ns, self.fp.current.bar_ts if self.fp.current else bar_ts)
 
     def advance(self, now_ns: int) -> None:
         """Clock tick: expire windows; close the current bar once its minute has passed."""

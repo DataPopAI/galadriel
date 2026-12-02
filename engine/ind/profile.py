@@ -40,6 +40,9 @@ class Profile:
     buy: dict[int, float] = field(default_factory=dict)
     sell: dict[int, float] = field(default_factory=dict)
     uncl: dict[int, float] = field(default_factory=dict)  # unclassified (footprint) or all (candle)
+    # pre-open auction volume, held inside ``uncl`` per bucket (it has no side) but never counted as
+    # unclassified: the auction has no aggressor by construction
+    auction_vol: float = 0.0
 
     def key(self, price: float) -> int:
         return math.floor(price / self.tick + 1e-9)
@@ -48,6 +51,8 @@ class Profile:
         k = self.key(price)
         d = self.buy if side == "BUY" else self.sell if side == "SELL" else self.uncl
         d[k] = d.get(k, 0.0) + vol
+        if side == "AUCTION":
+            self.auction_vol += vol
 
     def add_bucket(self, k: int, buy: float, sell: float, uncl: float) -> None:
         for d, v in ((self.buy, buy), (self.sell, sell), (self.uncl, uncl)):
@@ -67,7 +72,7 @@ class Profile:
     def unclassified_pct(self) -> float | None:
         if self.source != "FOOTPRINT":
             return None
-        return safe_div(sum(self.uncl.values()), self.total())
+        return safe_div(max(0.0, sum(self.uncl.values()) - self.auction_vol), self.total())
 
     def delta(self, k: int) -> float | None:
         if self.source != "FOOTPRINT":
@@ -93,7 +98,7 @@ class Profile:
         ]
 
     def copy(self) -> Profile:
-        return Profile(self.tick, self.source, dict(self.buy), dict(self.sell), dict(self.uncl))
+        return Profile(self.tick, self.source, dict(self.buy), dict(self.sell), dict(self.uncl), self.auction_vol)
 
 
 @dataclass(frozen=True, slots=True)

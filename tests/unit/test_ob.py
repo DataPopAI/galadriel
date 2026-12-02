@@ -671,6 +671,15 @@ def test_preopen_auction_volume_enters_as_one_unclassified_opening_print() -> No
     vw = ind.session.value()
     assert vw is not None
     assert abs(vw - (16510 * 25901.2 + 65 * 25900.0) / 16575) < 0.05
+    # the block is volume at a price, never "unclassified" and never CVD
+    assert ob.cvd.session_uncl == 65  # only the in-session print (no book in this test) is unclassified
+    assert ob.fp.session_uncl == 65
+    assert ob.fp.session_vol == 16575
+    assert ind.profile.total() == 16575
+    assert ind.profile.auction_vol == 16510
+    u = ind.profile.unclassified_pct()
+    assert u is not None
+    assert u <= 65 / 16575 + 1e-9
 
 
 def test_sequence_gap_heals_once_every_field_is_rewritten() -> None:

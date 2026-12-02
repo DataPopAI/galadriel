@@ -63,6 +63,7 @@ class Bar:
     volume: int = 0
     delta: int = 0
     unclassified: int = 0
+    auction: int = 0  # pre-open auction volume (no aggressor; not unclassified)
     cells: dict[int, Cell] = field(default_factory=dict)  # bucket (ticks) -> cell
     native: dict[int, Cell] = field(default_factory=dict)  # native tick -> cell (extreme ticks read from here)
 
@@ -71,6 +72,9 @@ class Bar:
         self.high, self.low, self.close = max(self.high, t), min(self.low, t), t
         self.volume += p.qty
         self.delta += p.delta
+        if p.auction:
+            self.auction += p.qty
+            return
         if p.side is None:
             # the Indicators profile counts every print (Indicators §5.8), so the bucket keeps it — apart
             self.unclassified += p.qty
@@ -256,7 +260,7 @@ class FootprintEngine:
             self.current = Bar(bar_ts, t, t, t, t)
         self.current.add(pr, self.p.bucket_ticks)
         self.session_vol += pr.qty
-        if pr.side is None:
+        if pr.side is None and not pr.auction:
             self.session_uncl += pr.qty
         for u in self.unfinished:
             if u.cleared_ts is None:

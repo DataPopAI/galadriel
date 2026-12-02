@@ -140,7 +140,8 @@ class IndicatorsDesk:
     # -- inputs -----------------------------------------------------------------------------------
 
     def on_print(self, price_ticks: int, qty: int, side: str | None, ts_ns: int) -> None:
-        """One classified print from the Orderbook Desk (``side`` None = UNCLASSIFIED)."""
+        """One classified print from the Orderbook Desk (``side`` None = UNCLASSIFIED, ``"AUCTION"`` = the
+        pre-open auction block: in the profile's no-side bucket volume, never counted as unclassified)."""
         if qty <= 0:
             return
         px = price_ticks * self.tick
@@ -149,8 +150,10 @@ class IndicatorsDesk:
         self.minutes.add(minute, px, qty, ts_ns)
         k = price_ticks // self.bucket_ticks
         self.profile.add_bucket(
-            k, qty if side == "BUY" else 0, qty if side == "SELL" else 0, qty if side is None else 0
+            k, qty if side == "BUY" else 0, qty if side == "SELL" else 0, qty if side not in ("BUY", "SELL") else 0
         )
+        if side == "AUCTION":
+            self.profile.auction_vol += qty
         if not self.prof_min or self.prof_min[-1][0] != minute:
             self.prof_min.append((minute, {}))
         cell = self.prof_min[-1][1].setdefault(k, [0.0, 0.0, 0.0])
@@ -250,6 +253,7 @@ class IndicatorsDesk:
             "session": _acc(self.session),
             "minutes": {str(k): _acc(g) for k, g in self.minutes.groups.items()},
             "profile": [_kv(self.profile.buy), _kv(self.profile.sell), _kv(self.profile.uncl)],
+            "profile_auction_vol": self.profile.auction_vol,
             "prof_min": [[m, {str(k): v for k, v in cells.items()}] for m, cells in self.prof_min],
             "bars": [[b.ts_min, b.high, b.low, b.close] for b in self.bars],
             "closes": self.closes,
@@ -278,7 +282,9 @@ class IndicatorsDesk:
         self.session = _unacc(st["session"])
         self.minutes = MinuteVwap({int(k): _unacc(v) for k, v in st["minutes"].items()})
         b, se, u = st["profile"]
-        self.profile = Profile(self.ptick, "FOOTPRINT", _unkv(b), _unkv(se), _unkv(u))
+        self.profile = Profile(
+            self.ptick, "FOOTPRINT", _unkv(b), _unkv(se), _unkv(u), float(st.get("profile_auction_vol", 0.0))
+        )
         self.prof_min = deque((int(m), {int(k): list(v) for k, v in cells.items()}) for m, cells in st["prof_min"])
         self.bars = [OpenBar(int(t), h, lo, c) for t, h, lo, c in st["bars"]]
         # the rolling window holds completed minutes only; the open minute joins at snapshot time
@@ -309,6 +315,14 @@ class IndicatorsDesk:
 
     # -- derived ----------------------------------------------------------------------------------
 
+    def volume_coverage(self) -> float | None:
+        """Profile volume ÷ the feed's cumulative traded volume (``vol_traded_today``); None before the feed
+        has reported any. A START after the open, or volume lost before the first in-session quote, shows
+        here as coverage below 1."""
+        if not self.feed_vol:
+            return None
+        return min(1.0, self.profile.total() / self.feed_vol)
+
     def _maturity(self) -> float | None:
         return maturity(self.profile.total(), self.prior.trailing_full_vols if self.prior else [])
 
@@ -333,8 +347,11 @@ class IndicatorsDesk:
             float(ind.SHAPE_TREND_POC_MAX),
             float(ind.SHAPE_SKEW_MIN),
         )
-        unc = self.profile.unclassified_pct()
-        quality_low = self.late_start or (unc is not None and unc > float(ind.MAX_UNCLASSIFIED_PCT))
+        # §5.8 (amended 2026-12-02): POC/VAH/VAL need volume at each price, not aggressor sides, so they
+        # are gated on how much of the exchange's traded volume the profile holds. Unclassified share stays
+        # published and still gates delta, CVD and footprint signals (Orderbook §5.2, §6.5.6).
+        cov = self.volume_coverage()
+        quality_low = self.late_start or cov is None or cov < float(ind.PROFILE_MIN_VOL_COVERAGE)
         if quality_low:
             flags.append("PROFILE_QUALITY_LOW")
         if mat is None or mat < float(ind.PROFILE_MIN_MATURITY):
@@ -361,7 +378,8 @@ class IndicatorsDesk:
             "lvn_decision_price": sh.lvn_decision_price,
             "hvn": [{"low": z.low, "high": z.high, "volume": z.volume} for z in hvn],
             "lvn": [{"low": z.low, "high": z.high, "volume": z.volume} for z in lvn],
-            "unclassified_pct": unc,
+            "unclassified_pct": self.profile.unclassified_pct(),
+            "volume_coverage": cov,
             "flags": flags,
             "_poc_vol": None if pc is None else pc.volume,
         }
@@ -434,7 +452,12 @@ class IndicatorsDesk:
     def attach(self, ob: Any) -> None:
         """Subscribe to an Orderbook Desk's classified prints and completed bars (§2)."""
         ob.print_sinks.append(
-            lambda pr, ts: self.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value, ts)
+            lambda pr, ts: self.on_print(
+                pr.price_ticks,
+                pr.qty,
+                "AUCTION" if getattr(pr, "auction", False) else None if pr.side is None else pr.side.value,
+                ts,
+            )
         )
 
         def on_bar(b: Any) -> None:

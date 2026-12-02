@@ -181,3 +181,35 @@ def test_27_profile_tick_is_decoupled_from_the_ladder_bucket() -> None:
     d = IndicatorsDesk(cfg, "X", 0.1, DAY, dt.time(9, 15), dt.time(15, 40))
     assert d.ptick == float(cfg.ind.PROFILE_TICK)
     assert "PROFILE_TICK" not in (ROOT / "engine" / "ob" / "rows.py").read_text(encoding="utf-8")
+
+
+def test_profile_is_gated_on_volume_coverage_not_on_classification() -> None:
+    """IND §5.8 as amended 2026-12-02: POC/VAH/VAL need volume at each price, not aggressor sides."""
+    from engine.ind.desk import IndicatorsDesk
+
+    cfg = startup()
+    d = IndicatorsDesk(cfg, "F", 0.1, DAY, dt.time(9, 15), dt.time(15, 30))
+    t0 = int(dt.datetime.combine(DAY, dt.time(9, 15), dt.timezone(dt.timedelta(hours=5, minutes=30))).timestamp())
+    vol = 0
+    for i in range(600):  # every print unclassified: 100 % unclassified share
+        px = 259000 + (i % 41) - 20
+        q = 65 * (1 + i % 3)
+        d.on_print(px, q, None, (t0 + i) * 1_000_000_000)
+        vol += q
+    assert d.profile.unclassified_pct() == 1.0
+    before = d.profile_levels(25900.0)  # no feed volume yet: coverage unknown → withheld
+    assert before["volume_coverage"] is None
+    assert "PROFILE_QUALITY_LOW" in before["flags"]
+    assert before["poc"] is None
+    d.on_feed(25900.0, vol, (t0 + 600) * 1_000_000_000)  # the exchange saw exactly what we saw
+    lv = d.profile_levels(25900.0)
+    assert lv["volume_coverage"] == 1.0
+    assert "PROFILE_QUALITY_LOW" not in lv["flags"]
+    assert lv["poc"] is not None
+    assert lv["vah"] is not None
+    assert lv["val"] is not None
+    d.on_feed(25900.0, vol * 2, (t0 + 601) * 1_000_000_000)  # half the day's volume missing
+    lv = d.profile_levels(25900.0)
+    assert lv["volume_coverage"] == 0.5
+    assert "PROFILE_QUALITY_LOW" in lv["flags"]
+    assert lv["poc"] is None

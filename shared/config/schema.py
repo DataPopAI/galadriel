@@ -302,6 +302,7 @@ class IndicatorsConfig(_Desk):
     PRIOR_PROFILE_ALPHA: float  # set; IND §6.5
     PROFILE_COMPARE_OVERLAP_PCT: float  # set; IND §6.5; FUNCTION_CATALOG §12.1
     PROFILE_MIN_MATURITY: float  # set; IND §5.5.1, §5.6, §6.7.2, §12
+    PROFILE_MIN_VOL_COVERAGE: float  # provisional; IND §5.8 (amended 2026-12-02): POC/VAH/VAL need volume at price, not aggressor side; profile volume / feed vol_traded_today. 0.98 tolerates rounding and a late first quote; 2026-12-02 replay after the pre-open fix ≈ 1.00
     PROFILE_TICK: float  # set; IND §5.1, §5.1.1, §6.5, §8.10, §12, §13, §14.A
     PROFILE_WINDOW_MIN: int  # set; IND §5.1, §12
     PUBLISH_SEC: int  # set; IND §3, §9, §12

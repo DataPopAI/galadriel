@@ -318,7 +318,9 @@ A POC from a prior session that price has **not traded back through** since. The
 
 ### 5.8 Limits and honesty
 - Profile volume covers classified and unclassified prints. Publish `profile_unclassified_pct`.
-- If it exceeds `MAX_UNCLASSIFIED_PCT` (default **0.10**, a fraction — `profile_unclassified_pct` is computed as a fraction too; comparing a fraction against `10` would never fire), publish POC, VAH, and VAL as `null` with `PROFILE_QUALITY_LOW`. A value area built from poorly classified data is worse than no value area, because it looks authoritative.
+- **Amended 2026-12-02 (owner decision).** POC, VAH and VAL are built from **volume at each price only**; the aggressor side does not enter them. They are therefore gated on **volume coverage**, not on classification: `volume_coverage = profile volume / the feed's cumulative traded volume (vol_traded_today)`. Below `PROFILE_MIN_VOL_COVERAGE` (default **0.98**, provisional), or while the feed has reported no volume, publish POC, VAH and VAL as `null` with `PROFILE_QUALITY_LOW`. A value area built from incomplete volume is worse than no value area, because it looks authoritative. Publish `volume_coverage` beside `profile_unclassified_pct`.
+- `MAX_UNCLASSIFIED_PCT` (default **0.10**, a fraction) still gates everything that **does** depend on aggressor side: per-bucket delta, `delta_poc`, CVD and the footprint detectors (Orderbook §5.2, §6.5.6). *Previous rule, superseded:* POC/VAH/VAL were nulled when `profile_unclassified_pct` exceeded it; on the 2026-12-02 recording that withheld the whole day's value area although every contract traded was in the profile.
+- **The pre-open call auction (09:00–09:08, NSE index futures) enters as one print** at the feed `atp` on the first in-session quote (Orderbook §5.3). It is volume at a price with no aggressor by construction: in the profile and VWAP, and **never counted as unclassified**, never in CVD or flow windows.
 - The profile describes where trade happened. It does not predict. Never publish a directional opinion from it.
 
 ---
@@ -902,7 +904,7 @@ Publish every `PUBLISH_SEC` (default 2):
 | `PRINTS_UNAVAILABLE` | No Orderbook Desk prints for `PRINTS_STALE_SEC` (default 10) | Fall back to candle tier; mark `MIXED` |
 | `HISTORY_UNAVAILABLE` | Historical Desk unreachable | `previous_session`, naked POCs, anchored VWAPs become `null` |
 | `VWAP_DRIFT` / `VWAP_UNRELIABLE` | Section 4.6 thresholds | Consumers treat VWAP as advisory / unusable |
-| `PROFILE_QUALITY_LOW` | `unclassified_pct` above limit | POC, VAH, VAL are `null` |
+| `PROFILE_QUALITY_LOW` | `volume_coverage` below `PROFILE_MIN_VOL_COVERAGE`, or unknown, or a late START (§5.8, amended 2026-12-02) | POC, VAH, VAL are `null` |
 | `PROFILE_DEVELOPING` | Maturity below threshold | Value area not yet a stable level |
 | `POC_WEAK` / `POC_TIE` | Section 5.2 | POC is advisory only |
 | `SESSION_BOUNDARY` | Within `BOUNDARY_SEC` of open | Accumulators thin; values unstable |
@@ -1176,7 +1178,7 @@ PUBLISH_SEC, STATE_SNAPSHOT_SEC, PRINTS_STALE_SEC, BOUNDARY_SEC,
 BAND_MULTIPLES, CANDLE_VWAP_PRICE, ROLLING_VWAP_MIN, VWAP_SLOPE_MIN, VWAP_AT_PTS,
 SWING_PTS, GAP_PTS, MAX_ANCHORS, RECONCILE_SEC, VWAP_DRIFT_WARN, VWAP_DRIFT_FAIL,
 PROFILE_TICK, PROFILE_WINDOW_MIN, CANDLE_PROFILE_METHOD, VA_PCT, VA_STEP_BUCKETS, VA_TIE_PREFER,
-HVN_MULT, LVN_MULT, POC_MIN_STRENGTH, PROFILE_MIN_MATURITY, MAX_UNCLASSIFIED_PCT,
+HVN_MULT, LVN_MULT, POC_MIN_STRENGTH, PROFILE_MIN_MATURITY, PROFILE_MIN_VOL_COVERAGE, MAX_UNCLASSIFIED_PCT,
 NAKED_POC_LOOKBACK, MAX_NAKED_POCS, COMPOSITE_SESSIONS,
 CLOSE_SETTLE_MIN, BUCKET_RETENTION_SESSIONS, MAX_HISTORY_REQUESTS_PER_DAY, CALC_VERSION, FORCE_RECOMPUTE (default false, never set in normal operation).
 
