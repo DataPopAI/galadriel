@@ -1,0 +1,81 @@
+/**
+ * The gateway's display frame (gateway/app.py `frame()`), refreshed every UI_PUBLISH_MS over /ws.
+ * `engine` is the engine's latest-value buffer (engine/plumbing/latest.py) or null when no engine is
+ * running — the UI must say so, never show a null engine as a quiet market.
+ */
+
+import type { Rung } from "./agentMesh";
+
+export type Mode = "PAPER" | "LIVE";
+
+export interface Position {
+  readonly group_id?: string;
+  readonly symbol?: string;
+  readonly lots?: number;
+  readonly entry?: number;
+  readonly mark?: number;
+  readonly open_r?: number;
+  readonly stop_underlying?: number;
+  readonly stop_premium?: number;
+  readonly strategy_id?: string;
+  readonly mode?: Mode;
+}
+
+export interface Opportunity {
+  readonly id: string;
+  readonly ts: string;
+  readonly strategy_id: string;
+  readonly direction: "CE" | "PE";
+  readonly relation?: string;
+  readonly signal_price?: number;
+  readonly level_id?: string;
+  readonly level_price?: number;
+  readonly status?: string;
+}
+
+export interface PnlBlock {
+  readonly trades?: number;
+  readonly won?: number;
+  readonly net?: number;
+  readonly r?: number;
+}
+
+export interface TerminalLine {
+  readonly ts: string;
+  readonly mode?: Mode;
+  readonly category: string;
+  readonly severity?: "INFO" | "WARN" | "ERROR";
+  readonly message: string;
+}
+
+export interface DeskHealth {
+  readonly status: "OK" | "DEGRADED" | "FAULT" | "IDLE";
+  readonly age_sec?: number;
+}
+
+export interface EngineSnapshot {
+  readonly ts: string;
+  readonly rung?: Rung;
+  readonly mode?: Mode;
+  readonly effective_mode?: Mode;
+  readonly arm_state?: string;
+  readonly blocking?: string;
+  readonly price?: number;
+  readonly auction_state?: string;
+  readonly iv_atm?: number;
+  readonly ivp?: number;
+  readonly positions?: readonly Position[];
+  readonly pnl_today?: { readonly LIVE?: PnlBlock; readonly PAPER?: PnlBlock };
+  readonly opportunities?: readonly Opportunity[];
+  readonly terminal?: readonly TerminalLine[];
+  readonly desks?: Readonly<Record<string, DeskHealth>>;
+  readonly stats?: Readonly<Record<string, number | string | null>>;
+  readonly critical?: readonly string[];
+}
+
+export interface Frame {
+  readonly ts: string;
+  readonly engine: EngineSnapshot | null;
+  readonly recorder: { readonly active: boolean; readonly last_write: string | null; readonly token_today: boolean };
+  readonly fyers: { readonly connected: boolean; readonly issued?: string; readonly valid_until?: string };
+}

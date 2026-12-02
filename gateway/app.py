@@ -1,27 +1,46 @@
-"""UI gateway — Phase 4 subset: health and the Fyers sign-in flow (BUILD_PLAN 4.1, 11.1).
+"""UI gateway (BUILD_PLAN 4.1, 11.1; SYSTEM_ARCHITECTURE §3.C; TELEGRAM_SPEC §5).
 
-    uv run uvicorn gateway.app:app --host 127.0.0.1 --port 8000      (Caddy proxies /fyers/* and /health)
+    uv run uvicorn gateway.app:app --host 127.0.0.1 --port 8000      (Caddy terminates TLS in front)
 
-The owner opens ``/fyers/login`` each morning; Fyers asks for credentials and 2FA and redirects to
-``/fyers/callback``; the gateway exchanges the one-time code for today's token on the server and
-stores it encrypted. The app secret never reaches the browser, and a callback whose ``state`` the
-gateway did not issue in the last ten minutes is refused. The dashboard login (Phase 11) will sit in
-front of these routes; until then they reveal nothing and can only start a Fyers sign-in.
+A separate, lower-priority process from the engine. It reads the engine's latest-value buffer and never
+writes to anything the engine waits on. Routes:
+
+* ``/login`` (server page), ``/api/login``, ``/api/logout`` — single owner, password + TOTP, signed cookie;
+* ``/api/state`` and the ``/ws`` stream — the newest coalesced frame every ``UI_PUBLISH_MS``;
+* ``/api/heartbeat`` — the app shell's Web Worker beat (Execution §6.2B.6), a file touch the engine reads;
+* ``/api/command`` — START / STOP (STOP needs ``confirm: true``) into ``engine_commands``;
+* ``/fyers/login`` (behind the login once it is configured) and ``/fyers/callback`` (state-checked);
+* ``/health``; the built web app (``web/dist``) at ``/``.
+
+The Telegram bot runs in this process (off when its secrets are absent).
 """
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import html
+import json
 import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, Query
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+import psycopg
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from engine.plumbing.fyers_auth import AuthError, LoginState, TokenStore, exchange_auth_code, login_url
-from engine.plumbing.paths import token_path
+from engine.plumbing.latest import read_latest
+from engine.plumbing.paths import state_dir, token_path
+from gateway import auth
+
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
+LATEST_MAX_AGE_SEC = 30.0
+_guard = auth.LoginGuard()
 
 
 @asynccontextmanager
@@ -51,6 +70,16 @@ def _env(name: str) -> str:
     return v
 
 
+def _login_configured() -> bool:
+    return bool(os.environ.get("DASHBOARD_PASSWORD_HASH") and os.environ.get("DASHBOARD_TOTP_SECRET"))
+
+
+def _authed(request: Request | WebSocket) -> bool:
+    if not _login_configured():
+        return False
+    return auth.verify_session(os.environ.get("DASHBOARD_LOGIN_SECRET", ""), request.cookies.get(auth.COOKIE))
+
+
 def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     doc = (
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
@@ -61,16 +90,186 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _unauth() -> JSONResponse:
+    return JSONResponse({"error": "login required"}, status_code=401, headers={"Cache-Control": "no-store"})
+
+
+def _token_today(now: dt.datetime) -> dict[str, Any]:
+    rec = TokenStore(token_path(), os.environ.get("DASHBOARD_LOGIN_SECRET", "x" * 32)).load()
+    if rec is None:
+        return {"connected": False}
+    return {
+        "connected": now < rec.expires_at,
+        "issued": str(rec.issued_date_ist),
+        "valid_until": rec.expires_at.isoformat(),
+    }
+
+
+def frame(now: dt.datetime) -> dict[str, Any]:
+    """One coalesced display frame: the engine snapshot (or null), recorder and Fyers status, the clock."""
+    from gateway.telegram.service import recorder_status  # noqa: PLC0415
+
+    return {
+        "ts": now.isoformat(timespec="seconds"),
+        "engine": read_latest(LATEST_MAX_AGE_SEC, now),
+        "recorder": recorder_status(now),
+        "fyers": _token_today(now),
+    }
+
+
 @app.get("/health")
 def health() -> JSONResponse:
-    store = TokenStore(token_path(), os.environ.get("DASHBOARD_LOGIN_SECRET", "x" * 32))
-    rec = store.load()
-    today = time.strftime("%Y-%m-%d", time.localtime())
-    return JSONResponse({"status": "ok", "fyers_token_today": bool(rec and str(rec.issued_date_ist) == today)})
+    now = dt.datetime.now(IST)
+    return JSONResponse({"status": "ok", "fyers_token_today": _token_today(now)["connected"]})
 
 
-@app.get("/fyers/login")
-def fyers_login() -> RedirectResponse:
+# --- login -------------------------------------------------------------------------------------
+
+_LOGIN_HTML = """<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>
+<title>Galadriel — sign in</title>
+<body style="font-family:system-ui;background:#0b1220;color:#e5e7eb;display:grid;place-items:center;
+height:100vh;margin:0">
+<form id=f style="background:#111a2e;padding:2rem;border-radius:12px;width:18rem;display:grid;gap:.8rem">
+<h3 style="margin:0">Galadriel</h3>
+<input name=password type=password autocomplete=current-password placeholder=Password required
+ style="padding:.6rem;border-radius:6px;border:1px solid #334155;background:#0b1220;color:inherit">
+<input name=totp inputmode=numeric autocomplete=one-time-code pattern="[0-9]{6}"
+ placeholder="6-digit code" required
+ style="padding:.6rem;border-radius:6px;border:1px solid #334155;background:#0b1220;color:inherit">
+<button style="padding:.6rem;border-radius:6px;border:0;background:#38bdf8;color:#0b1220;font-weight:600">
+Sign in</button>
+<div id=m style="color:#f87171;min-height:1.2em"></div></form>
+<script>
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);
+const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({password:d.get('password'),totp:d.get('totp')})});
+if(r.ok){location.href=new URLSearchParams(location.search).get('next')||'/'}
+else{document.getElementById('m').textContent=(await r.json()).error||'Sign-in failed'}};
+</script>"""
+
+
+@app.get("/login")
+def login_page() -> HTMLResponse:
+    if not _login_configured():
+        return _page("Login not configured", "Run tools/dashboard_setup.py on the server, then restart the gateway.")
+    return HTMLResponse(_LOGIN_HTML, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/login")
+async def api_login(request: Request) -> Response:
+    if not _login_configured():
+        return JSONResponse({"error": "login not configured"}, status_code=503)
+    now = time.time()
+    if _guard.locked(now):
+        return JSONResponse({"error": "locked for 15 minutes after repeated failures"}, status_code=429)
+    try:
+        body = await request.json()
+        pw, code = str(body.get("password", "")), str(body.get("totp", ""))
+    except (ValueError, AttributeError):
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    ok = auth.verify_password(pw, os.environ["DASHBOARD_PASSWORD_HASH"]) and auth.verify_totp(
+        os.environ["DASHBOARD_TOTP_SECRET"], code, _guard, now
+    )
+    if not ok:
+        _guard.fail(now)
+        return JSONResponse({"error": "wrong password or code"}, status_code=401)
+    _guard.ok()
+    r = JSONResponse({"ok": True})
+    r.set_cookie(
+        auth.COOKIE,
+        auth.make_session(_env("DASHBOARD_LOGIN_SECRET"), now),
+        max_age=auth.SESSION_HOURS * 3600,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    return r
+
+
+@app.post("/api/logout")
+def api_logout() -> Response:
+    r = JSONResponse({"ok": True})
+    r.delete_cookie(auth.COOKIE, path="/")
+    return r
+
+
+# --- state, heartbeat, commands ------------------------------------------------------------------
+
+
+@app.get("/api/state")
+def api_state(request: Request) -> Response:
+    if not _authed(request):
+        return _unauth()
+    return JSONResponse(frame(dt.datetime.now(IST)), headers={"Cache-Control": "no-store"})
+
+
+def heartbeat_path() -> Path:
+    p = state_dir() / "engine"
+    p.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return p / "dashboard_heartbeat"
+
+
+@app.post("/api/heartbeat")
+def api_heartbeat(request: Request) -> Response:
+    """The app shell's Web Worker beat. The engine reads the file's mtime (Execution §6.2B.6)."""
+    if not _authed(request):
+        return _unauth()
+    heartbeat_path().touch()
+    return Response(status_code=204)
+
+
+def _dsn() -> str:
+    return os.environ.get("GATEWAY_DSN") or _env("ENGINE_DSN")
+
+
+@app.post("/api/command")
+async def api_command(request: Request) -> Response:
+    """START / STOP into the engine's command queue — the same queue Telegram uses (SYSTEM_ARCHITECTURE §3.C.3)."""
+    if not _authed(request):
+        return _unauth()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    cmd = str(body.get("command", "")).upper()
+    if cmd not in ("START", "STOP"):
+        return JSONResponse({"error": "only START and STOP"}, status_code=400)
+    if cmd == "STOP" and body.get("confirm") is not True:
+        return JSONResponse({"error": "STOP needs confirm: true"}, status_code=400)
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        row = conn.execute(
+            "INSERT INTO galadriel.engine_commands (command, source, reason) VALUES (%s, 'DASHBOARD', %s) RETURNING id",
+            (cmd, "MANUAL" if cmd == "STOP" else None),
+        ).fetchone()
+    return JSONResponse({"ok": True, "id": int(row[0]) if row else None})
+
+
+@app.websocket("/ws")
+async def ws(sock: WebSocket) -> None:
+    """Newest frame every UI_PUBLISH_MS; frames are never queued (a slow client just skips frames)."""
+    if not _authed(sock):
+        await sock.close(code=4401)
+        return
+    from shared.config import startup  # noqa: PLC0415
+
+    every = float(startup().ui.UI_PUBLISH_MS) / 1000.0
+    await sock.accept()
+    try:
+        while True:
+            await sock.send_text(json.dumps(frame(dt.datetime.now(IST)), default=str))
+            await asyncio.sleep(every)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+# --- Fyers sign-in -------------------------------------------------------------------------------
+
+
+@app.get("/fyers/login", response_model=None)
+def fyers_login(request: Request) -> RedirectResponse:
+    if _login_configured() and not _authed(request):
+        return RedirectResponse("/login?next=/fyers/login", status_code=302, headers={"Cache-Control": "no-store"})
     url = login_url(_env("FYERS_APP_ID"), _env("FYERS_REDIRECT_URL"), _states.issue())
     return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
@@ -101,3 +300,19 @@ def fyers_callback(
         f"Today's token is stored ({rec.issued_date_ist}). "
         "The recorder picks it up within a minute. You can close this tab.",
     )
+
+
+# --- the web app ---------------------------------------------------------------------------------
+
+
+@app.get("/{path:path}", response_model=None)
+def web(path: str, request: Request) -> Response:
+    """The built dashboard (``web/dist``). Behind the login; any unknown path is the SPA entry."""
+    if _login_configured() and not _authed(request):
+        return RedirectResponse(f"/login?next=/{path}", status_code=302, headers={"Cache-Control": "no-store"})
+    if not WEB_DIST.is_dir():
+        return _page("Galadriel", "The web app is not built yet (npm run build in web/).", 503)
+    f = (WEB_DIST / path).resolve()
+    if path and f.is_file() and WEB_DIST.resolve() in f.parents:
+        return FileResponse(f)
+    return FileResponse(WEB_DIST / "index.html", headers={"Cache-Control": "no-store"})
