@@ -754,3 +754,22 @@ def test_sequence_gap_flag_clears_when_the_book_heals() -> None:
     d.on_depth(DepthUpdate(d.ticker, False, 4, 1, None, None, lv), 3)  # every field rewritten: healed
     assert not d.book.resync_pending
     assert "SEQUENCE_GAP" not in d.flags_latched
+
+
+def test_clock_skew_is_the_frames_own_skew_not_time_since_the_last_frame() -> None:
+    from engine.ob.book import N_LEVELS
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    d = _desk()
+    lv = tuple(
+        LevelUpdate(sd, k, (260000 + (k + 1) * (1 if sd == "ASK" else -1)) * 10, 65, 3)
+        for sd in ("BID", "ASK")
+        for k in range(N_LEVELS)
+    )
+    t = 1_800_000_000_000_000_000
+    d.on_depth(DepthUpdate(d.ticker, True, 1, t - 200_000_000, None, None, lv), t)  # 200 ms in flight
+    assert d.last_frame_skew_ms == 200.0
+    # a quiet 20 s later: the book may be stale, but the clock is not skewed
+    assert "CLOCK_SKEW" not in d.hard_dq_flags(t + 20_000_000_000)
+    # coverage is measured from the mid: 50 levels of 0.1 = 5.0 pts each side < MIN_COVERAGE_PTS 8.8
+    assert "COVERAGE_INSUFFICIENT" in d.hard_dq_flags(t + 1_000_000)

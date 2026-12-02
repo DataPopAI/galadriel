@@ -101,6 +101,9 @@ def run(
     digest = hashlib.sha256()
     next_pub = None
     flags: collections.Counter[str] = collections.Counter()
+    flags_off: collections.Counter[str] = collections.Counter()  # outside [open, close): reported apart
+    states_off: collections.Counter[str] = collections.Counter()
+    fp_uncl_curve: list[tuple[int, float | None]] = []
     states: collections.Counter[str] = collections.Counter()
     sec_cost: dict[int, float] = collections.defaultdict(float)
     sec_n: collections.Counter[int] = collections.Counter()
@@ -140,9 +143,13 @@ def run(
             t_snap = time.perf_counter()
             snap = desk.publish_snapshot(next_pub)
             digest.update(json.dumps(snap, sort_keys=True, default=str).encode())
+            in_session = desk._open_ns <= next_pub < desk._close_ns
             for f in snap["data_quality_flags"]:
-                flags[f] += 1
-            states[snap["data_state"]] += 1
+                (flags if in_session else flags_off)[f] += 1
+            (states if in_session else states_off)[snap["data_state"]] += 1
+            if in_session and next_pub % (1800 * 1_000_000_000) < publish_ns:
+                fu = desk.fp.unclassified_pct()
+                fp_uncl_curve.append((next_pub // 1_000_000_000, None if fu is None else round(fu, 4)))
             sec_cost[next_pub // 1_000_000_000] += time.perf_counter() - t_snap
             if hook is not None:
                 hook(next_pub, snap, last_ind)
@@ -184,7 +191,13 @@ def run(
             "digest": hashlib.sha256((digest.hexdigest() + ind_digest.hexdigest()).encode()).hexdigest(),
             "snapshots": sum(states.values()),
             "data_state": dict(states),
-            "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},
+            "flag_share": {k: round(v / pubs, 4) for k, v in flags.most_common()},  # in-session snapshots only
+            "out_of_session": {
+                "snapshots": sum(states_off.values()),
+                "data_state": dict(states_off),
+                "flag_count": dict(flags_off.most_common()),
+            },
+            "footprint_unclassified_every_30min": fp_uncl_curve,
             "max_lag_at_local_s": worst_at,
             "costliest_seconds": [[k, round(v, 3), sec_n[k]] for k, v in costly],
             "max_snapshot_age_at_10x_ms": round(max_lag * 1000 + 1000 * max(sec_cost.values(), default=0) / 10, 1),

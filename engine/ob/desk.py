@@ -124,6 +124,7 @@ class OrderbookDesk:
         n = int(exe.PCTILE_MIN_SAMPLES)
         self.book = Book(self.ticker, self.tick)
         self.deriver = TradeDeriver(self.tick)
+        self.last_frame_skew_ms: float | None = None
         self._session_printed = False
         self.classifier = Classifier()
         self.cvd = CvdState(float(ob.CVD_WINDOW_SEC), float(ob.FLOW_WINDOW_SEC), float(ob.MAX_UNCLASSIFIED_PCT))
@@ -267,6 +268,7 @@ class OrderbookDesk:
             self.flags_latched.discard("SEQUENCE_GAP")
         if u.exch_ns:
             self.last_exch_ns = u.exch_ns
+            self.last_frame_skew_ms = abs(local_ns - u.exch_ns) / 1e6
         prev_levels = {side: dict(self.rowflow.levels[side]) for side in ("BID", "ASK")}
         diffs = self.rowflow.on_book(
             local_ns,
@@ -456,16 +458,17 @@ class OrderbookDesk:
         if self.cvd.rolling_cvd() is None:
             flags.add("CVD_QUALITY_LOW")
         lo, hi = self.book.depth_coverage()
-        last = self._last_price()
+        bb, ba = self.book.best_bid(), self.book.best_ask()
+        # reach is measured from the mid (as MIN_COVERAGE_PTS was calibrated), not from a possibly
+        # stale last trade; the last trade is the fallback when one side of the touch is empty
+        ref = (bb + ba) / 2 * self.tick if bb is not None and ba is not None else self._last_price()
         mcp = ob.MIN_COVERAGE_PTS
-        if mcp is None or lo is None or hi is None or last is None or min(last - lo, hi - last) < float(mcp):
+        if mcp is None or lo is None or hi is None or ref is None or min(ref - lo, hi - ref) < float(mcp):
             flags.add("COVERAGE_INSUFFICIENT")
+        # §10.A.2 skew of the newest depth frame at its own receipt (exchange stamp vs local), not
+        # "now − last frame's stamp", which grew with every quiet gap between frames
         skew_max = ob.MAX_CLOCK_SKEW_MS
-        if (
-            skew_max is None
-            or self.last_exch_ns == 0
-            or abs(self.last_local_ns - self.last_exch_ns) / 1e6 > float(skew_max)
-        ):
+        if skew_max is None or self.last_frame_skew_ms is None or self.last_frame_skew_ms > float(skew_max):
             flags.add("CLOCK_SKEW")
         return [f for f in HARD_FLAGS if f in flags]
 
