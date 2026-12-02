@@ -336,12 +336,12 @@ def size_afford(  # noqa: PLR0917
 ) -> SizeResult:
     """Owner sizing policy (2026-12-02 23:14), replacing the §4.2 fraction chain:
 
-        lots = min( floor(available / (premium_per_lot + round_trip_cost)),           what the balance buys
+        lots = min( floor(0.9 × available / (premium_per_lot + round_trip_cost)),     what 90% of it buys
                     floor(min(MAX_TRADE_RISK_PCT × capital, daily/weekly/monthly/
                               drawdown room) / (risk_per_lot + round_trip_cost)),   loss at the stop ≤ 10%
                     position caps )
 
-    ₹20,000 at ₹150 × 65 = ₹9,750 a lot buys 2 lots. Risk is the loss at the STOP (``risk_per_lot``), not
+    10% of available capital is kept for the stop-loss (CASH_BUFFER_PCT 0.10): ₹20,000 → ₹18,000 → 1 lot at ₹9,750. Risk is the loss at the STOP (``risk_per_lot``), not
     the full premium. Performance / goal / drawdown multipliers do not scale it; the probation multiplier of
     the resume protocol (§7.7 step 4) still does, and every halt and limit still refuses."""
     r = cfg.risk

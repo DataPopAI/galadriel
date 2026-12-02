@@ -577,7 +577,7 @@ class RiskConfig(_Desk):
     BOOTSTRAP_RISK_PCT: float  # set; RISK §3.2, §11
     CAPITAL_OVERRIDE: float | None  # override; RISK §2.3, §11, §12
     CAPITAL_STALE_HOURS: int  # set; RISK §2.3, §11
-    CASH_BUFFER_PCT: float  # set; RISK §2.2, §11. Owner decision 2026-12-02 23:14: buy whatever lots the balance affords (round-trip costs are still reserved per lot)
+    CASH_BUFFER_PCT: float  # set; RISK §2.2, §11. Owner decision 2026-12-02 23:43: keep 10% of available capital for the stop-loss and buy lots with the remaining 90% (round-trip costs are reserved per lot on top)
     CLEARANCE_TIMEOUT_MS: int  # set; RISK §8.4, §11, §12
     CLOSE_BLACKOUT_MIN: int  # set; RISK §7.8, §11
     CONSECUTIVE_LOSS_HALT: int  # set; RISK §7.4, §8.3, §11

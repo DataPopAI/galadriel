@@ -63,8 +63,8 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .stat .k { color: var(--muted); font-size: 11px; }
 .stat .v { font-variant-numeric: tabular-nums; }
 .v.up { color: var(--buy); } .v.down { color: var(--sell); }
-.main-grid { display: grid; grid-template-columns: 1fr 300px; grid-template-rows: 1fr 220px; gap: 8px; flex: 1; min-height: 520px; }
-.chart { grid-row: 1; grid-column: 1; }
+.main-grid { display: grid; grid-template-columns: 1fr 300px; grid-template-rows: minmax(0, 1fr) 220px; gap: 8px; flex: 1 1 0; min-height: 560px; }
+.chart { grid-row: 1; grid-column: 1; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
 .side { grid-row: 1 / span 2; grid-column: 2; display: flex; flex-direction: column; gap: 8px; }
 .position { padding: 8px; min-height: 80px; }
 .ladder { flex: 1; }
@@ -96,9 +96,39 @@ table.health { border-collapse: collapse; width: 100%; }
 table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .eod-banner { padding: 6px 10px; margin: 0 0 8px; border-left: 3px solid #38bdf8; background: rgba(56,189,248,0.08); font-size: 12px; color: #cbd5e1; }
 .eod-banner.warn { border-color: #f59e0b; background: rgba(245,158,11,0.08); }
-.eod-chart-wrap { position: relative; width: 100%; height: calc(100% - 34px); min-height: 340px; display: flex; flex-direction: column; }
-.eod-chart { display: block; flex: 1 1 auto; cursor: grab; touch-action: none; user-select: none; }
-.eod-chart:active { cursor: grabbing; }
+.eod-chart-wrap { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; gap: 4px; overflow: hidden; }
+.chart-main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.chart-host { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
+.chart-host > svg { position: absolute; inset: 0; }
+.eod-chart { display: block; cursor: crosshair; touch-action: none; user-select: none; }
+.eod-chart .bg { fill: transparent; }
+.chart-tools { display: flex; flex-direction: column; gap: 2px; padding: 2px; border-right: 1px solid var(--line); flex: 0 0 auto; overflow-y: auto; }
+.chart-tools button { width: 28px; height: 28px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #cbd5e1; font-size: 14px; cursor: pointer; }
+.chart-tools button:hover { background: rgba(148,163,184,0.12); }
+.chart-tools button.on { border-color: #38bdf8; color: #38bdf8; background: rgba(56,189,248,0.1); }
+.chart-tools button:disabled { opacity: 0.35; cursor: default; }
+.chart-tools .sep { height: 1px; background: var(--line); margin: 4px 2px; }
+.chart-legend { font-size: 11px; color: #94a3b8; padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; }
+.chart-legend b { color: #e2e8f0; font-weight: 600; }
+.chart-legend i { font-style: normal; color: #e2e8f0; font-variant-numeric: tabular-nums; }
+.chart-legend i.up { color: #4ade80; } .chart-legend i.down { color: #f87171; } .chart-legend i.vw { color: #eab308; }
+.eod-chart .axis-tag { fill: #334155; }
+.eod-chart .axis-tag-t { fill: #f8fafc; font-size: 10.5px; font-family: ui-monospace, monospace; }
+.eod-chart .delta-tag { font-size: 11px; font-family: ui-monospace, monospace; font-weight: 600; }
+.eod-chart .delta-tag.up { fill: #4ade80; } .eod-chart .delta-tag.down { fill: #f87171; }
+.eod-chart .auto-btn { cursor: pointer; } .eod-chart .auto-btn rect { fill: #1e293b; stroke: #475569; }
+.eod-chart .auto-btn text { fill: #94a3b8; font-size: 10px; } .eod-chart .auto-btn.on text { fill: #38bdf8; } .eod-chart .auto-btn.on rect { stroke: #38bdf8; }
+.eod-chart .drw line, .eod-chart .drw path, .eod-chart .drw rect { stroke: #38bdf8; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.eod-chart .drw line { cursor: move; }
+.eod-chart .drw.sel line, .eod-chart .drw.sel rect, .eod-chart .drw.sel path { stroke: #f472b6; }
+.eod-chart .drw.preview { opacity: 0.7; }
+.eod-chart .drw-box { fill: rgba(56,189,248,0.08); }
+.eod-chart .drw-range.up { fill: rgba(34,197,94,0.12); stroke: #22c55e !important; }
+.eod-chart .drw-range.down { fill: rgba(239,68,68,0.12); stroke: #ef4444 !important; }
+.eod-chart .drw-label { fill: #e2e8f0; font-size: 10.5px; stroke: none !important; }
+.eod-chart .drw-mk.up { fill: #22c55e; stroke: none !important; } .eod-chart .drw-mk.down { fill: #ef4444; stroke: none !important; }
+.eod-chart .drw-text { fill: #f8fafc; font-size: 12px; }
+.eod-chart .handle { fill: #0f172a; stroke: #f472b6; stroke-width: 1.5; cursor: grab; }
 .chart-help, .chart-foot { font-size: 10px; color: #64748b; padding: 2px 4px; }
 .eod-chart .grid { stroke: rgba(148,163,184,0.08); vector-effect: non-scaling-stroke; }
 .eod-chart .vwap-curve { fill: none; stroke: #eab308; stroke-width: 1.5; vector-effect: non-scaling-stroke; }

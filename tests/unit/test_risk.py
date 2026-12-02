@@ -498,10 +498,10 @@ def test_owner_config_in_force() -> None:
 
 
 def test_afford_buys_what_the_balance_pays_for() -> None:
-    # owner's example: ₹20,000, ₹150 × 65 = ₹9,750 a lot → 2 lots (stop risk small enough for the 10% cap)
-    s = _afford(20_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0)
-    assert s.lots == 2
-    assert _afford(50_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0).lots == 5
+    # 10% of available capital kept for the stop-loss, 90% buys lots (owner 2026-12-02 23:43)
+    assert _afford(20_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0).lots == 1  # ₹18,000 / ₹9,810
+    assert _afford(22_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0).lots == 2  # ₹19,800 / ₹9,810
+    assert _afford(50_000, risk_per_lot=900.0, round_trip_cost_per_lot=60.0).lots == 4  # ₹45,000 / ₹9,810
 
 
 def test_afford_caps_stop_loss_at_ten_percent() -> None:
@@ -532,5 +532,5 @@ def test_afford_end_to_end_clearance() -> None:
     assert resp["approved_lots"] == 3
     assert "NET_DELTA_CAP" in resp["flags"]
     calm = c.clearance_respond(r, st, ctx(iv_atm=0.07), OWNER)
-    assert calm["approved_lots"] == 5
+    assert calm["approved_lots"] == 4  # ₹45,000 spendable after the 10% stop-loss reserve
     assert "SIZING_POLICY_AFFORD" in resp["flags"]

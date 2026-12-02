@@ -584,7 +584,7 @@ risk:
   BOOTSTRAP_RISK_PCT: {value: 0.005, unit: frac, src: "RISK §3.2, §11"}
   CAPITAL_OVERRIDE: {value: null, unit: ratio, status: override, src: "RISK §2.3, §11, §12"}
   CAPITAL_STALE_HOURS: {value: 24, unit: hours, src: "RISK §2.3, §11"}
-  CASH_BUFFER_PCT: {value: 0.0, unit: frac, src: "RISK §2.2, §11. Owner decision 2026-12-02 23:14: buy whatever lots the balance affords (round-trip costs are still reserved per lot)"}
+  CASH_BUFFER_PCT: {value: 0.10, unit: frac, src: "RISK §2.2, §11. Owner decision 2026-12-02 23:43: keep 10% of available capital for the stop-loss and buy lots with the remaining 90% (round-trip costs are reserved per lot on top)"}
   CLEARANCE_TIMEOUT_MS: {value: 1500, unit: ms, src: "RISK §8.4, §11, §12"}
   CLOSE_BLACKOUT_MIN: {value: 20, unit: min, src: "RISK §7.8, §11"}
   CONSECUTIVE_LOSS_HALT: {value: 5, unit: count, src: "RISK §7.4, §8.3, §11"}

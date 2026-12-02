@@ -451,17 +451,19 @@ choose, **keep sizing on the full premium.**
 The owner replaced the §4.2 fraction chain and answered §4.3.3 (2026-12-02 23:14 IST):
 
 ```
-lots = min( floor( available_balance / (premium_per_lot + round_trip_cost_per_lot) ),     what the balance buys
+lots = min( floor( 0.90 × available_balance / (premium_per_lot + round_trip_cost_per_lot) ),  what 90% buys
             floor( min(MAX_TRADE_RISK_PCT × capital, daily, weekly, monthly and
                        drawdown room) / (risk_per_lot + round_trip_cost_per_lot) ),         stop loss ≤ 10% of capital
             MAX_ORDER_LOTS, MAX_POSITION_LOTS − open lots (when set),
             the Execution §6.2C.3 net-delta cap )
 ```
 
-- Example: ₹20,000 available, premium ₹150 × 65 = ₹9,750 a lot → **2 lots**, provided the loss at the stop
-  of the 2 lots is ≤ ₹2,000.
+- **10% of available capital is kept back for the stop-loss; the remaining 90% buys lots** (owner,
+  2026-12-02 23:43). Example: ₹20,000 available → ₹18,000 to spend; premium ₹150 × 65 = ₹9,750 a lot →
+  **1 lot** (2 lots would need ₹19,500), provided its loss at the stop is ≤ ₹2,000. On ₹50,000:
+  ₹45,000 → **4 lots** at ₹150.
 - Risk is the loss **at the stop** (`risk_per_lot`), not the full premium (§4.3.3 answered).
-- `CASH_BUFFER_PCT` 0; round-trip costs are still reserved per lot.
+- `CASH_BUFFER_PCT` **0.10** (the stop-loss reserve); round-trip costs are reserved per lot on top.
 - `MAX_TRADE_RISK_PCT` = `HARD_RISK_CAP_PCT` = **0.10**.
 - `DAILY_LOSS_PCT` = **0.15**: trading stops for the day once the loss reaches 15% of the opening balance
   (soft `DAILY_LOSS`, clears next session). `WEEKLY_LOSS_PCT` and `MONTHLY_LOSS_PCT` raised to 0.20 so they
