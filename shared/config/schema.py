@@ -26,14 +26,14 @@ class SystemConfig(_Desk):
     CLOCK_DRIFT_BLOCK_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
     CLOCK_DRIFT_WARN_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
     ENGINE_LOOP_BUDGET_MS: int  # set; SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9
-    EVENT_DROP_ALARM: int | None  # spec_gap; SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)
+    EVENT_DROP_ALARM: int  # provisional; SYSTEM_ARCHITECTURE §3.A.3. Set 2026-12-02 (owner delegated): 5 drops/s sustained = the subscriber is persistently behind (EVENT_MAX_AGE_MS 500 already discards stale events). Re-check against the recorded event rate
     EVENT_MAX_AGE_MS: int  # set; SYSTEM_ARCHITECTURE §3.A.3
     FYERS_APP_PROFILE: Literal['DEV', 'PROD'] | None  # secret; TG §0.1, §7
     FYERS_DATA_LIMITS: Mapping[str, Any]  # set; OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)
     FYERS_HISTORY_MAX_DAYS: Mapping[str, float]  # set; Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify
     FYERS_PLAN: Literal['STANDARD', 'PRIME']  # set; M35; OPT §2.4
     FYERS_REDIRECT_URL: str  # set; TG §7
-    FYERS_TRANSACTION_LIMITS: Mapping[str, Any] | None  # spec_gap; FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)
+    FYERS_TRANSACTION_LIMITS: Mapping[str, Any]  # set; Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day
     RUNTIME_PROMPT_MAX_TOKENS: int  # set; M26.11
     VETO_TTL_SEC: int  # set; M26.11, M33.3
 
@@ -70,7 +70,7 @@ class UiConfig(_Desk):
 
 class ExecutionConfig(_Desk):
     ACCEPT_EXIT: float  # provisional; EXE §8.4A.3, §8.4A.6, §9.2, §9.2G.2
-    ACCEPT_EXIT_TABLE: Mapping[str, Any] | None  # spec_gap; EXE §9.2G.6
+    ACCEPT_EXIT_TABLE: Mapping[str, Any]  # provisional; EXE §9.2G.2 (same conditioning as R_EXIT_TABLE, anchored at ACCEPT_EXIT 0.60 in the AT_LEVEL_IMBALANCE cell: ×0.85 / ×1 / ×1 / ×1.433)
     ACCEPT_HOLD_MIN: int  # provisional; EXE §8.4A.3, §8.4A.6
     ACCEPT_PERSIST_MIN: int  # provisional; EXE §8.4A.3, §8.4A.6, §8.4B.4
     AGE_BOOK: int  # set; EXE §2, §14
@@ -111,7 +111,7 @@ class ExecutionConfig(_Desk):
     DELTA_POC_SEP_PTS: float  # provisional; EXE §8.4A.2, §8.4A.6
     DRIFT_WINDOW: int  # set; EXE §8.7, §14
     DRYUP_EXIT: float  # set; EXE §8.4, §8.4A.6, §9.2, §9.2G.2, §14
-    DRYUP_EXIT_TABLE: Mapping[str, Any] | None  # spec_gap; EXE §9.2G.6
+    DRYUP_EXIT_TABLE: Mapping[str, Any]  # provisional; EXE §9.2G.2 (same conditioning as R_EXIT_TABLE, anchored at DRYUP_EXIT 0.65: ×0.85 / ×1 / ×1 / ×1.433)
     DRYUP_PERSIST_SEC: int  # set; EXE §8.4, §8.4B.4, §14
     D_MAX: float  # set; EXE §5.2, §6.4, §14, §16
     ECS_MIN: float  # set; EXE §3.A.1a, §4.2A.1, §4.2B.3, §4.4, §4.4A, §6.1, §6.4, §7.1E.2, §7.6A.1, §7.6A.2, §7.6A.3, §12.1, §14, §16, §17
@@ -154,10 +154,10 @@ class ExecutionConfig(_Desk):
     MARKETABLE_SEC: int  # set; EXE §7.1, §14
     MAX_CORRELATED_POSITIONS: int  # set; EXE §6.2C.3, §6.2C.6, §7.4A.5
     MAX_EXIT_SPREAD_FRAC: float  # set; EXE §8.5A.9, §9.2D
-    MAX_GROSS_DELTA_UNITS: float | None  # spec_gap; EXE §6.2C.3, §6.2C.6
+    MAX_GROSS_DELTA_UNITS: float | None  # derived; EXE §6.2C.3, §6.2C.6; RISK §7.8
     MAX_MISSING: int  # set; EXE §4.5, §14
     MAX_MODS_PER_POSITION: int  # set; EXE §6.2B.5, §8.5B.4, §8.5A.2, §8.5A.6c, §8.5A.9, §8.6A
-    MAX_NET_DELTA_UNITS: float | None  # spec_gap; EXE §6.2C.3, §6.2C.5, §6.2C.6
+    MAX_NET_DELTA_UNITS: float | None  # derived; EXE §6.2C.3, §6.2C.5, §6.2C.6; RISK §7.8
     MAX_REENTRIES_PER_TREND: int  # provisional; EXE §6.2B.5, §15.6, §15.12
     MAX_SLIP_PCT: float  # set; EXE §6.2B.7.2, §7.1, §7.6A.1, §7.6A.2, §14, §16
     MAX_STRUCT_STOP_R: float  # set; EXE §8.5A.9
@@ -200,7 +200,7 @@ class ExecutionConfig(_Desk):
     REBUILD_MULT: float  # provisional; EXE §8.4A.2, §8.4A.6
     REBUILD_PERSIST_SEC: int  # provisional; EXE §8.4A.2, §8.4A.6
     REENTRY_ARM_MIN: int  # provisional; EXE §6.2A.3, §15.6, §15.12
-    REENTRY_MISS_PENALTY: float | None  # spec_gap; EXE §15.6, §15.12
+    REENTRY_MISS_PENALTY: float  # provisional; EXE §15.6. Multiple of the remaining modeled_gain_at_target_per_lot forfeited if no acceptable re-entry comes: 1.0 = the whole remaining move. Biases toward holding, consistent with the anti-scalping mandate; retire per §15.6 if re-entries underperform holds over 60 instances
     REGIME_MULT_ACK: bool  # set; EXE §4.2A.2, §4.2B.4, §14
     REPRICE_MIN_INTERVAL_SEC: int  # set; EXE §8.5B.4, §8.5B.8
     REPRICE_SEC: int  # set; EXE §7.1, §14
@@ -264,7 +264,7 @@ class ExecutionConfig(_Desk):
 
 class IndicatorsConfig(_Desk):
     BAND_MULTIPLES: tuple[int, ...]  # set; IND §4.3, §12
-    BOUNDARY_SEC: int | None  # spec_gap; IND §10, §12
+    BOUNDARY_SEC: int  # provisional; IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 20, so no entry decision is affected
     BUCKET_RETENTION_SESSIONS: int  # set; IND §8.2, §12
     CALC_VERSION: int  # set; IND §12
     CANDLE_PROFILE_METHOD: Literal['TYPICAL', 'UNIFORM', 'TRIANGULAR']  # set; IND §5.1.1, §12
@@ -323,7 +323,7 @@ class OptionsConfig(_Desk):
     ADX_PERIOD: int  # set; OPT §5.7, §11; M27.5
     ARB_TOLERANCE_PTS: float  # set; OPT §3.3, §11
     ATR_EXPANSION_MULT: float  # set; OPT §5.7, §11
-    ATR_PERIOD: int | None  # spec_gap; OPT §5.7, §11
+    ATR_PERIOD: int  # set; OPT §5.7. Wilder (1978) default, the de facto standard; matches ADX_PERIOD 14 and SWING_ATR_WIN 14, so one lookback convention across the fund. On 1-minute bars: defined from ~09:29
     BASIS_EWMA_SEC: int  # provisional; OPT §2.3A.2 (basis_ewma half-life unstated in the spec)
     BASIS_JUMP_PTS: float  # set; OPT §2.3A.2, §11
     BASIS_MAX_AGE_SEC: int  # set; OPT §2.3A.2, §11
@@ -357,9 +357,10 @@ class OptionsConfig(_Desk):
     DELTA_TARGET_LOW: float  # set; OPT §6.2, §8.A.2, §11
     EM_AGREEMENT_PCT: float  # set; OPT §5.5, §11; FUNCTION_CATALOG §13
     EM_BAND_SIGMA: float  # set; OPT §4.5, §11
+    EVENT_CALENDAR: Mapping[str, Any]  # provisional; OPT §5.6 owner input. Only events released inside NSE hours can fall inside an intraday hold: RBI MPC decisions (rbi.org.in MPC schedule 2026-27: Dec 2-4 2026, Feb 3-5 2027; statement 10:00, press conference ~12:00) and the Union Budget (11:00, 1 Feb by convention since 2017, 2027 date not yet notified). FOMC, US CPI, India CPI/GDP release outside 09:15-15:30 IST, so they never fall inside a hold. Extend each April with the new MPC calendar
     EXPIRY_CUTOFF_TIME: dt.time  # ref exe.EXPIRY_CUTOFF_TIME; EXE §6.2B.3, §6.2B.8; OPT §6.7
     EXPIRY_FINAL_MIN: int  # set; OPT §6.7, §8, §11
-    EXPIRY_IV_DECAY_TIME: dt.time | None  # spec_gap; OPT §5.6, §11
+    EXPIRY_IV_DECAY_TIME: dt.time  # provisional; OPT §5.6. Expiring-series IV collapse accelerates in the last 2–2.5 h; one hour before EXPIRY_CUTOFF_TIME 14:00. Only flags the expiring series, which the fund does not buy anyway (MIN_DTE)
     EXPIRY_STRATEGY_ENABLED: bool  # set; OPT §8, §11
     FLIP_MEMORY_MIN: int  # set; OPT §4.9, §11, §13
     FP_MATCH_PTS: float  # set; OPT §2.3A.3, §11
@@ -380,9 +381,9 @@ class OptionsConfig(_Desk):
     IV_SIG_FLOOR: float  # provisional; OPT §4.11.1, §11
     IV_SKEW_HISTORY_DAYS: int  # set; OPT §11
     IV_SNAPSHOT_MAX_LAG_MIN: int  # provisional; OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): latest 1-minute bar both CE and PE traded, no older than this before IV_SNAPSHOT_TIME
-    IV_SNAPSHOT_SEC: int | None  # spec_gap; OPT §4.4, §5.1, §11
+    IV_SNAPSHOT_SEC: int  # set; OPT §4.4.10, §5.1: the chain cadence = CHAIN_REFRESH_SEC STANDARD (6 s), the rate chains actually arrive
     IV_SNAPSHOT_TIME: dt.time  # provisional; OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): synchronized CE/PE 1-minute bar for the parity forward (India VIX / CBOE method)
-    IV_SPIKE_MIN: int | None  # spec_gap; OPT §5.6, §11
+    IV_SPIKE_MIN: int  # provisional; OPT §5.6. Window for the IV_SPIKE_PCT (15%) rise: 30 min ≈ the registry holding horizon (time stops 15–40 min, median 25–30), i.e. a spike the trade would hold through as it mean-reverts
     IV_SPIKE_PCT: float  # set; OPT §5.6, §11; FUNCTION_CATALOG §13
     IV_WALL_HALFLIFE_MIN: int  # provisional; OPT §4.12.1, §11
     IV_WALL_PERSIST_FRAC: float  # provisional; OPT §4.12.2, §11
@@ -468,7 +469,7 @@ class OrderbookConfig(_Desk):
     ABSORB_MULT: float | None  # spec_gap; OB §9.4, §14
     BAR_DIV_MIN_PRIOR: int  # set; OB §6.5.3b, §6.5.7
     BAR_DIV_RATIO: float  # provisional; OB §6.5.3b, §6.5.7; orderflow_knowledge v7 bar_delta_divergence
-    BAR_SCALE_MODE: str | None  # spec_gap; OB §14
+    BAR_SCALE_MODE: str  # set; OB §11 ladder: bar width proportional to the square root of quantity (switchable to linear or log)
     BIG_LOOKBACK_MIN: int  # set; OB §9.2, §14
     BIG_MIN_LOTS: float | None  # derived; OB §9.2, §14
     BIG_MIN_PERSIST_MS: int  # set; OB §9.2, §14
@@ -488,7 +489,7 @@ class OrderbookConfig(_Desk):
     CVD_SLOPE_N: int | None  # spec_gap; OB §5.2, §14
     CVD_SLOPE_SEC: int | None  # spec_gap; OB §5.2, §14
     CVD_WINDOW_SEC: int  # set; OB §5.2, §14
-    DEFAULT_ON_LAYERS: tuple[Any, ...] | None  # spec_gap; OB §6.7.7
+    DEFAULT_ON_LAYERS: tuple[str, ...]  # set; UI_SPEC §1.1 default-on layers
     DEGRADED_SCORE_BUMP: float  # set; OB §8.2, §14, §16
     FAILED_AUCTION_MAX_MIN: int  # provisional; OB §6.7.8; orderflow_knowledge failed_auction
     FAILED_AUCTION_MAX_VOL_PCTILE: int  # provisional; OB §6.7.8; orderflow_knowledge failed_auction (volume_beyond_pctile <= 40)
@@ -535,8 +536,8 @@ class OrderbookConfig(_Desk):
     ROWS_PER_SIDE: int  # set; OB §4, §14
     R_MAX: int  # set; OB §6.6.3, §6.6.8
     R_MIN: int  # set; OB §6.6.3, §6.6.8
-    SHOW_BUBBLES: bool | None  # spec_gap; OB §6.6.7, §6.6.8
-    SHOW_CLUSTER_ZONES: bool | None  # spec_gap; OB §6.6.7, §6.6.8
+    SHOW_BUBBLES: bool  # set; UI_SPEC §1.1: trade bubbles off by default, one toggle
+    SHOW_CLUSTER_ZONES: bool  # set; UI_SPEC §1.1: cluster zones off by default, one toggle
     SHOW_LEVEL_ZONES: bool  # set; OB §6.7.7
     SHOW_TRAP_ZONES: bool  # set; OB §6.7.8
     SLICE_CV_MAX: float  # set; OB §9.4, §14
@@ -640,7 +641,7 @@ class StrategiesConfig(_Desk):
     DISCOVERY_PENALTY: float  # set; STRAT §7.4, §14
     DSR_MIN: float  # set; STRAT §7.4, §14
     ECS_CALIBRATED: bool  # set; STRAT §7.A.3.6, §14
-    EXPIRY_PIN_TOL_PTS: float | None  # spec_gap; REGISTRY exclusions.expiry_day_long_premium (named, no value)
+    EXPIRY_PIN_TOL_PTS: float  # provisional; REGISTRY exclusions.expiry_day_long_premium. Half the 50-pt Nifty strike interval: price within it sits at the pinning strike (Ni, Pearson & Poteshman 2005: clustering at high-OI strikes on expiration)
     FDR_Q: float  # set; STRAT §1.3, §14
     IB_MAX_WIDTH_ATR: float  # set; REGISTRY vp_ib_extension regime_filter (default 1.5 ATR)
     LATENCY_EXCLUDE_MS: int | None  # runtime; STRAT §2.1, §14
@@ -656,7 +657,7 @@ class StrategiesConfig(_Desk):
     PAPER_MIN_TRADES: int  # set; STRAT §3, §14
     PARTITION_SPLIT: Mapping[str, float]  # set; STRAT §14
     PROBATION_MIN_TRADES: int  # set; STRAT §3, §14
-    PROCESS_FAIL: float  # set; STRAT §9.3, §14, §15
+    PROCESS_FAIL: float  # provisional; STRAT §9.3, §14, §15. Raised from 0.70 on 2026-12-02 (owner delegated) to make §15 test 24 hold: c_size 0.2 at weight 0.20 gives P = 0.725, which 0.70 passed. Single moderate lapses (one component at 0.5, except c_gate) still pass
     P_WIN_PRIOR_FLOOR: float  # set; STRAT §7.A.1, §14
     P_WIN_PRIOR_SLOPE: float  # set; STRAT §7.A.1, §14
     READY_REFRESH_SEC: int  # set; STRAT §10.4, §14, §15

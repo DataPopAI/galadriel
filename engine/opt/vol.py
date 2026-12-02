@@ -12,12 +12,14 @@ horizon and uses **trading** time: the holding minutes as a fraction of a sessio
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 import statistics
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
+from typing import Any
 
 from engine.core import annualised_rv, safe_div
 from engine.opt.chain import Leg
@@ -237,3 +239,17 @@ def iv_crush(  # noqa: PLR0917
     if risk:
         flags.append("IV_CRUSH_RISK")
     return risk, flags
+
+
+def events_in_hold(calendar: Mapping[str, Mapping[str, Any]] | None, now: dt.datetime, hold_min: float) -> bool | None:
+    """§5.6: does a scheduled event's window [start, end] intersect [now, now + hold]? None = no calendar."""
+    if calendar is None:
+        return None
+    end_hold = now + dt.timedelta(minutes=hold_min)
+    for ev in calendar.values():
+        d = dt.date.fromisoformat(str(ev["date"]))
+        a = dt.datetime.combine(d, dt.time.fromisoformat(str(ev["start"])), now.tzinfo)
+        b = dt.datetime.combine(d, dt.time.fromisoformat(str(ev.get("end") or ev["start"])), now.tzinfo)
+        if a <= end_hold and now <= b:
+            return True
+    return False

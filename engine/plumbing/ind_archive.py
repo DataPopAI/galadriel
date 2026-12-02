@@ -30,6 +30,7 @@ from engine.ind.desk import IB_WINDOW_MIN, R1_TIME, IndicatorsDesk, PriorContext
 from engine.ind.extras import ib_range
 from engine.ind.profile import Profile, candle_profile, hvn_lvn_zones, maturity, poc, shape, value_area
 from engine.ind.vwap import VwapAcc, candle_price
+from engine.opt.atr import WilderAtr
 from shared.config.schema import Config
 
 __all__ = [
@@ -421,6 +422,12 @@ def load_prior(conn: psycopg.Connection, cfg: Config, today: dt.date, bars_per_s
         cl = [b[4] for b in bars]
         rets += [math.log(b / a) for a, b in pairwise(cl) if a > 0 and b > 0]
     ctx.returns_1m = rets[-k:]
+    # the prior session's closing 1-minute ATR(opt.ATR_PERIOD), for the opening-type test (§6.7.4)
+    if cfg.opt.ATR_PERIOD is not None:
+        atr = WilderAtr(int(cfg.opt.ATR_PERIOD))
+        for b in candle_bars(conn, last[0])[3]:
+            atr.update(b[2], b[3], b[4])
+        ctx.atr_1min = atr.value
     return ctx
 
 

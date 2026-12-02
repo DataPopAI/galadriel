@@ -70,11 +70,6 @@ def test_process_grade_is_a_product(cfg: Any) -> None:
     assert rs.quadrant(0.5, -1.0, 0.70) == "DESERVED"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="SPEC_CONFLICT: Strategies §15 test 24 vs §9.3 — c_size 0.2 at weight "
-    "0.20 gives P = 0.2^0.2 = 0.725, above PROCESS_FAIL 0.70. Owner decision needed.",
-)
 def test_24_product_collapse_as_the_spec_states(cfg: Any) -> None:
     c = dict.fromkeys(rs.PROCESS_WEIGHTS, 1.0)
     assert rs.process_grade({**c, "c_size": 0.2}) < float(cfg.strat.PROCESS_FAIL)

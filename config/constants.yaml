@@ -30,13 +30,13 @@ system:
   FYERS_APP_PROFILE: {value: null, unit: enum, status: secret, choices: [DEV, PROD], src: "TG §0.1, §7"}
   FYERS_PLAN: {value: STANDARD, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4"}
   FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
-  FYERS_TRANSACTION_LIMITS: {value: null, unit: table, status: spec_gap, src: "FUNCTION_CATALOG §5.9 (Transaction + User Info category; limits not stated in the spec)"}
+  FYERS_TRANSACTION_LIMITS: {value: {STANDARD: {per_sec: 10, per_min: 200, per_day: 100000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day"}
   API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2 (per-second and per-minute windows)"}
   API_BUDGET_DAY_FRAC: {value: 1.0, unit: frac, src: "Owner rule 2026-12-02: use 100% of the Fyers per-day data limit; shared by every process via the IST-day ledger"}
   API_HISTORY_RESERVE_MARGIN: {value: 50, unit: count, src: "Owner rule 2026-12-02 (chain first): requests kept back above the session chain reserve for quotes"}
   FYERS_HISTORY_MAX_DAYS: {value: {minute: 100, daily: 366}, unit: table, src: "Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify"}
   EVENT_MAX_AGE_MS: {value: 500, unit: ms, src: "SYSTEM_ARCHITECTURE §3.A.3"}
-  EVENT_DROP_ALARM: {value: null, unit: count, status: spec_gap, src: "SYSTEM_ARCHITECTURE §3.A.3 (drops/sec alarm level not stated)"}
+  EVENT_DROP_ALARM: {value: 5, unit: count, status: provisional, src: "SYSTEM_ARCHITECTURE §3.A.3. Set 2026-12-02 (owner delegated): 5 drops/s sustained = the subscriber is persistently behind (EVENT_MAX_AGE_MS 500 already discards stale events). Re-check against the recorded event rate"}
   ENGINE_LOOP_BUDGET_MS: {value: 200, unit: ms, src: "SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9"}
   CLOCK_DRIFT_WARN_MS: {value: 250, unit: ms, status: provisional, src: "FUNCTION_CATALOG §5.9 (P)"}
   CLOCK_DRIFT_BLOCK_MS: {value: 1000, unit: ms, status: provisional, src: "FUNCTION_CATALOG §5.9 (P)"}
@@ -77,7 +77,7 @@ ui:
 # --- Execution Desk ----------------------------------------------------------------------------
 exe:
   ACCEPT_EXIT: {value: 0.6, unit: ratio, status: provisional, src: "EXE §8.4A.3, §8.4A.6, §9.2, §9.2G.2"}
-  ACCEPT_EXIT_TABLE: {value: null, unit: table, status: spec_gap, src: "EXE §9.2G.6"}
+  ACCEPT_EXIT_TABLE: {value: {AT_LEVEL_BALANCE: {threshold: 0.51, signals: 2}, AT_LEVEL_IMBALANCE: {threshold: 0.6, signals: 2}, OPEN_SPACE_BALANCE: {threshold: 0.6, signals: 2}, OPEN_SPACE_IMBALANCE: {threshold: 0.86, signals: 3}}, unit: table, status: provisional, src: "EXE §9.2G.2 (same conditioning as R_EXIT_TABLE, anchored at ACCEPT_EXIT 0.60 in the AT_LEVEL_IMBALANCE cell: ×0.85 / ×1 / ×1 / ×1.433)"}
   ACCEPT_HOLD_MIN: {value: 5, unit: min, status: provisional, src: "EXE §8.4A.3, §8.4A.6"}
   ACCEPT_PERSIST_MIN: {value: 3, unit: min, status: provisional, src: "EXE §8.4A.3, §8.4A.6, §8.4B.4"}
   AGE_BOOK: {value: 3, unit: count, src: "EXE §2, §14"}
@@ -118,7 +118,7 @@ exe:
   DELTA_POC_SEP_PTS: {value: 15.0, unit: pts, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
   DRIFT_WINDOW: {value: 30, unit: count, src: "EXE §8.7, §14"}
   DRYUP_EXIT: {value: 0.65, unit: ratio, src: "EXE §8.4, §8.4A.6, §9.2, §9.2G.2, §14"}
-  DRYUP_EXIT_TABLE: {value: null, unit: table, status: spec_gap, src: "EXE §9.2G.6"}
+  DRYUP_EXIT_TABLE: {value: {AT_LEVEL_BALANCE: {threshold: 0.55, signals: 2}, AT_LEVEL_IMBALANCE: {threshold: 0.65, signals: 2}, OPEN_SPACE_BALANCE: {threshold: 0.65, signals: 2}, OPEN_SPACE_IMBALANCE: {threshold: 0.93, signals: 3}}, unit: table, status: provisional, src: "EXE §9.2G.2 (same conditioning as R_EXIT_TABLE, anchored at DRYUP_EXIT 0.65: ×0.85 / ×1 / ×1 / ×1.433)"}
   DRYUP_PERSIST_SEC: {value: 45, unit: s, src: "EXE §8.4, §8.4B.4, §14"}
   D_MAX: {value: 0.34, unit: ratio, src: "EXE §5.2, §6.4, §14, §16"}
   ECS_MIN: {value: 0.7, unit: ratio, src: "EXE §3.A.1a, §4.2A.1, §4.2B.3, §4.4, §4.4A, §6.1, §6.4, §7.1E.2, §7.6A.1, §7.6A.2, §7.6A.3, §12.1, §14, §16, §17"}
@@ -161,10 +161,10 @@ exe:
   MARKETABLE_SEC: {value: 6, unit: s, src: "EXE §7.1, §14"}
   MAX_CORRELATED_POSITIONS: {value: 2, unit: count, src: "EXE §6.2C.3, §6.2C.6, §7.4A.5"}
   MAX_EXIT_SPREAD_FRAC: {value: 0.08, unit: ratio, src: "EXE §8.5A.9, §9.2D"}
-  MAX_GROSS_DELTA_UNITS: {value: null, unit: ratio, status: spec_gap, src: "EXE §6.2C.3, §6.2C.6"}
+  MAX_GROSS_DELTA_UNITS: {value: null, unit: ratio, status: derived, note: "derived at runtime by the Risk Desk: = MAX_NET_DELTA_UNITS. With OPPOSITE_SIDE_POLICY = BLOCK every legal book has gross == |net|, so any excess is an accidental straddle (EXE §6.2C.3)", src: "EXE §6.2C.3, §6.2C.6; RISK §7.8"}
   MAX_MISSING: {value: 2, unit: count, src: "EXE §4.5, §14"}
   MAX_MODS_PER_POSITION: {value: 6, unit: count, src: "EXE §6.2B.5, §8.5B.4, §8.5A.2, §8.5A.6c, §8.5A.9, §8.6A"}
-  MAX_NET_DELTA_UNITS: {value: null, unit: ratio, status: spec_gap, src: "EXE §6.2C.3, §6.2C.5, §6.2C.6"}
+  MAX_NET_DELTA_UNITS: {value: null, unit: ratio, status: derived, note: "derived at runtime by the Risk Desk: MAX_DAILY_LOSS / sigma_pts(hold), sigma_pts(hold) = underlying_ref × IV_atm × sqrt(40 / (SESSION_MINUTES × 252)) — a one-sigma adverse move over the longest registered time stop (40 min) loses at most the daily loss budget. Null IV → block new entries", src: "EXE §6.2C.3, §6.2C.5, §6.2C.6; RISK §7.8"}
   MAX_REENTRIES_PER_TREND: {value: 1, unit: count, status: provisional, src: "EXE §6.2B.5, §15.6, §15.12"}
   MAX_SLIP_PCT: {value: 0.005, unit: frac, src: "EXE §6.2B.7.2, §7.1, §7.6A.1, §7.6A.2, §14, §16"}
   MAX_STRUCT_STOP_R: {value: 1.5, unit: R, src: "EXE §8.5A.9"}
@@ -207,7 +207,7 @@ exe:
   REBUILD_MULT: {value: 1.5, unit: mult, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
   REBUILD_PERSIST_SEC: {value: 30, unit: s, status: provisional, src: "EXE §8.4A.2, §8.4A.6"}
   REENTRY_ARM_MIN: {value: 20, unit: min, status: provisional, src: "EXE §6.2A.3, §15.6, §15.12"}
-  REENTRY_MISS_PENALTY: {value: null, unit: ratio, status: spec_gap, src: "EXE §15.6, §15.12"}
+  REENTRY_MISS_PENALTY: {value: 1.0, unit: ratio, status: provisional, src: "EXE §15.6. Multiple of the remaining modeled_gain_at_target_per_lot forfeited if no acceptable re-entry comes: 1.0 = the whole remaining move. Biases toward holding, consistent with the anti-scalping mandate; retire per §15.6 if re-entries underperform holds over 60 instances"}
   REGIME_MULT_ACK: {value: false, unit: bool, src: "EXE §4.2A.2, §4.2B.4, §14"}
   REPRICE_MIN_INTERVAL_SEC: {value: 5, unit: s, src: "EXE §8.5B.4, §8.5B.8"}
   REPRICE_SEC: {value: 3, unit: s, src: "EXE §7.1, §14"}
@@ -271,7 +271,7 @@ exe:
 # --- Indicators Desk ---------------------------------------------------------------------------
 ind:
   BAND_MULTIPLES: {value: [1, 2, 3], unit: list, src: "IND §4.3, §12"}
-  BOUNDARY_SEC: {value: null, unit: s, status: spec_gap, src: "IND §10, §12"}
+  BOUNDARY_SEC: {value: 300, unit: s, status: provisional, src: "IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 20, so no entry decision is affected"}
   BUCKET_RETENTION_SESSIONS: {value: 90, unit: sessions, src: "IND §8.2, §12"}
   CALC_VERSION: {value: 1, unit: count, src: "IND §12"}
   CANDLE_PROFILE_METHOD: {value: TYPICAL, unit: enum, choices: [TYPICAL, UNIFORM, TRIANGULAR], src: "IND §5.1.1, §12"}
@@ -330,7 +330,7 @@ opt:
   ADX_PERIOD: {value: 14, unit: count, src: "OPT §5.7, §11; M27.5"}
   ARB_TOLERANCE_PTS: {value: 1.0, unit: pts, src: "OPT §3.3, §11"}
   ATR_EXPANSION_MULT: {value: 1.2, unit: mult, src: "OPT §5.7, §11"}
-  ATR_PERIOD: {value: null, unit: count, status: spec_gap, src: "OPT §5.7, §11"}
+  ATR_PERIOD: {value: 14, unit: count, src: "OPT §5.7. Wilder (1978) default, the de facto standard; matches ADX_PERIOD 14 and SWING_ATR_WIN 14, so one lookback convention across the fund. On 1-minute bars: defined from ~09:29"}
   BASIS_EWMA_SEC: {value: 300, unit: s, status: provisional, src: "OPT §2.3A.2 (basis_ewma half-life unstated in the spec)"}
   BASIS_JUMP_PTS: {value: 25.0, unit: pts, src: "OPT §2.3A.2, §11"}
   BASIS_MAX_AGE_SEC: {value: 5, unit: s, src: "OPT §2.3A.2, §11"}
@@ -366,7 +366,8 @@ opt:
   EM_BAND_SIGMA: {value: 1.0, unit: ratio, src: "OPT §4.5, §11"}
   EXPIRY_CUTOFF_TIME: {ref: exe.EXPIRY_CUTOFF_TIME}
   EXPIRY_FINAL_MIN: {value: 20, unit: min, src: "OPT §6.7, §8, §11"}
-  EXPIRY_IV_DECAY_TIME: {value: null, unit: time, status: spec_gap, src: "OPT §5.6, §11"}
+  EVENT_CALENDAR: {value: {RBI_MPC_2026_12: {date: "2026-12-04", start: "10:00", end: "12:30"}, UNION_BUDGET_2027: {date: "2027-02-01", start: "11:00", end: "15:30", tentative: true}, RBI_MPC_2027_02: {date: "2027-02-05", start: "10:00", end: "12:30"}}, unit: table, status: provisional, src: "OPT §5.6 owner input. Only events released inside NSE hours can fall inside an intraday hold: RBI MPC decisions (rbi.org.in MPC schedule 2026-27: Dec 2-4 2026, Feb 3-5 2027; statement 10:00, press conference ~12:00) and the Union Budget (11:00, 1 Feb by convention since 2017, 2027 date not yet notified). FOMC, US CPI, India CPI/GDP release outside 09:15-15:30 IST, so they never fall inside a hold. Extend each April with the new MPC calendar"}
+  EXPIRY_IV_DECAY_TIME: {value: "13:00", unit: time, status: provisional, src: "OPT §5.6. Expiring-series IV collapse accelerates in the last 2–2.5 h; one hour before EXPIRY_CUTOFF_TIME 14:00. Only flags the expiring series, which the fund does not buy anyway (MIN_DTE)"}
   EXPIRY_STRATEGY_ENABLED: {value: true, unit: bool, src: "OPT §8, §11"}
   FLIP_MEMORY_MIN: {value: 60, unit: min, src: "OPT §4.9, §11, §13"}
   FP_MATCH_PTS: {value: 2.0, unit: pts, src: "OPT §2.3A.3, §11"}
@@ -391,8 +392,8 @@ opt:
   IV_SKEW_HISTORY_DAYS: {value: 252, unit: days, src: "OPT §11"}
   IV_SNAPSHOT_MAX_LAG_MIN: {value: 15, unit: min, status: provisional, src: "OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): latest 1-minute bar both CE and PE traded, no older than this before IV_SNAPSHOT_TIME"}
   IV_SNAPSHOT_TIME: {value: "15:29", unit: time, status: provisional, src: "OPT §2.6 IV history calc_version 2 (owner decision 2026-12-02): synchronized CE/PE 1-minute bar for the parity forward (India VIX / CBOE method)"}
-  IV_SNAPSHOT_SEC: {value: null, unit: s, status: spec_gap, src: "OPT §4.4, §5.1, §11"}
-  IV_SPIKE_MIN: {value: null, unit: min, status: spec_gap, src: "OPT §5.6, §11"}
+  IV_SNAPSHOT_SEC: {value: 6, unit: s, src: "OPT §4.4.10, §5.1: the chain cadence = CHAIN_REFRESH_SEC STANDARD (6 s), the rate chains actually arrive"}
+  IV_SPIKE_MIN: {value: 30, unit: min, status: provisional, src: "OPT §5.6. Window for the IV_SPIKE_PCT (15%) rise: 30 min ≈ the registry holding horizon (time stops 15–40 min, median 25–30), i.e. a spike the trade would hold through as it mean-reverts"}
   IV_SPIKE_PCT: {value: 0.15, unit: frac, src: "OPT §5.6, §11; FUNCTION_CATALOG §13"}
   IV_WALL_HALFLIFE_MIN: {value: 5, unit: min, status: provisional, src: "OPT §4.12.1, §11"}
   IV_WALL_PERSIST_FRAC: {value: 0.7, unit: ratio, status: provisional, src: "OPT §4.12.2, §11"}
@@ -473,7 +474,7 @@ opt:
 ob:
   ABSORB_HOLD_SEC: {value: null, unit: s, status: spec_gap, src: "OB §9.4, §14"}
   ABSORB_MULT: {value: null, unit: mult, status: spec_gap, src: "OB §9.4, §14"}
-  BAR_SCALE_MODE: {value: null, unit: str, status: spec_gap, src: "OB §14"}
+  BAR_SCALE_MODE: {value: SQRT, unit: str, src: "OB §11 ladder: bar width proportional to the square root of quantity (switchable to linear or log)"}
   BIG_LOOKBACK_MIN: {value: 30, unit: min, src: "OB §9.2, §14"}
   BIG_MIN_LOTS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "OB §9.2, §14"}
   BIG_MIN_PERSIST_MS: {value: 1500, unit: ms, src: "OB §9.2, §14"}
@@ -493,7 +494,7 @@ ob:
   CVD_SLOPE_N: {value: null, unit: count, status: spec_gap, src: "OB §5.2, §14"}
   CVD_SLOPE_SEC: {value: null, unit: s, status: spec_gap, src: "OB §5.2, §14"}
   CVD_WINDOW_SEC: {value: 300, unit: s, src: "OB §5.2, §14"}
-  DEFAULT_ON_LAYERS: {value: null, unit: list, status: spec_gap, src: "OB §6.7.7"}
+  DEFAULT_ON_LAYERS: {value: [CANDLES_OR_FOOTPRINT, VWAP, PROFILES, POC_VAH_VAL, MAGNETS, KEY_LEVELS, TRAP_ZONES, CURRENT_PRICE, CVD_PANE], unit: list, src: "UI_SPEC §1.1 default-on layers"}
   DEGRADED_SCORE_BUMP: {value: 0.1, unit: ratio, src: "OB §8.2, §14, §16"}
   FLOW_MIN_VOL: {value: null, unit: count, status: spec_gap, src: "OB §6.2, §14"}
   FLOW_WINDOW_SEC: {value: 60, unit: s, src: "OB §6.2, §14"}
@@ -527,8 +528,8 @@ ob:
   ROWS_PER_SIDE: {value: 11, unit: count, src: "OB §4, §14"}
   R_MAX: {value: 14, unit: count, src: "OB §6.6.3, §6.6.8"}
   R_MIN: {value: 3, unit: min, src: "OB §6.6.3, §6.6.8"}
-  SHOW_BUBBLES: {value: null, unit: bool, status: spec_gap, src: "OB §6.6.7, §6.6.8"}
-  SHOW_CLUSTER_ZONES: {value: null, unit: bool, status: spec_gap, src: "OB §6.6.7, §6.6.8"}
+  SHOW_BUBBLES: {value: false, unit: bool, src: "UI_SPEC §1.1: trade bubbles off by default, one toggle"}
+  SHOW_CLUSTER_ZONES: {value: false, unit: bool, src: "UI_SPEC §1.1: cluster zones off by default, one toggle"}
   SHOW_LEVEL_ZONES: {value: true, unit: bool, src: "OB §6.7.7"}
   SLICE_CV_MAX: {value: 0.25, unit: ratio, src: "OB §9.4, §14"}
   SLICE_MIN_PRINTS: {value: 5, unit: count, src: "OB §9.4, §14"}
@@ -647,7 +648,7 @@ strat:
   DISCOVERY_PENALTY: {value: 1.5, unit: ratio, src: "STRAT §7.4, §14"}
   DSR_MIN: {value: 0.5, unit: ratio, src: "STRAT §7.4, §14"}
   ECS_CALIBRATED: {value: false, unit: bool, src: "STRAT §7.A.3.6, §14"}
-  EXPIRY_PIN_TOL_PTS: {value: null, unit: pts, status: spec_gap, src: "REGISTRY exclusions.expiry_day_long_premium (named, no value)"}
+  EXPIRY_PIN_TOL_PTS: {value: 25, unit: pts, status: provisional, src: "REGISTRY exclusions.expiry_day_long_premium. Half the 50-pt Nifty strike interval: price within it sits at the pinning strike (Ni, Pearson & Poteshman 2005: clustering at high-OI strikes on expiration)"}
   FDR_Q: {value: 0.1, unit: ratio, src: "STRAT §1.3, §14"}
   IB_MAX_WIDTH_ATR: {value: 1.5, unit: mult, src: "REGISTRY vp_ib_extension regime_filter (default 1.5 ATR)"}
   LATENCY_EXCLUDE_MS: {value: null, unit: ms, status: runtime, src: "STRAT §2.1, §14"}
@@ -662,7 +663,7 @@ strat:
   PAPER_MIN_TRADES: {value: 40, unit: trades, src: "STRAT §3, §14"}
   PARTITION_SPLIT: {value: {train: 0.5, validate: 0.25, test: 0.25}, unit: table, weights: true, src: "STRAT §14"}
   PROBATION_MIN_TRADES: {value: 30, unit: trades, src: "STRAT §3, §14"}
-  PROCESS_FAIL: {value: 0.7, unit: ratio, src: "STRAT §9.3, §14, §15"}
+  PROCESS_FAIL: {value: 0.75, unit: ratio, status: provisional, src: "STRAT §9.3, §14, §15. Raised from 0.70 on 2026-12-02 (owner delegated) to make §15 test 24 hold: c_size 0.2 at weight 0.20 gives P = 0.725, which 0.70 passed. Single moderate lapses (one component at 0.5, except c_gate) still pass"}
   OI_STALE_MIN: {value: null, unit: min, status: spec_gap, src: "REGISTRY opt_oi_wall_break, opt_writer_squeeze regime_filter; EXE §15 (named, no value)"}
   P_WIN_PRIOR_FLOOR: {value: 0.3, unit: ratio, src: "STRAT §7.A.1, §14"}
   P_WIN_PRIOR_SLOPE: {value: 0.2, unit: ratio, src: "STRAT §7.A.1, §14"}

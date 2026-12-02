@@ -124,7 +124,9 @@ class IndicatorsDesk:
         self.feed_vol: float | None = None
         self.feed_ts = 0
         self.reconcile_log: list[tuple[int, float | None, str | None]] = []
-        self.atr_1min: float | None = None  # today's, from the Options Desk; opt.ATR_PERIOD is a SPEC_GAP
+        self.atr_1min: float | None = (
+            None  # today's 1-minute ATR(opt.ATR_PERIOD), set from the Orderbook Desk on each bar
+        )
         self.opening: OpeningType | None = None
         self.state: AuctionState | None = None
         self.er: float | None = None
@@ -434,11 +436,13 @@ class IndicatorsDesk:
         ob.print_sinks.append(
             lambda pr, ts: self.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value, ts)
         )
-        ob.bar_sinks.append(
-            lambda b: self.on_bar_close(
-                b.bar_ts, b.open * self.tick, b.high * self.tick, b.low * self.tick, b.close * self.tick
-            )
-        )
+
+        def on_bar(b: Any) -> None:
+            # today's 1-minute ATR(opt.ATR_PERIOD), maintained by the Orderbook Desk before its bar sinks run
+            self.atr_1min = getattr(ob, "atr_for_traps", None)
+            self.on_bar_close(b.bar_ts, b.open * self.tick, b.high * self.tick, b.low * self.tick, b.close * self.tick)
+
+        ob.bar_sinks.append(on_bar)
 
     def profile_input(self, now_ns: int) -> ProfileInput:
         """The Orderbook Desk's §7.1 view of this desk's profile (it never computes one itself)."""

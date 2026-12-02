@@ -188,7 +188,7 @@ class InputAssembler:
         x["volume_outside_pctile"] = (
             None if not bucket_vols or self.va.side == 0 else Dist("bucket_vol", 1, bucket_vols).rank(self.va.volume)
         )
-        x["atr"] = None  # ATR_1min / opt.ATR_PERIOD is a SPEC_GAP: published null, never a default
+        x["atr"] = ob.get("atr_1m")  # Wilder ATR(opt.ATR_PERIOD) on 1-minute bars, from the Orderbook snapshot
         lvls = [p for p in (x["vah"], x["val"], x["poc"], *(x["naked_poc_prices"] or [])) if p is not None]
         px = x["price"]
         x["dist_nearest_level"] = None if px is None or not lvls else min(abs(float(px) - float(p)) for p in lvls)

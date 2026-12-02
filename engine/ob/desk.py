@@ -111,7 +111,7 @@ class OrderbookDesk:
     profile_tick: float | None = None  # Indicators PROFILE_TICK, asserted equal to FOOTPRINT_TICK
     prior: Mapping[str, list[float]] = field(default_factory=dict)  # §6.10 prior-session samples
     profile: ProfileInput | None = None
-    atr_for_traps: float | None = None  # "current ATR": opt.ATR_PERIOD is a SPEC_GAP until set
+    atr_for_traps: float | None = None  # "current ATR": Wilder ATR(opt.ATR_PERIOD) on 1-minute bars, null until warm
     pdh: float | None = None  # prior day's high/low, for liquidity pools (loaded at START)
     pdl: float | None = None
 
@@ -152,6 +152,9 @@ class OrderbookDesk:
         self.bucket_ticks = self.fp.p.bucket_ticks
         self.zigzag = ZigZag(float(exe.SWING_ATR_MULT))
         self.swing_atr = WilderAtr(int(exe.SWING_ATR_WIN))
+        # "current ATR" (trap tolerances, Indicators ER guards): Wilder ATR(opt.ATR_PERIOD) on 1-minute bars
+        ap = self.cfg.opt.ATR_PERIOD
+        self.atr_1m = None if ap is None else WilderAtr(int(ap))
         self._atr_tf_ns = int(exe.SWING_ATR_TF_MIN) * NS_MIN
         self._atr_bar: list[Bar] = []
         self.clusters = ClusterBook(
@@ -317,6 +320,9 @@ class OrderbookDesk:
     # -- per completed 1-minute bar ------------------------------------------------------------------
 
     def _on_bar_close(self, b: Bar) -> None:
+        if self.atr_1m is not None:
+            self.atr_1m.update(b.high * self.tick, b.low * self.tick, b.close * self.tick)
+            self.atr_for_traps = self.atr_1m.value
         for sink in self.bar_sinks:
             sink(b)
         self.bar_index[b.bar_ts] = len(self.bar_index)
@@ -496,6 +502,7 @@ class OrderbookDesk:
             "tick_size": self.tick,
             "lot_size": self.lot_size,
             "last_price": last,
+            "atr_1m": self.atr_for_traps,
             "best_bid": b.px(b.best_bid()),
             "best_ask": b.px(b.best_ask()),
             "spread": None if b.spread_ticks() is None else round((b.spread_ticks() or 0) * self.tick, 10),
