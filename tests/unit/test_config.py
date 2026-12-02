@@ -63,7 +63,7 @@ def test_hash_changes_with_a_value() -> None:
         ("exe.MODE_SWITCH", "PAPER"),
         ("exe.MAX_SLIP_PCT", 0.005),
         ("risk.MIN_RR", 1.5),
-        ("risk.DAILY_LOSS_PCT", 0.04),
+        ("risk.DAILY_LOSS_PCT", 0.15),  # owner decision 2026-12-02 (spec default 0.04, Risk §4.5)
         ("risk.KILL_SWITCH", False),
         ("risk.CLOSE_BLACKOUT_MIN", 20),
         ("opt.SPREAD_HARD_MAX", 0.025),
