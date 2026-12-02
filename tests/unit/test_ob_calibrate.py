@@ -12,7 +12,7 @@ from tools.ob_calibrate import (
 )
 
 
-def test_pct_nearest_rank():
+def test_pct_nearest_rank() -> None:
     xs = [float(i) for i in range(1, 101)]
     assert pct(xs, 5) == 5.0
     assert pct(xs, 50) == 50.0
@@ -20,17 +20,17 @@ def test_pct_nearest_rank():
     assert pct([], 50) is None
 
 
-def test_runs_skip_none():
+def test_runs_skip_none() -> None:
     assert runs([1, 1, None, 2, 2, 2, 1]) == [2, 3, 1]
 
 
-def test_spearman_sign():
+def test_spearman_sign() -> None:
     a = [float(i) for i in range(20)]
     assert spearman(a, a) == 1.0
     assert spearman(a, [-x for x in a]) == -1.0
 
 
-def test_refill_latency():
+def test_refill_latency() -> None:
     series = {("BID", 100): [(0, 100), (1 * MS, 40), (31 * MS, 85), (40 * MS, 90)]}
     assert refill_latencies(series, 0.8) == [30.0]
     # no refill inside 5 s: nothing measured
@@ -38,14 +38,15 @@ def test_refill_latency():
     assert refill_latencies(late, 0.8) == []
 
 
-def test_sweep_levels_window():
+def test_sweep_levels_window() -> None:
     ev = [(0, "ASK", 1), (50 * MS, "ASK", 2), (400 * MS, "ASK", 1), (0, "BID", 1)]
     lv = sweep_levels(ev, 100 * MS)
     assert max(lv) == 3
 
 
-def test_ofi_window_prefers_predictive():
-    ofi, mids = [], []
+def test_ofi_window_prefers_predictive() -> None:
+    ofi: list[tuple[int, float]] = []
+    mids: list[tuple[int, float]] = []
     mid = 100.0
     for s in range(0, 2000):
         v = 1.0 if (s // 10) % 2 == 0 else -1.0
@@ -57,7 +58,7 @@ def test_ofi_window_prefers_predictive():
     assert scores[w] is not None
 
 
-def test_absorption_holds():
+def test_absorption_holds() -> None:
     vol = dict.fromkeys(range(400), 1.0)
     vol[350] = 50.0
     px = dict.fromkeys(range(400), 100.0)
@@ -67,8 +68,8 @@ def test_absorption_holds():
     assert max(holds) >= 49
 
 
-def test_derive_thin_sample_is_null():
-    c = {
+def test_derive_thin_sample_is_null() -> None:
+    c: dict[str, object] = {
         "coverage_min_pts": [],
         "skew_tbt_ms": [],
         "skew_data_ms": [],
