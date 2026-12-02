@@ -736,3 +736,21 @@ def test_top_of_book_is_valid_for_classification_once_level0_prices_are_rewritte
     b.apply(DepthUpdate("F", False, 4, 1, None, None, top), 20)
     assert b.resync_pending  # deeper fields still unhealed
     assert b.top_valid()
+
+
+def test_sequence_gap_flag_clears_when_the_book_heals() -> None:
+    from engine.ob.book import N_LEVELS
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    d = _desk()
+    lv = tuple(
+        LevelUpdate(sd, k, (260000 + (k + 1) * (1 if sd == "ASK" else -1)) * 10, 65, 3)
+        for sd in ("BID", "ASK")
+        for k in range(N_LEVELS)
+    )
+    d.on_depth(DepthUpdate(d.ticker, True, 1, 1, None, None, lv), 1)
+    d.on_depth(DepthUpdate(d.ticker, False, 3, 1, None, None, lv), 2)  # seq 2 missed
+    assert "SEQUENCE_GAP" in d.flags_latched
+    d.on_depth(DepthUpdate(d.ticker, False, 4, 1, None, None, lv), 3)  # every field rewritten: healed
+    assert not d.book.resync_pending
+    assert "SEQUENCE_GAP" not in d.flags_latched

@@ -112,13 +112,17 @@ def run(
         if until_ns is not None and rec.local_ns >= until_ns:
             break
         n += 1
-        w0 = time.perf_counter()
         if next_pub is None:
             next_pub = rec.local_ns - rec.local_ns % publish_ns + publish_ns
         if next_ind is None:
             next_ind = rec.local_ns - rec.local_ns % ind_ns + ind_ns
             next_rec = rec.local_ns - rec.local_ns % rec_ns + rec_ns
+        # Cost accounting: a snapshot's cost belongs to the simulated second it is published in, not to
+        # the record that happens to trigger it — after the close one record per minute used to carry
+        # ~60 catch-up snapshots and read as a 2 s second (2026-12-02: every "costliest second" was
+        # 15:40–15:49 with 1–2 records). The hook (calibration/strategy analysis) is not engine work.
         while rec.local_ns >= next_ind:
+            t_snap = time.perf_counter()
             last_ind = ind.snapshot(next_ind)
             n_ind += 1
             ind_digest.update(json.dumps(last_ind, sort_keys=True, default=str).encode())
@@ -130,16 +134,20 @@ def run(
                 if d is not None:
                     drifts.append(d)
                 next_rec += rec_ns
+            sec_cost[next_ind // 1_000_000_000] += time.perf_counter() - t_snap
             next_ind += ind_ns
         while rec.local_ns >= next_pub:
+            t_snap = time.perf_counter()
             snap = desk.publish_snapshot(next_pub)
             digest.update(json.dumps(snap, sort_keys=True, default=str).encode())
             for f in snap["data_quality_flags"]:
                 flags[f] += 1
             states[snap["data_state"]] += 1
+            sec_cost[next_pub // 1_000_000_000] += time.perf_counter() - t_snap
             if hook is not None:
                 hook(next_pub, snap, last_ind)
             next_pub += publish_ns
+        w0 = time.perf_counter()  # the record's own processing, from here
         if stream == "tbt" and rec.kind is Kind.RAW:
             err, updates = decode_depth(rec.payload)
             decode_errors += int(err)

@@ -263,7 +263,7 @@ class OrderbookDesk:
                 "error",
                 "Orderbook SEQUENCE_GAP: depth packet missed — book resync pending, NO_TRADE",
             )
-        if u.snapshot:
+        if u.snapshot or not self.book.resync_pending:  # a snapshot, or the field-level heal (book.py)
             self.flags_latched.discard("SEQUENCE_GAP")
         if u.exch_ns:
             self.last_exch_ns = u.exch_ns
