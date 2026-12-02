@@ -341,7 +341,8 @@ def size_afford(  # noqa: PLR0917
                               drawdown room) / (risk_per_lot + round_trip_cost)),   loss at the stop ≤ 10%
                     position caps )
 
-    10% of available capital is kept for the stop-loss (CASH_BUFFER_PCT 0.10): ₹20,000 → ₹18,000 → 1 lot at ₹9,750. Risk is the loss at the STOP (``risk_per_lot``), not
+    10% of available capital is kept for the stop-loss (CASH_BUFFER_PCT 0.10): ₹20,000 → ₹18,000 → 1 lot
+    at ₹9,750. Risk is the loss at the STOP (``risk_per_lot``), not
     the full premium. Performance / goal / drawdown multipliers do not scale it; the probation multiplier of
     the resume protocol (§7.7 step 4) still does, and every halt and limit still refuses."""
     r = cfg.risk
