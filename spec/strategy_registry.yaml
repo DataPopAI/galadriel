@@ -813,7 +813,10 @@ strategies:
   - id: seas_intraday_momentum
     name: "Market intraday momentum (first half-hour to last half-hour)"
     family: seasonality
-    tier: HYPOTHESIS
+    # RETIRED 2026-12-02 by its own pre-registered archive test (derive_archive, 751 sessions,
+    # 2023-11-22..2026-12-02): 199 signals, hit 56.8 %, +2.13 pts futures (t 0.83, p 0.20),
+    # option proxy 0.55 x pts - 150/65 = -1.14 pts -> DISQUALIFIED before paper. claude/M3_RESULTS.md
+    tier: RETIRED
     auction_relation: WITH
     literature:
       - cite: "Gao, Han, Li & Zhou (2018), 'Market Intraday Momentum', Journal of Financial Economics. SSRN 2440866"
