@@ -31,6 +31,7 @@ def main() -> int:
     seed_pv = seed_v = 0.0
     first_dv_pv: float | None = None
     first_moves: list[dict[str, object]] = []
+    dvs: list[float] = []
     prev_vol = prev_ltp = None
     rows: list[dict[str, object]] = []
     jumps: list[tuple[int, float]] = []
@@ -57,6 +58,8 @@ def main() -> int:
             first_moves.append({"local_ns": rec.local_ns, "exch_ns": rec.exch_ns, **{k: m.get(k) for k in keep}})
         if dv > 0 and not seed_v and atp:
             seed_pv, seed_v = dv * float(atp), dv  # first volume of the session, priced at the feed ATP
+        if dv > 0 and seed_v:
+            dvs.append(dv)
         if dv < 0:
             regress += 1
         elif dv > 0:
@@ -83,6 +86,21 @@ def main() -> int:
             )
             next_min += 60_000_000_000
 
+    # where in the day the drift sits, and how large each feed push (one conflated "print") is
+    by_half_hour: dict[str, list[float]] = {}
+    import datetime as _dt  # noqa: PLC0415
+
+    ist = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
+    for r in rows:
+        t = _dt.datetime.fromtimestamp(int(r["t"]) / 1e9, ist)  # type: ignore[call-overload]
+        key = f"{t.hour:02d}:{30 * (t.minute // 30):02d}"
+        by_half_hour.setdefault(key, []).append(abs(float(r["seeded"] if r["seeded"] is not None else r["derived"])))  # type: ignore[arg-type]
+    drift_by_half_hour = {
+        k: [round(max(v), 3), round(sorted(v)[len(v) // 2], 3), len(v)] for k, v in sorted(by_half_hour.items())
+    }
+    ds = sorted(dvs)
+    bundle = [ds[int(f * (len(ds) - 1))] for f in (0.5, 0.9, 0.99)] if ds else None
+
     def q(key: str) -> list[float]:
         s = sorted(abs(float(r[key])) for r in rows if r[key] is not None)  # type: ignore[arg-type]
         return [s[int(f * (len(s) - 1))] for f in (0.5, 0.9, 1.0)] if s else []
@@ -94,6 +112,9 @@ def main() -> int:
                 "minutes": len(rows),
                 "abs_drift_p50_p90_max": {k: q(k) for k in ("derived", "seeded", "mid_px")},
                 "volume_regressions": regress,
+                "drift_by_half_hour_max_median_n": drift_by_half_hour,
+                "pushes_with_volume": len(dvs),
+                "contracts_per_push_p50_p90_p99": bundle,
                 "volume_jumps_over_200k": jumps[:10],
                 "first_moves": first_moves,
                 "first_rows": rows[:5],
