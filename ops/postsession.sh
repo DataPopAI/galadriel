@@ -9,6 +9,8 @@ today=$(TZ=Asia/Kolkata date +%F)
 rc=0
 if [[ -f "$REC/$today/manifest.json" ]]; then
   .venv/bin/python tools/ob_archive.py "$REC/$today" || rc=1
+  # 5.3 calibration tables (ER by time of day, ATR, u9 moves, trend LR/hazard) from the stored candles
+  .venv/bin/python tools/derive_archive.py --tables --json /tmp/derive_tables.json >/dev/null || rc=1
 else
   echo "postsession: no finished recording for $today (holiday or recorder down); archive skipped"
 fi

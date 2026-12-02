@@ -384,6 +384,12 @@ def load_prior(conn: psycopg.Connection, cfg: Config, today: dt.date, bars_per_s
         (IND_SYMBOL, today, int(cfg.exe.CALIB_SESSIONS)),
     ).fetchall()
     ctx = PriorContext()
+    # ER at the same minute over the trailing sessions (Indicators §6.7.1), from tools/derive_archive.py
+    er = conn.execute(
+        "SELECT payload FROM galadriel.calibration_tables WHERE name = 'er_tod' ORDER BY computed_at DESC LIMIT 1"
+    ).fetchone()
+    if er is not None:
+        ctx.er_tod = {int(k): [float(x) for x in v] for k, v in er[0].items()}
     if not rows:
         return ctx
     last = rows[0]
