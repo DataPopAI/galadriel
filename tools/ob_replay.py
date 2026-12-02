@@ -67,6 +67,7 @@ def run(
     *,
     hook: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
     setup: Callable[[OrderbookDesk, IndicatorsDesk], None] | None = None,
+    until_ns: int | None = None,
 ) -> tuple[dict[str, Any], OrderbookDesk, IndicatorsDesk]:
     """``hook(now_ns, ob_snapshot, last_ind_snapshot)`` runs after every Orderbook publish (the Strategies
     replay drives its trigger layer from it); ``setup`` sees both desks before the first record."""
@@ -108,6 +109,8 @@ def run(
     n = 0
     t_start = time.perf_counter()
     for stream, rec in merged(session, ["tbt", "data"]):
+        if until_ns is not None and rec.local_ns >= until_ns:
+            break
         n += 1
         w0 = time.perf_counter()
         if next_pub is None:
@@ -245,8 +248,35 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--session-hours", dest="hours")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--profile", type=Path, help="one cProfile'd run; top functions written to this file")
+    ap.add_argument("--until", help="stop at this IST time (HH:MM), e.g. to profile the open only")
     a = ap.parse_args()
-    results = [run(a.session, a.hours)[0] for _ in range(a.runs)]
+    until_ns = None
+    if a.until:
+        hh, mm = (int(x) for x in a.until.split(":"))
+        ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+        day = dt.date.fromisoformat(a.session.name)
+        until_ns = int(dt.datetime.combine(day, dt.time(hh, mm), ist).timestamp()) * 1_000_000_000
+    if a.profile:
+        import cProfile  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        import pstats  # noqa: PLC0415
+
+        prof = cProfile.Profile()
+        prof.enable()
+        rep, _, _ = run(a.session, a.hours, until_ns=until_ns)
+        prof.disable()
+        buf = io.StringIO()
+        pstats.Stats(prof, stream=buf).sort_stats("tottime").print_stats(35)
+        pstats.Stats(prof, stream=buf).sort_stats("cumulative").print_stats(35)
+        a.profile.write_text(
+            json.dumps({k: rep[k] for k in ("records", "wall_sec", "max_snapshot_age_at_10x_ms")})
+            + "\n"
+            + buf.getvalue(),
+            encoding="utf-8",
+        )
+        return 0
+    results = [run(a.session, a.hours, until_ns=until_ns)[0] for _ in range(a.runs)]
     out = results[0]
     out["deterministic"] = len({r["digest"] for r in results}) == 1
     text = json.dumps(out, indent=2, default=str)
