@@ -640,7 +640,9 @@ class StrategiesConfig(_Desk):
     DISCOVERY_PENALTY: float  # set; STRAT §7.4, §14
     DSR_MIN: float  # set; STRAT §7.4, §14
     ECS_CALIBRATED: bool  # set; STRAT §7.A.3.6, §14
+    EXPIRY_PIN_TOL_PTS: float | None  # spec_gap; REGISTRY exclusions.expiry_day_long_premium (named, no value)
     FDR_Q: float  # set; STRAT §1.3, §14
+    IB_MAX_WIDTH_ATR: float  # set; REGISTRY vp_ib_extension regime_filter (default 1.5 ATR)
     LATENCY_EXCLUDE_MS: int | None  # runtime; STRAT §2.1, §14
     LCB_Z: float  # set; STRAT §10.3, §14, §16, §16.C
     MAX_CONDITION_DIMS: int  # set; STRAT §8.3, §14
@@ -649,6 +651,7 @@ class StrategiesConfig(_Desk):
     MIN_GAIN_COST_MULT: float  # ref exe.MIN_GAIN_COST_MULT; EXE §3.A.1c, §6.3, §14
     MIN_TARGET_PTS: float  # ref exe.MIN_TARGET_PTS; EXE §6.3, §8.5B.3, §14, §15.6
     MIN_TIME_STOP_MIN: int  # ref exe.MIN_TIME_STOP_MIN; EXE §3.A.1a, §6.2A.3, §6.2B.6a, §6.3, §7.1E.3, §8.4A.4, §8.7, §14
+    OI_STALE_MIN: int | None  # spec_gap; REGISTRY opt_oi_wall_break, opt_writer_squeeze regime_filter; EXE §15 (named, no value)
     PAPER_MIN_OOS: int  # set; STRAT §14
     PAPER_MIN_TRADES: int  # set; STRAT §3, §14
     PARTITION_SPLIT: Mapping[str, float]  # set; STRAT §14

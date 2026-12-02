@@ -322,6 +322,22 @@ class OptionsDesk:
         scheduled = [d for d in (self.fut_expiry,) if d is not None]
         basis, bflags = self.basis.update(basis, now_ts, self.session_date, scheduled)
         g = self.gex
+        # Registry opt_oi_wall_break: every tracked (strike, role) with its lifecycle state and its OI
+        # concentration = strike OI / mean OI across the published side's strikes (Options §4.2).
+        side_oi = {"RESISTANCE": {x.strike: x.oi for x in calls}, "SUPPORT": {x.strike: x.oi for x in puts}}
+        oi_walls = []
+        for (k, role), state in sorted(self.levels.states().items()):
+            book = side_oi.get(role, {})
+            mean = sum(book.values()) / len(book) if book else 0.0
+            oi_k = book.get(k)
+            oi_walls.append(
+                {
+                    "strike": k,
+                    "role": role,
+                    "state": state,
+                    "concentration": None if oi_k is None or mean <= 0 else oi_k / mean,
+                }
+            )
         self.snapshot_last = {
             "desk": "OPTIONS",
             "ts": now.isoformat(timespec="milliseconds"),
@@ -364,6 +380,7 @@ class OptionsDesk:
                 else pcr_oi - self.pcr_open[0],
             },
             "writers": {"nwb": nwb, "rr25": rr, "bf25": bf},
+            "oi_walls": oi_walls,
             "straddle_em": straddle_em(legs, atm_k),
             "quality_flags": sorted({*chain.flags, *bflags}),
         }
