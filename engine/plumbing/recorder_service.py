@@ -220,10 +220,7 @@ class RecorderService:
                 self.stop_flag.wait(1.0)
         finally:
             for f in (tbt, data, order):
-                try:
-                    f.stop()
-                except Exception as exc:
-                    log.warning("stop %s: %r", type(f).__name__, exc)
+                _bounded_stop(f, STOP_TIMEOUT_SEC)
             chain_thread.join(timeout=15)
             summary = recorder.close()
             manifest = {
@@ -302,6 +299,30 @@ class RecorderService:
         return th
 
 
+STOP_TIMEOUT_SEC = 10.0
+
+
+def _bounded_stop(feed: Any, timeout: float) -> bool:
+    """Stop a feed without letting it hang the close: the Fyers SDK's ``close_connection`` can block on a
+    thread join (2026-12-02: the order socket held the recorder open after 15:50, so no manifest was
+    written). The stop runs in a daemon thread; past ``timeout`` it is abandoned and logged."""
+    name = type(feed).__name__
+
+    def go() -> None:
+        try:
+            feed.stop()
+        except Exception as exc:
+            log.warning("stop %s: %r", name, exc)
+
+    th = threading.Thread(target=go, name=f"stop-{name}", daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        log.warning("stop %s: still blocked after %.0f s; abandoned so the manifest is written", name, timeout)
+        return False
+    return True
+
+
 def dt_combine(day: dt.date, t: dt.time) -> float:
     return dt.datetime.combine(day, t, tzinfo=IST).timestamp()
 
@@ -319,4 +340,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    logging.shutdown()
+    sys.stdout.flush()
+    # The manifest is on disk by now; a socket thread the SDK left non-daemon must not keep the process
+    # alive past the session (that is what blocked the 2026-12-02 close), so exit hard.
+    os._exit(code)
