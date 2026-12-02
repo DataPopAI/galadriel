@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6.0.2,<7",
     "requests>=2.31.0",
     "uvicorn>=0.32",
+    "websockets>=13",  # the ASGI server needs it for /ws; without it every upgrade fails silently
     "websocket-client>=1.6.1",
     "zstandard>=0.23",
 ]

@@ -75,3 +75,12 @@ def test_api_is_closed_until_login_then_open(client: TestClient, tmp_path: Path)
     assert (tmp_path / "engine" / "dashboard_heartbeat").exists()
     assert client.post("/api/command", json={"command": "STOP"}).status_code == 400  # needs confirm
     assert client.post("/api/command", json={"command": "LIVE"}).status_code == 400
+
+
+def test_asgi_server_has_a_websocket_implementation() -> None:
+    """uvicorn without ``websockets``/``wsproto`` answers every /ws upgrade with a plain 200 and the
+    dashboard never receives a frame (2026-12-02: Fyers showed 'not connected' with a valid token).
+    TestClient does not need the library, so the gateway tests alone cannot catch this."""
+    import importlib.util
+
+    assert importlib.util.find_spec("websockets") is not None or importlib.util.find_spec("wsproto") is not None
