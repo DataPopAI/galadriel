@@ -30,6 +30,7 @@ def main() -> int:
     pv = v = pv_mid = 0.0
     seed_pv = seed_v = 0.0
     first_dv_pv: float | None = None
+    first_moves: list[dict[str, object]] = []
     prev_vol = prev_ltp = None
     rows: list[dict[str, object]] = []
     jumps: list[tuple[int, float]] = []
@@ -51,6 +52,9 @@ def main() -> int:
             next_min = rec.local_ns - rec.local_ns % 60_000_000_000 + 60_000_000_000
             continue
         dv = vol - (prev_vol or 0.0)
+        if dv and len(first_moves) < 12:
+            keep = ("ltp", "avg_trade_price", "vol_traded_today", "last_traded_time", "exch_feed_time", "open_price")
+            first_moves.append({"local_ns": rec.local_ns, "exch_ns": rec.exch_ns, **{k: m.get(k) for k in keep}})
         if dv > 0 and not seed_v and atp:
             seed_pv, seed_v = dv * float(atp), dv  # first volume of the session, priced at the feed ATP
         if dv < 0:
@@ -91,6 +95,7 @@ def main() -> int:
                 "abs_drift_p50_p90_max": {k: q(k) for k in ("derived", "seeded", "mid_px")},
                 "volume_regressions": regress,
                 "volume_jumps_over_200k": jumps[:10],
+                "first_moves": first_moves,
                 "first_rows": rows[:5],
                 "last_rows": rows[-3:],
             },
