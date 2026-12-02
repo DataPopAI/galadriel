@@ -37,6 +37,15 @@ def main() -> int:
     jumps: list[tuple[int, float]] = []
     regress = 0
     next_min = None
+    # "desk": exactly what the Orderbook Desk now does (52f993f) — in-session prints only (last_traded_time
+    # at or after the open), with the pre-open block priced at the feed ATP on the first in-session quote
+    import datetime as _dt0  # noqa: PLC0415
+
+    ist0 = _dt0.timezone(_dt0.timedelta(hours=5, minutes=30))
+    open_s = int(_dt0.datetime.combine(_dt0.date.fromisoformat(session.name), _dt0.time(9, 15), ist0).timestamp())
+    base_vol: float | None = None
+    desk_started = False
+    dpv = dvol = dpv_mid = 0.0
     for rec in read_stream(session / "data.galrec"):
         if rec.kind is not Kind.JSON:
             continue
@@ -48,6 +57,7 @@ def main() -> int:
             continue
         vol, ltp = float(vol), float(ltp)
         if first is None:
+            base_vol = vol
             first = {"local_ns": rec.local_ns, "vol": vol, "ltp": ltp, "atp": atp}
             prev_vol, prev_ltp = vol, ltp
             next_min = rec.local_ns - rec.local_ns % 60_000_000_000 + 60_000_000_000
@@ -60,6 +70,18 @@ def main() -> int:
             seed_pv, seed_v = dv * float(atp), dv  # first volume of the session, priced at the feed ATP
         if dv > 0 and seed_v:
             dvs.append(dv)
+        ltt = m.get("last_traded_time")
+        if dv > 0 and ltt is not None and int(ltt) >= open_s:
+            if not desk_started:
+                desk_started = True
+                block = (vol - dv) - (base_vol or 0.0)
+                if block > 0 and atp:
+                    dpv += block * float(atp)
+                    dpv_mid += block * float(atp)
+                    dvol += block
+            dpv += dv * ltp
+            dpv_mid += dv * (ltp + (prev_ltp or ltp)) / 2
+            dvol += dv
         if dv < 0:
             regress += 1
         elif dv > 0:
@@ -80,6 +102,8 @@ def main() -> int:
                     "derived": round(pv / v - a, 3),
                     "seeded": round((pv - (first_dv_pv or 0.0) + seed_pv) / v - a, 3) if seed_v else None,
                     "mid_px": round(pv_mid / v - a, 3),
+                    "desk": round(dpv / dvol - a, 3) if dvol else None,
+                    "desk_mid": round(dpv_mid / dvol - a, 3) if dvol else None,
                     "vol_seen": v,
                     "vol_feed": vol,
                 }
@@ -94,12 +118,17 @@ def main() -> int:
     for r in rows:
         t = _dt.datetime.fromtimestamp(int(r["t"]) / 1e9, ist)  # type: ignore[call-overload]
         key = f"{t.hour:02d}:{30 * (t.minute // 30):02d}"
-        by_half_hour.setdefault(key, []).append(abs(float(r["seeded"] if r["seeded"] is not None else r["derived"])))  # type: ignore[arg-type]
+        if r["desk"] is not None:
+            by_half_hour.setdefault(key, []).append(abs(float(r["desk"])))  # type: ignore[arg-type]
     drift_by_half_hour = {
         k: [round(max(v), 3), round(sorted(v)[len(v) // 2], 3), len(v)] for k, v in sorted(by_half_hour.items())
     }
     ds = sorted(dvs)
     bundle = [ds[int(f * (len(ds) - 1))] for f in (0.5, 0.9, 0.99)] if ds else None
+
+    def within(key: str) -> float | None:
+        xs = [abs(float(r[key])) for r in rows if r[key] is not None]  # type: ignore[arg-type]
+        return round(sum(1 for x in xs if x <= 0.5) / len(xs), 3) if xs else None
 
     def q(key: str) -> list[float]:
         s = sorted(abs(float(r[key])) for r in rows if r[key] is not None)  # type: ignore[arg-type]
@@ -110,7 +139,8 @@ def main() -> int:
             {
                 "first_quote": first,
                 "minutes": len(rows),
-                "abs_drift_p50_p90_max": {k: q(k) for k in ("derived", "seeded", "mid_px")},
+                "abs_drift_p50_p90_max": {k: q(k) for k in ("derived", "mid_px", "desk", "desk_mid")},
+                "within_0_5": {k: within(k) for k in ("desk", "desk_mid")},
                 "volume_regressions": regress,
                 "drift_by_half_hour_max_median_n": drift_by_half_hour,
                 "pushes_with_volume": len(dvs),
