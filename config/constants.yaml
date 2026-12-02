@@ -276,23 +276,40 @@ ind:
   CANDLE_VWAP_PRICE: {value: TYPICAL, unit: enum, choices: [TYPICAL, CLOSE, HL2, OHLC4], src: "IND §4.4, §12"}
   CLOSE_SETTLE_MIN: {value: 10, unit: min, src: "IND §8.5, §12"}
   COMPOSITE_SESSIONS: {value: 5, unit: sessions, src: "IND §6.3, §7.2, §12"}
+  EARLY_PCTILE_BUMP: {value: 10, unit: pctile, src: "IND §6.7.4"}
+  ER_BALANCE_PCTILE: {value: 35, unit: pctile, status: provisional, src: "IND §6.7.2"}
+  ER_IMBALANCE_PCTILE: {value: 65, unit: pctile, status: provisional, src: "IND §6.7.2"}
+  ER_NET_ATR_MULT: {value: 0.5, unit: ratio, src: "IND §6.7.1a"}
+  ER_PATH_ATR_MULT: {value: 0.25, unit: ratio, src: "IND §6.7.1a"}
   FORCE_RECOMPUTE: {value: false, unit: bool, src: "IND §12"}
   GAP_PTS: {value: 50.0, unit: pts, src: "IND §4.5, §12"}
   HVN_MULT: {value: 1.5, unit: mult, src: "IND §5.4, §12"}
+  LIVE_PROFILE_ALPHA: {value: 0.75, unit: ratio, src: "IND §6.5"}
   LVN_MULT: {value: 0.4, unit: mult, src: "IND §5.4, §12"}
   MAX_ANCHORS: {value: 6, unit: count, src: "IND §4.5, §12"}
   MAX_HISTORY_REQUESTS_PER_DAY: {value: 3, unit: count, src: "IND §8.3, §8.9, §12, §13"}
   MAX_NAKED_POCS: {value: 5, unit: count, src: "IND §5.7, §12"}
   MAX_UNCLASSIFIED_PCT: {ref: ob.MAX_UNCLASSIFIED_PCT}
   NAKED_POC_LOOKBACK: {value: 60, unit: count, src: "IND §5.7, §7.2, §8.4, §12, §14.A"}
+  OPEN_AUCTION_CROSSES: {value: 2, unit: count, status: provisional, src: "IND §6.7.4"}
+  OPEN_DRIVE_ATR: {value: 6.0, unit: ratio, status: provisional, src: "IND §6.7.4"}
+  OPEN_PROBE_ATR: {value: 2.0, unit: ratio, status: provisional, src: "IND §6.7.4"}
+  OPEN_RETURN_TOL_ATR: {value: 0.5, unit: ratio, status: provisional, src: "IND §6.7.4"}
+  OPEN_SETTLE_MIN: {value: 5, unit: min, status: provisional, src: "IND §6.7.4"}
+  OPEN_WINDOW_MIN: {value: 30, unit: min, status: provisional, src: "IND §6.7.4"}
   POC_MIN_STRENGTH: {value: 1.8, unit: ratio, src: "IND §5.1.1, §5.2, §12"}
   PRINTS_STALE_SEC: {value: 10, unit: s, src: "IND §10, §12"}
+  PRIOR_PROFILE_ALPHA: {value: 0.45, unit: ratio, src: "IND §6.5"}
+  PROFILE_COMPARE_OVERLAP_PCT: {value: 0.2, unit: frac, src: "IND §6.5; FUNCTION_CATALOG §12.1"}
   PROFILE_MIN_MATURITY: {value: 0.25, unit: ratio, src: "IND §5.5.1, §5.6, §6.7.2, §12"}
   PROFILE_TICK: {value: 5.0, unit: ratio, src: "IND §5.1, §5.1.1, §6.5, §8.10, §12, §13, §14.A"}
   PROFILE_WINDOW_MIN: {value: 60, unit: min, src: "IND §5.1, §12"}
   PUBLISH_SEC: {value: 2, unit: s, src: "IND §3, §9, §12"}
   RECONCILE_SEC: {value: 60, unit: s, src: "IND §4.6, §12"}
   ROLLING_VWAP_MIN: {value: 30, unit: min, src: "IND §4.5, §12"}
+  SHAPE_SKEW_MIN: {value: 0.5, unit: ratio, status: provisional, src: "IND §5.5.1"}
+  SHAPE_TREND_POC_MAX: {value: 0.06, unit: frac, status: provisional, src: "IND §5.5.1"}
+  SHOW_PRIOR_PROFILE: {value: true, unit: bool, src: "IND §6.5"}
   STATE_SNAPSHOT_SEC: {value: 30, unit: s, src: "IND §3, §12, §13"}
   SWING_PTS: {value: 60.0, unit: pts, src: "IND §4.5, §12"}
   VA_PCT: {value: 0.7, unit: frac, src: "IND §5.3, §12, §13"}

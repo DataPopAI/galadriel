@@ -269,23 +269,40 @@ class IndicatorsConfig(_Desk):
     CANDLE_VWAP_PRICE: Literal['TYPICAL', 'CLOSE', 'HL2', 'OHLC4']  # set; IND §4.4, §12
     CLOSE_SETTLE_MIN: int  # set; IND §8.5, §12
     COMPOSITE_SESSIONS: int  # set; IND §6.3, §7.2, §12
+    EARLY_PCTILE_BUMP: int  # set; IND §6.7.4
+    ER_BALANCE_PCTILE: int  # provisional; IND §6.7.2
+    ER_IMBALANCE_PCTILE: int  # provisional; IND §6.7.2
+    ER_NET_ATR_MULT: float  # set; IND §6.7.1a
+    ER_PATH_ATR_MULT: float  # set; IND §6.7.1a
     FORCE_RECOMPUTE: bool  # set; IND §12
     GAP_PTS: float  # set; IND §4.5, §12
     HVN_MULT: float  # set; IND §5.4, §12
+    LIVE_PROFILE_ALPHA: float  # set; IND §6.5
     LVN_MULT: float  # set; IND §5.4, §12
     MAX_ANCHORS: int  # set; IND §4.5, §12
     MAX_HISTORY_REQUESTS_PER_DAY: int  # set; IND §8.3, §8.9, §12, §13
     MAX_NAKED_POCS: int  # set; IND §5.7, §12
     MAX_UNCLASSIFIED_PCT: float  # ref ob.MAX_UNCLASSIFIED_PCT; OB §5.2, §6.5.6, §12.2, §14; FUNCTION_CATALOG §13
     NAKED_POC_LOOKBACK: int  # set; IND §5.7, §7.2, §8.4, §12, §14.A
+    OPEN_AUCTION_CROSSES: int  # provisional; IND §6.7.4
+    OPEN_DRIVE_ATR: float  # provisional; IND §6.7.4
+    OPEN_PROBE_ATR: float  # provisional; IND §6.7.4
+    OPEN_RETURN_TOL_ATR: float  # provisional; IND §6.7.4
+    OPEN_SETTLE_MIN: int  # provisional; IND §6.7.4
+    OPEN_WINDOW_MIN: int  # provisional; IND §6.7.4
     POC_MIN_STRENGTH: float  # set; IND §5.1.1, §5.2, §12
     PRINTS_STALE_SEC: int  # set; IND §10, §12
+    PRIOR_PROFILE_ALPHA: float  # set; IND §6.5
+    PROFILE_COMPARE_OVERLAP_PCT: float  # set; IND §6.5; FUNCTION_CATALOG §12.1
     PROFILE_MIN_MATURITY: float  # set; IND §5.5.1, §5.6, §6.7.2, §12
     PROFILE_TICK: float  # set; IND §5.1, §5.1.1, §6.5, §8.10, §12, §13, §14.A
     PROFILE_WINDOW_MIN: int  # set; IND §5.1, §12
     PUBLISH_SEC: int  # set; IND §3, §9, §12
     RECONCILE_SEC: int  # set; IND §4.6, §12
     ROLLING_VWAP_MIN: int  # set; IND §4.5, §12
+    SHAPE_SKEW_MIN: float  # provisional; IND §5.5.1
+    SHAPE_TREND_POC_MAX: float  # provisional; IND §5.5.1
+    SHOW_PRIOR_PROFILE: bool  # set; IND §6.5
     STATE_SNAPSHOT_SEC: int  # set; IND §3, §12, §13
     SWING_PTS: float  # set; IND §4.5, §12
     VA_PCT: float  # set; IND §5.3, §12, §13
