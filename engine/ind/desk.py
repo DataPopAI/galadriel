@@ -40,6 +40,7 @@ from engine.ind.vwap import (
     RollingVwap,
     VwapAcc,
     band_state,
+    candle_price,
     position,
     reconcile_atp,
     vwap_crosses,
@@ -129,6 +130,8 @@ class IndicatorsDesk:
         self.er: float | None = None
         self.er_p: float | None = None
         self.consumed: list[tuple[float, str]] = []
+        self.late_start = False  # a START after the open: VWAP rebuilt from candles (MIXED), no profile today
+        self._net: float | None = None
         o = dt.datetime.combine(self.session_date, self.session_open, IST)
         self.open_ns = int(o.timestamp()) * NS
 
@@ -216,6 +219,92 @@ class IndicatorsDesk:
             )
         self._net = net
 
+    def seed_from_candles(self, bars: Sequence[tuple[int, float, float, float, float, float]]) -> None:
+        """Late START or restart without a usable snapshot (§7.1, Execution §6.2B.1.3): today's 1-minute
+        candles up to the last completed bar rebuild the VWAP as CANDLE tier (MIXED once prints flow) and
+        the bar series ER, swings and the opening type read. The profile is **not** rebuilt from candles —
+        an approximation would be read as exact (§5.1) — so today's POC/VAH/VAL stay null with
+        ``PROFILE_QUALITY_LOW`` for the rest of the session."""
+        method = str(self.cfg.ind.CANDLE_VWAP_PRICE)
+        for ts, o, h, lo, c, v in bars:
+            px = candle_price(method, o, h, lo, c)
+            self.session.add(px, v, ts + NS_MIN - 1, candle=True)
+            self.minutes.add(ts, px, v, ts + NS_MIN - 1, candle=True)
+            if self.first_px is None:
+                self.first_px = o
+            if self.high is None or h > self.high[0]:
+                self.high = (h, ts)
+            if self.low is None or lo < self.low[0]:
+                self.low = (lo, ts)
+            self.last_px = c
+            self.on_bar_close(ts, o, h, lo, c)
+        self.late_start = bool(bars)
+
+    # -- restart recovery (§3 step 6, test 26) -------------------------------------------------------
+
+    def to_state(self) -> dict[str, Any]:
+        """Every accumulator, JSON-serialisable, for ``live_state`` every ``STATE_SNAPSHOT_SEC``."""
+        return {
+            "session": _acc(self.session),
+            "minutes": {str(k): _acc(g) for k, g in self.minutes.groups.items()},
+            "profile": [_kv(self.profile.buy), _kv(self.profile.sell), _kv(self.profile.uncl)],
+            "prof_min": [[m, {str(k): v for k, v in cells.items()}] for m, cells in self.prof_min],
+            "bars": [[b.ts_min, b.high, b.low, b.close] for b in self.bars],
+            "closes": self.closes,
+            "vwap_at_close": self.vwap_at_close,
+            "close_minus_vwap": self.close_minus_vwap,
+            "returns": self.returns,
+            "first_px": self.first_px, "last_px": self.last_px, "last_print_ns": self.last_print_ns,
+            "high": self.high, "low": self.low, "touched": [self.touched_2, self.touched_3],
+            "atp": self.atp, "feed_vol": self.feed_vol, "feed_ts": self.feed_ts,
+            "opening": None if self.opening is None else [self.opening.kind, self.opening.direction],
+            "zz": {"swings": [[x.kind, x.price, x.bar_ts, x.confirmed_ts] for x in self.zz.swings],
+                   "dir": self.zz._dir, "ext": self.zz._ext, "ext_ts": self.zz._ext_ts,
+                   "hi": self.zz._hi, "lo": self.zz._lo},
+            "naked": [[x.origin_date.isoformat(), x.price, x.status,
+                       None if x.consumed_date is None else x.consumed_date.isoformat()] for x in self.naked.items],
+            "naked_range": [self.naked._lo, self.naked._hi],
+            "consumed": self.consumed, "er": self.er, "er_p": self.er_p, "net": self._net,
+            "late_start": self.late_start,
+        }  # fmt: skip
+
+    def restore(self, st: Mapping[str, Any]) -> None:
+        """Resume from a ``to_state`` snapshot (after ``__post_init__`` with the same prior context)."""
+        from engine.exe.swing import Swing  # noqa: PLC0415
+        from engine.ind.naked import NakedPoc  # noqa: PLC0415
+
+        self.session = _unacc(st["session"])
+        self.minutes = MinuteVwap({int(k): _unacc(v) for k, v in st["minutes"].items()})
+        b, se, u = st["profile"]
+        self.profile = Profile(self.ptick, "FOOTPRINT", _unkv(b), _unkv(se), _unkv(u))
+        self.prof_min = deque((int(m), {int(k): list(v) for k, v in cells.items()}) for m, cells in st["prof_min"])
+        self.bars = [OpenBar(int(t), h, lo, c) for t, h, lo, c in st["bars"]]
+        # the rolling window holds completed minutes only; the open minute joins at snapshot time
+        self.rolling = RollingVwap(int(self.cfg.ind.ROLLING_VWAP_MIN))
+        for bt in (self.open_ns + x.ts_min * NS_MIN for x in self.bars):
+            if bt in self.minutes.groups:
+                self.rolling.add_minute(bt, self.minutes.groups[bt])
+        self.closes, self.vwap_at_close = list(st["closes"]), list(st["vwap_at_close"])
+        self.close_minus_vwap, self.returns = list(st["close_minus_vwap"]), list(st["returns"])
+        self.first_px, self.last_px, self.last_print_ns = st["first_px"], st["last_px"], st["last_print_ns"]
+        self.high = None if st["high"] is None else (st["high"][0], int(st["high"][1]))
+        self.low = None if st["low"] is None else (st["low"][0], int(st["low"][1]))
+        self.touched_2, self.touched_3 = st["touched"]
+        self.atp, self.feed_vol, self.feed_ts = st["atp"], st["feed_vol"], st["feed_ts"]
+        self.opening = None if st["opening"] is None else OpeningType(st["opening"][0], st["opening"][1])
+        z = st["zz"]
+        self.zz.swings = [Swing(k, p, int(t), int(c)) for k, p, t, c in z["swings"]]
+        self.zz._dir, self.zz._ext, self.zz._ext_ts = z["dir"], z["ext"], z["ext_ts"]
+        self.zz._hi = None if z["hi"] is None else (z["hi"][0], int(z["hi"][1]))
+        self.zz._lo = None if z["lo"] is None else (z["lo"][0], int(z["lo"][1]))
+        self.naked.items = [
+            NakedPoc(dt.date.fromisoformat(d), p, s, None if c is None else dt.date.fromisoformat(c))
+            for d, p, s, c in st["naked"]
+        ]
+        self.naked._lo, self.naked._hi = st["naked_range"]
+        self.consumed = [tuple(x) for x in st["consumed"]]
+        self.er, self.er_p, self._net, self.late_start = st["er"], st["er_p"], st["net"], st["late_start"]
+
     # -- derived ----------------------------------------------------------------------------------
 
     def _maturity(self) -> float | None:
@@ -243,7 +332,7 @@ class IndicatorsDesk:
             float(ind.SHAPE_SKEW_MIN),
         )
         unc = self.profile.unclassified_pct()
-        quality_low = unc is not None and unc > float(ind.MAX_UNCLASSIFIED_PCT)
+        quality_low = self.late_start or (unc is not None and unc > float(ind.MAX_UNCLASSIFIED_PCT))
         if quality_low:
             flags.append("PROFILE_QUALITY_LOW")
         if mat is None or mat < float(ind.PROFILE_MIN_MATURITY):
@@ -312,7 +401,7 @@ class IndicatorsDesk:
             return auction_state(
                 self.er,
                 self.er_p,
-                getattr(self, "_net", None),
+                self._net,
                 lv["shape"],
                 price,
                 lv["val"],
@@ -551,6 +640,22 @@ class IndicatorsDesk:
         if self.atr_1min is None:
             gaps.append("opt.ATR_PERIOD (ER guards: auction_state UNDEFINED)")
         return gaps
+
+
+def _acc(a: VwapAcc) -> list[Any]:
+    return [a.p0, a.w, a.mean, a.m2, a.tick_vol, a.candle_vol, a.candle_bars, a.last_ts]
+
+
+def _unacc(x: Sequence[Any]) -> VwapAcc:
+    return VwapAcc(*x)
+
+
+def _kv(d: Mapping[int, float]) -> dict[str, float]:
+    return {str(k): v for k, v in d.items()}
+
+
+def _unkv(d: Mapping[str, float]) -> dict[int, float]:
+    return {int(k): float(v) for k, v in d.items()}
 
 
 def _va_pos(price: float | None, val: float | None, vah: float | None) -> str | None:

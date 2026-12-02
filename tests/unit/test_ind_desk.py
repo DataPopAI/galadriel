@@ -111,3 +111,61 @@ def test_29_scope_boundary_no_adx_atr_or_rv_here() -> None:
         tree = ast.parse(f.read_text(encoding="utf-8"))
         names = {n.name.lower() for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         assert not {n for n in names if n.startswith(("adx", "atr", "wilder", "realized_vol", "rv_"))}, f.name
+
+
+def _drive(
+    d: IndicatorsDesk,
+    prints: list[tuple[int, int, str | None, int]],
+    bars: list[tuple[int, float, float, float, float]],
+) -> None:
+    bi = 0
+    for px, q, side, ts in prints:
+        while bi < len(bars) and bars[bi][0] + MIN <= ts:
+            d.on_bar_close(*bars[bi])
+            bi += 1
+        d.on_print(px, q, side, ts)
+
+
+def test_26_restart_from_a_snapshot_matches_an_uninterrupted_run() -> None:
+    rng = random.Random(11)
+    prints = []
+    for i in range(3000):
+        prints.append((260000 + rng.randint(-200, 200), 65 * rng.randint(1, 3), rng.choice(("BUY", "SELL", None)),
+                       OPEN + i * S // 2))  # fmt: skip
+    bars = []
+    for m in range(25):
+        ps = [p[0] * 0.1 for p in prints if OPEN + m * MIN <= p[3] < OPEN + (m + 1) * MIN]
+        bars.append((OPEN + m * MIN, ps[0], max(ps), min(ps), ps[-1]))
+    prior = PriorContext(trailing_full_vols=[5_000_000.0] * 20, close=26010.0, poc=26000.0, vah=26020.0, val=25980.0)
+    a = _ind(prior)
+    _drive(a, prints, bars)
+    b = _ind(prior)
+    half = len(prints) // 2
+    cut = prints[half][3]
+    _drive(b, prints[:half], [x for x in bars if x[0] + MIN <= cut])
+    state = json.loads(json.dumps(b.to_state()))  # what live_state stores
+    c = _ind(prior)
+    c.restore(state)
+    _drive(c, prints[half:], [x for x in bars if x[0] + MIN > cut])
+    now = prints[-1][3] + S
+    sa, sc = a.snapshot(now), c.snapshot(now)
+    sa.pop("ts_published")
+    sc.pop("ts_published")
+    assert json.dumps(sa, sort_keys=True, default=str) == json.dumps(sc, sort_keys=True, default=str)
+
+
+def test_7_late_start_is_mixed_with_accurate_tick_share_and_no_profile() -> None:
+    d = _ind()
+    candles = [(OPEN + m * MIN, 26000.0, 26004.0, 25996.0, 26001.0, 6500.0) for m in range(30)]
+    d.seed_from_candles(candles)
+    t = OPEN + 30 * MIN
+    for i in range(100):
+        d.on_print(260010, 650, "BUY", t + i * S)
+    snap = d.snapshot(t + 101 * S)
+    vw = snap["vwap"]["session"]
+    assert vw["tier"] == "MIXED"
+    assert vw["tick_volume_pct"] == 65000 / (65000 + 30 * 6500)
+    assert snap["profile"]["session"]["poc"] is None
+    assert "PROFILE_QUALITY_LOW" in snap["quality"]["flags"]
+    assert "CANDLE_TIER" in snap["quality"]["flags"]
+    assert len(d.bars) == 30

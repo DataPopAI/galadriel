@@ -42,12 +42,14 @@ __all__ = [
     "maturity_register",
     "morning_digest_inputs",
     "pending_sessions",
+    "read_live_state",
     "read_watermark",
     "row_from_candles",
     "row_from_desk",
     "set_watermark",
     "update_naked",
     "write_live_bars",
+    "write_live_state",
     "write_row",
 ]
 
@@ -561,6 +563,38 @@ def morning_digest_inputs(conn: psycopg.Connection, today: dt.date) -> dict[str,
         "flags": flags,
         "usage": "ANALYSIS_ONLY",  # permanent owner rule: never an input to entry, sizing or exits (§11.5)
     }
+
+
+def write_live_state(conn: psycopg.Connection, cfg: Config, desk: IndicatorsDesk, now_ns: int) -> None:
+    """Every ``STATE_SNAPSHOT_SEC``: the accumulators, so a restart resumes instead of rebuilding (§3)."""
+    conn.execute(
+        "INSERT INTO galadriel.live_state (symbol, session_date, snapshot_ts, state, calc_version) "
+        "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (symbol, session_date) DO UPDATE SET snapshot_ts = EXCLUDED.snapshot_ts, "
+        "state = EXCLUDED.state, calc_version = EXCLUDED.calc_version",
+        (
+            IND_SYMBOL,
+            desk.session_date,
+            dt.datetime.fromtimestamp(now_ns / NS, tz=IST),
+            json.dumps(desk.to_state()),
+            int(cfg.ind.CALC_VERSION),
+        ),
+    )
+
+
+def read_live_state(
+    conn: psycopg.Connection, cfg: Config, session_date: dt.date, now: dt.datetime
+) -> dict[str, Any] | None:
+    """The snapshot to resume from, only if it is at most ``STATE_SNAPSHOT_SEC`` old and of this calc_version
+    (test 26); otherwise None and the caller takes the late-start path from candles (MIXED tier)."""
+    r = conn.execute(
+        "SELECT snapshot_ts, state, calc_version FROM galadriel.live_state WHERE symbol = %s AND session_date = %s",
+        (IND_SYMBOL, session_date),
+    ).fetchone()
+    if r is None or int(r[2]) != int(cfg.ind.CALC_VERSION):
+        return None
+    if (now - r[0]).total_seconds() > float(cfg.ind.STATE_SNAPSHOT_SEC):
+        return None
+    return dict(r[1])
 
 
 # §7.0.2 — every derived feature declares its history needs
