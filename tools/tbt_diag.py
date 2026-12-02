@@ -34,6 +34,7 @@ def main() -> int:
     kinds: collections.Counter[str] = collections.Counter()
     samples: list[dict[str, object]] = []
     last_gap_marker = None
+    complete = collections.Counter()  # frames whose every level carries price, qty and nord
     for rec in read_stream(session / "tbt.galrec"):
         kinds[rec.kind.name] += 1
         if rec.kind in (Kind.GAP_START, Kind.GAP_END, Kind.META):
@@ -48,6 +49,10 @@ def main() -> int:
             fields = ",".join(sorted(x.name for x, _ in f.ListFields()))
             shapes[f"top[{top}] feed[{fields}]"] += 1
             seq = int(f.sequence_no) if f.sequence_no else None
+            if f.HasField("depth"):
+                rows = list(f.depth.bids) + list(f.depth.asks)
+                full = all(r.HasField("price") and r.HasField("qty") and r.HasField("nord") for r in rows)
+                complete[f"{len(rows)}_levels_{'all_fields' if full else 'partial'}"] += 1
             if not f.HasField("depth") and seq is not None:
                 nodepth_seq += 1
             if seq is None:
@@ -86,6 +91,7 @@ def main() -> int:
                 "steps": {str(k): v for k, v in sorted(steps.items())},
                 "inter_frame_ms_p10_p50_p90_p99_by_step": {str(k): q(v) for k, v in sorted(gap_ms.items())},
                 "feeds_without_depth_carrying_seq": nodepth_seq,
+                "frame_completeness": dict(complete.most_common(8)),
                 "message_shapes": dict(shapes.most_common(12)),
                 "samples": samples,
             },
