@@ -6,6 +6,17 @@ export function EodBanner({ eod, error }: { eod: Eod | null; error: string | nul
   if (error) return <div className="eod-banner warn">End-of-day archive unavailable: {error}</div>;
   if (!eod) return <div className="eod-banner">Loading the end-of-day archive…</div>;
   if (!eod.session) return <div className="eod-banner">No archived session yet — {eod.reason}</div>;
+  if (eod.live) {
+    const lag = eod.live.lag_sec;
+    return (
+      <div className={`eod-banner live${lag !== null && lag > 10 ? " warn" : ""}`}>
+        <span className="live-dot" /> LIVE {eod.session.date} · data to {eod.live.data_ts?.slice(11, 19) ?? "—"} IST
+        {lag !== null ? ` · ${lag > 10 ? "catching up, " : ""}${String(Math.round(lag))} s behind` : ""} · collected
+        automatically from your Fyers sign-in to the close; START/STOP only control trading
+        {eod.live.flags.length ? <span className="muted"> · {eod.live.flags.join(", ")}</span> : null}
+      </div>
+    );
+  }
   return (
     <div className="eod-banner">
       Engine not running — showing the archived session <b>{eod.session.date}</b> ({eod.session.type ?? "—"}). Live values

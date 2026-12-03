@@ -81,7 +81,7 @@ export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: 
           ) : (
             <>
               <EodBanner eod={eod} error={eodError} />
-              {eod?.session ? <EodChart key={`${eod.session.date}-${String(eod.bars.length)}`} eod={eod} /> : null}
+              {eod?.session ? <EodChart key={eod.session.date} eod={eod} /> : null}
             </>
           )}
         </div>

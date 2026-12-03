@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
 export interface EodBar {
@@ -74,6 +74,22 @@ export interface Eod {
   readonly bubbles?: readonly { t: string; price: number; side: string; vol: number }[];
   readonly ladder?: readonly { price: number; bought: number; sold: number; uncl: number }[];
   readonly display?: { readonly show_bubbles: boolean; readonly show_cluster_zones: boolean };
+  /** Present only in session: written every second by galadriel-live from the recording (no START needed). */
+  readonly live?: {
+    readonly ts: string;
+    readonly data_ts: string | null;
+    readonly lag_sec: number | null;
+    readonly records: number;
+    readonly data_state: string | null;
+    readonly flags: readonly string[];
+    readonly price: number | null;
+  };
+  /** Resting order book (live only; never archived). */
+  readonly book?: {
+    readonly bids: readonly { price: number; qty: number; orders: number }[];
+    readonly asks: readonly { price: number; qty: number; orders: number }[];
+    readonly valid: boolean;
+  };
 }
 /** One merged support/resistance zone (Options §4.10 scoring over archived levels). */
 export interface EodZone {
@@ -89,6 +105,7 @@ export interface EodZone {
 export function useEod(): { eod: Eod | null; error: string | null } {
   const [eod, setEod] = useState<Eod | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const liveRef = useRef(false);
   useEffect(() => {
     let dead = false;
     const load = async (): Promise<void> => {
@@ -100,6 +117,7 @@ export function useEod(): { eod: Eod | null; error: string | null } {
         }
         if (!r.ok) throw new Error(`HTTP ${String(r.status)}`);
         const body = (await r.json()) as Eod;
+        liveRef.current = body.live !== undefined;
         if (!dead) {
           setEod(body);
           setError(null);
@@ -108,11 +126,17 @@ export function useEod(): { eod: Eod | null; error: string | null } {
         if (!dead) setError(e instanceof Error ? e.message : "unavailable");
       }
     };
-    void load();
-    const id = window.setInterval(() => void load(), 5 * 60_000);
+    // in session the live view refreshes every second, so poll every 2 s; otherwise once a minute, which
+    // also picks up the live view within a minute of the recorder starting
+    let timer = 0;
+    const tick = async (): Promise<void> => {
+      await load();
+      if (!dead) timer = window.setTimeout(() => void tick(), liveRef.current ? 2_000 : 60_000);
+    };
+    void tick();
     return () => {
       dead = true;
-      window.clearInterval(id);
+      window.clearTimeout(timer);
     };
   }, []);
   return { eod, error };

@@ -1,0 +1,78 @@
+"""Live view: follows a recording while it is written and builds the dashboard payload (owner 2026-12-03)."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+from engine.plumbing.live_view import LiveView, read_live_view
+from engine.plumbing.recorder import Recorder, Tail, read_stream
+from shared.config import startup
+
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+S = 1_000_000_000
+DAY = "2026-12-03"
+META = {"future": {"ticker": "NSE:NIFTY26DECFUT", "tick": 0.1, "lot_size": 65, "trading_session": "0915-1530"}}
+
+
+def at(h: int, m: int, s: int = 0) -> int:
+    return int(dt.datetime(2026, 12, 3, h, m, s, tzinfo=IST).timestamp()) * S
+
+
+def quotes(rec: Recorder, start: int, n: int, vol0: int) -> int:
+    vol = vol0
+    for i in range(n):
+        t = start + i * 2 * S
+        vol += 65
+        px = 25900.0 + (i % 20) * 0.5
+        rec.json("data", t, t, {"symbol": "NSE:NIFTY26DECFUT", "ltp": px, "vol_traded_today": vol,
+                                "last_traded_time": t // S, "avg_trade_price": 25901.0})  # fmt: skip
+    rec.flush()
+    return vol
+
+
+def test_tail_sees_only_flushed_frames(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path, DAY)
+    t = Tail(tmp_path / DAY / "data.galrec")
+    assert t.poll() == []
+    rec.json("data", 1, 1, {"a": 1})
+    assert t.poll() == []  # buffered, not flushed
+    rec.flush()
+    assert [r.json() for r in t.poll()] == [{"a": 1}]
+    rec.json("data", 2, 2, {"a": 2})
+    rec.flush()
+    assert [r.json() for r in t.poll()] == [{"a": 2}]
+    rec.close()
+    assert len(list(read_stream(tmp_path / DAY / "data.galrec"))) == 2
+
+
+def test_live_view_follows_a_growing_recording(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    vol = quotes(rec, at(9, 15), 120, 0)  # 4 minutes
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
+    assert lv.poll() > 0
+    first = lv.payload(dt.datetime(2026, 12, 3, 9, 20, tzinfo=IST), 1.0)
+    n1 = len(first["bars"])
+    assert n1 >= 3
+    assert first["bars"][-1]["forming"]
+    assert first["indicators"]["vwap"] is not None
+    assert first["vwap_curve"]["tier"] in {"TICK", "MIXED", "CANDLE", "PRINTS"}
+    assert len(first["vwap_curve"]["values"]) == n1
+    quotes(rec, at(9, 19), 150, vol)  # the recorder keeps writing
+    lv.poll()
+    second = lv.payload(dt.datetime(2026, 12, 3, 9, 25, tzinfo=IST), 1.0)
+    assert len(second["bars"]) > n1
+    assert second["live"]["records"] > first["live"]["records"]
+    assert sum(r["bought"] + r["sold"] + r["uncl"] for r in second["ladder"]) > 0
+    assert second["session"]["date"] == DAY
+    rec.close()
+
+
+def test_read_live_view_rejects_stale_or_other_day(tmp_path: Path) -> None:
+    p = tmp_path / "v.json"
+    p.write_text('{"live": {"ts": "2026-12-03T11:00:00+05:30"}}')
+    now = dt.datetime(2026, 12, 3, 11, 0, 10, tzinfo=IST)
+    assert read_live_view(now, p) is not None
+    assert read_live_view(now + dt.timedelta(minutes=5), p) is None
+    assert read_live_view(now + dt.timedelta(days=1), p) is None

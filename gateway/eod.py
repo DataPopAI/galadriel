@@ -209,18 +209,42 @@ def vwap_curve(bars: list[dict[str, Any]], method: str) -> list[float | None]:
     return out
 
 
+def archive_levels(conn: psycopg.Connection[Any], day: dt.date) -> list[tuple[float, str, str]]:
+    """(price, family, source) from the archive: naked POCs of earlier sessions, open unfinished auctions
+    and live cluster zones up to ``day``."""
+    out: list[tuple[float, str, str]] = []
+    for (price,) in conn.execute(
+        "SELECT price FROM galadriel.naked_pocs WHERE status = 'NAKED' AND origin_date < %s", (day,)
+    ).fetchall():
+        out.append((float(price), "PROFILE", "NAKED_POC"))
+    for side, price in conn.execute(
+        "SELECT side, price FROM galadriel.unfinished_auctions WHERE status = 'OPEN' AND session_date <= %s", (day,)
+    ).fetchall():
+        out.append((float(price), "FOOTPRINT", f"UNFINISHED_{side}"))
+    for side, lo, hi in conn.execute(
+        "SELECT side, lo, hi FROM galadriel.cluster_zones "
+        "WHERE state IN ('ACTIVE', 'TESTED') AND created_session <= %s",
+        (day,),
+    ).fetchall():
+        out.append(((float(lo) + float(hi)) / 2, "FOOTPRINT", f"CLUSTER_{str(side).upper()}"))
+    return out
+
+
 def level_zones(  # noqa: PLR0917
-    conn: psycopg.Connection[Any],
+    conn: psycopg.Connection[Any] | None,
     day: dt.date,
     ind: dict[str, Any] | None,
     prev: list[dict[str, Any]],
     profile_rows: list[tuple[Any, ...]],
     cfg: Any,
+    extra: list[tuple[float, str, str]] | None = None,
+    ref_price: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Support/resistance zones from every price-derived source the archive holds, merged by the
-    Options Desk's own ``publish`` (§4.10: within LEVEL_MERGE_PTS one zone, every source listed).
-    Option-chain sources (OI walls, GEX, IV walls) join automatically once chain snapshots are stored;
-    without them strengths are proximity + confluence only, so zones are returned ranked, all of them."""
+    """Support/resistance zones from every price-derived source, merged by the Options Desk's own
+    ``publish`` (§4.10: within LEVEL_MERGE_PTS one zone, every source listed). ``conn`` supplies the archived
+    sources; ``extra`` adds more (the live view passes them pre-fetched plus today's live ones). Option-chain
+    sources (OI walls, GEX, IV walls) join once chain snapshots are stored; without them strengths are
+    proximity + confluence only, so zones are returned ranked, all of them."""
     from engine.ind.profile import Profile, hvn_lvn_zones  # noqa: PLC0415
     from engine.opt.levels import ExternalLevel, publish  # noqa: PLC0415
 
@@ -242,20 +266,8 @@ def level_zones(  # noqa: PLR0917
         for k, name in (("poc", "PD_POC"), ("vah", "PD_VAH"), ("val", "PD_VAL"), ("high", "PDH"), ("low", "PDL"),
                         ("close", "PDC")):  # fmt: skip
             add(p.get(k), "PROFILE", name)
-    for (price,) in conn.execute(
-        "SELECT price FROM galadriel.naked_pocs WHERE status = 'NAKED' AND origin_date < %s", (day,)
-    ).fetchall():
-        add(price, "PROFILE", "NAKED_POC")
-    for side, price in conn.execute(
-        "SELECT side, price FROM galadriel.unfinished_auctions WHERE status = 'OPEN' AND session_date <= %s", (day,)
-    ).fetchall():
-        add(price, "FOOTPRINT", f"UNFINISHED_{side}")
-    for side, lo, hi in conn.execute(
-        "SELECT side, lo, hi FROM galadriel.cluster_zones "
-        "WHERE state IN ('ACTIVE', 'TESTED') AND created_session <= %s",
-        (day,),
-    ).fetchall():
-        add((float(lo) + float(hi)) / 2, "FOOTPRINT", f"CLUSTER_{str(side).upper()}")
+    for price, family, source in [*(archive_levels(conn, day) if conn is not None else []), *(extra or [])]:
+        add(price, family, source)
     if profile_rows:
         tick = float(cfg.ind.PROFILE_TICK)
         prof = Profile(tick)
@@ -264,7 +276,7 @@ def level_zones(  # noqa: PLR0917
         hvn, _lvn = hvn_lvn_zones(prof, float(cfg.ind.HVN_MULT), float(cfg.ind.LVN_MULT))
         for n in hvn:
             add((n.low + n.high) / 2, "PROFILE", "HVN")
-    ref = None if not ind else ind.get("close")
+    ref = ref_price if ref_price is not None else (None if not ind else ind.get("close"))
     if ref is None or not ext:
         return []
     o = cfg.opt

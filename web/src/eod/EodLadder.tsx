@@ -16,8 +16,35 @@ export function EodLadder({ eod }: { eod: Eod | null }): React.JSX.Element {
     const z = zones.find((zz) => p + 5 > zz.low - 0.01 && p < zz.high + 0.01);
     return z ? (z.role === "RESISTANCE" ? " in-res" : " in-sup") : "";
   };
+  const bk = eod?.book;
+  const qmax = Math.max(1, ...(bk ? [...bk.bids, ...bk.asks].map((x) => x.qty) : [1]));
   return (
     <div className="eod-ladder">
+      {bk ? (
+        <div className="book">
+          <b>Resting order book {bk.valid ? "" : "(resyncing)"}</b>
+          {[...bk.asks].reverse().map((a) => (
+            <div key={`a${String(a.price)}`} className="book-row" title={`${String(a.orders)} orders`}>
+              <span />
+              <span className="px">{num(a.price, 1)}</span>
+              <span className="q ask">
+                <i style={{ width: `${String((a.qty / qmax) * 100)}%` }} />
+                {num(a.qty, 0)}
+              </span>
+            </div>
+          ))}
+          {bk.bids.map((b) => (
+            <div key={`b${String(b.price)}`} className="book-row" title={`${String(b.orders)} orders`}>
+              <span className="q bid">
+                <i style={{ width: `${String((b.qty / qmax) * 100)}%` }} />
+                {num(b.qty, 0)}
+              </span>
+              <span className="px">{num(b.price, 1)}</span>
+              <span />
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="ladder-head">
         <span>Sold (bid)</span>
         <span>Price</span>
@@ -48,7 +75,7 @@ export function EodLadder({ eod }: { eod: Eod | null }): React.JSX.Element {
           })}
         </div>
       )}
-      <div className="muted ladder-foot">Executed volume per 5 pts · resting depth is live-only</div>
+      <div className="muted ladder-foot">Executed volume per 5 pts{bk ? " · resting book above is live" : " · resting depth is live-only"}</div>
       <b>Naked POCs</b>
       {(eod?.naked_pocs ?? []).length === 0 ? (
         <div className="muted">none</div>

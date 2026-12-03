@@ -28,7 +28,7 @@ from typing import Any
 
 import zstandard
 
-__all__ = ["Kind", "Record", "Recorder", "StreamWriter", "read_stream"]
+__all__ = ["Kind", "Record", "Recorder", "StreamWriter", "Tail", "decode_frame", "read_stream"]
 
 HEADER = struct.Struct("<BqqI")
 FLUSH_BYTES = 1 << 20
@@ -172,10 +172,52 @@ def read_stream(path: Path) -> Iterator[Record]:
             blob = fh.read(length)
             if len(blob) != length:
                 return
-            data = dctx.decompress(blob)
-            pos = 0
-            while pos < len(data):
-                kind, local_ns, exch_ns, n = HEADER.unpack_from(data, pos)
-                pos += HEADER.size
-                yield Record(Kind(kind), local_ns, exch_ns, bytes(data[pos : pos + n]))
-                pos += n
+            yield from decode_frame(dctx.decompress(blob))
+
+
+def decode_frame(data: bytes) -> Iterator[Record]:
+    """The records of one decompressed frame, in write order."""
+    pos = 0
+    while pos < len(data):
+        kind, local_ns, exch_ns, n = HEADER.unpack_from(data, pos)
+        pos += HEADER.size
+        yield Record(Kind(kind), local_ns, exch_ns, bytes(data[pos : pos + n]))
+        pos += n
+
+
+class Tail:
+    """Follow a stream that is still being written: each ``poll`` returns the records of the frames
+    flushed since the last call. Only whole index lines are read, so a half-written frame is never seen."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.idx_path = path.with_name(path.name + ".idx")
+        self._pos = 0
+        self._dctx = zstandard.ZstdDecompressor()
+
+    def poll(self, max_frames: int | None = None) -> list[Record]:
+        """``max_frames`` bounds memory while catching up on a long recording."""
+        if not self.idx_path.exists() or not self.path.exists():
+            return []
+        out: list[Record] = []
+        with self.idx_path.open("rb") as ih, self.path.open("rb") as fh:
+            ih.seek(self._pos)
+            for line in ih:
+                if not line.endswith(b"\n"):
+                    break
+                try:
+                    d = json.loads(line)
+                    off, ln = int(d["o"]), int(d["l"])
+                except (ValueError, KeyError):
+                    break
+                fh.seek(off)
+                blob = fh.read(ln)
+                if len(blob) != ln:
+                    break
+                out.extend(decode_frame(self._dctx.decompress(blob)))
+                self._pos += len(line)
+                if max_frames is not None:
+                    max_frames -= 1
+                    if max_frames <= 0:
+                        break
+        return out

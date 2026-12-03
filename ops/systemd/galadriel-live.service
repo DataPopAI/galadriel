@@ -1,0 +1,26 @@
+# Live market view (owner rule 2026-12-03): follows today's recording and publishes the dashboard view every
+# second, from the Fyers sign-in to 15 minutes after the close. Read-only on the recording; no broker calls,
+# no trading state, no database writes. Independent of START/STOP, which only control trading.
+[Unit]
+Description=Galadriel live market view
+After=network-online.target galadriel-recorder.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m engine.plumbing.live_view
+Nice=10
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel

@@ -1,0 +1,11 @@
+# Weekdays 08:55 IST, after the recorder (08:50). The service waits for the recording to begin.
+[Unit]
+Description=Start the Galadriel live market view before the open
+
+[Timer]
+OnCalendar=Mon..Fri 08:55 Asia/Kolkata
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

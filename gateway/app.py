@@ -225,7 +225,8 @@ def _dsn() -> str:
 
 @app.get("/api/eod")
 def api_eod(request: Request, date: str = Query(default="")) -> Response:
-    """The newest archived session (or ``?date=``) for every page while the engine is not running."""
+    """In session: the live view (written by galadriel-live, no START needed). Otherwise, or with ``?date=``,
+    the newest archived session."""
     if not _authed(request):
         return _unauth()
     from gateway.eod import eod  # noqa: PLC0415
@@ -234,11 +235,19 @@ def api_eod(request: Request, date: str = Query(default="")) -> Response:
         day = dt.date.fromisoformat(date) if date else None
     except ValueError:
         return JSONResponse({"error": "date must be YYYY-MM-DD"}, status_code=400)
+    from engine.plumbing.live_view import read_live_view  # noqa: PLC0415
     from shared.config import startup  # noqa: PLC0415
 
+    now = dt.datetime.now(IST)
+    cfg = startup()
+    live = None if day else read_live_view(now)
     with psycopg.connect(_dsn(), autocommit=True) as conn:
-        cfg = startup()
-        body = eod(conn, day, cfg)
+        if live is not None:
+            # in session: the live view (automatic, no START needed) + today's journal and research from the DB
+            side = eod(conn, now.date(), None)
+            body = {**live, "journal": side.get("journal") or [], "research": side.get("research") or []}
+        else:
+            body = eod(conn, day, cfg)
     body["settings"] = settings_view(cfg)
     return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
 

@@ -98,6 +98,16 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const svgRef = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ w: 800, h: 400 });
   const [view, setView] = useState<View>({ i0: -0.5, i1: Math.max(1, n) + 4, ylo: null, yhi: null });
+  // live session: when the view shows the newest bar, a new bar scrolls it along (TradingView's
+  // right-edge follow); a view panned back into history stays where the owner left it
+  const prevN = useRef(n);
+  useEffect(() => {
+    const grew = n - prevN.current;
+    if (grew > 0) {
+      setView((v) => (v.i1 >= prevN.current - 0.5 ? { ...v, i0: v.i0 + grew, i1: v.i1 + grew } : v));
+    }
+    prevN.current = n;
+  }, [n]);
   const [mouse, setMouse] = useState<{ x: number; y: number } | null>(null);
   const [tool, setTool] = useState<Tool>("cursor");
   const [magnet, setMagnet] = useState(true);
