@@ -8,17 +8,19 @@ from dataclasses import dataclass, fields, replace
 
 __all__ = ["PRICES_USD_PER_M", "Settings"]
 
-# xAI list prices, USD per million tokens: (input, cached input, output). docs.x.ai / Vercel AI Gateway, 2026-12-03
+# xAI prices, USD per million tokens: (input, cached input, output). Read from the account's own
+# /v1/language-models on 2026-12-04 00:05 IST — the account has grok-4.6 and grok-4.7 only (no grok-4.3).
 PRICES_USD_PER_M: dict[str, tuple[float, float, float]] = {
-    "grok-4.3": (1.25, 0.20, 2.50),
+    "grok-4.6": (2.00, 0.50, 6.00),
     "grok-4.7": (2.00, 0.50, 6.00),
+    "grok-4.3": (1.25, 0.20, 2.50),
 }
 
 
 @dataclass(frozen=True)
 class Settings:
     base_url: str = "https://api.x.ai/v1"
-    desk_model: str = "grok-4.3"  # the five desk agents: fast, reasoning off
+    desk_model: str = "grok-4.7"  # the five desk agents: reasoning off (grok-4.3 is not on this account)
     desk_reasoning: str = "none"
     exec_model: str = "grok-4.7"  # the Execution agent: flagship
     exec_reasoning: str = "low"
@@ -27,9 +29,9 @@ class Settings:
     exec_max_tokens: int = 700
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second
-    brief_every_sec: float = 300.0  # each desk re-briefs at least this often while trading is armed
-    brief_min_gap_sec: float = 60.0  # and at most this often, even on material change
-    material_move_pts: float = 15.0  # a futures move this large since the last brief is a material change
+    brief_every_sec: float = 600.0  # each desk re-briefs at least this often while trading is armed
+    brief_min_gap_sec: float = 120.0  # and at most this often, even on material change
+    material_move_pts: float = 20.0  # a futures move this large since the last brief is a material change
     exec_min_gap_sec: float = 45.0
     exec_hold_review_sec: float = 120.0  # an open position is reviewed at least this often
     exec_flat_review_sec: float = 300.0  # flat: the Execution agent looks at least this often

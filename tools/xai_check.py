@@ -28,7 +28,7 @@ def main() -> int:
             bad += 1
             print(f"FAIL {model}: {exc}")
             continue
-        print(f"OK {model} (served by {r.model}) reply={r.obj} in={r.prompt_tokens} out={r.completion_tokens} "
+        print(f"OK {model} (served by {r.model}) reply={r.obj} in={r.prompt_tokens} cached={r.cached_tokens} out={r.completion_tokens} "
               f"{r.latency_ms} ms")  # fmt: skip
     return 1 if bad else 0
 
