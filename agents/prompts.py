@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
-
-import yaml
 
 from agents.briefs import BRIEF_SCHEMA_TEXT
 
@@ -57,8 +54,8 @@ EXEC_SYSTEM = (
     "You are the EXECUTION AGENT of Galadriel, an AI-run fund that only BUYS Nifty 50 weekly options: long CE "
     "when Nifty should rise, long PE when it should fall. Lot size 65. PAPER trading.\n"
     "INPUT (JSON): briefs from five desk agents (orderbook, indicators, options, strategies, memory), each with "
-    "bias LONG|SHORT|NEUTRAL, conviction 0-1, key_levels, changed, warnings, note, and facts = the code's exact "
-    "numbers; trade_plans = one ready plan per strategy signal fired in the last 10 minutes, computed by code "
+    "bias LONG|SHORT|NEUTRAL, conviction 0-1, key_levels, changed, warnings, note (each desk judged its "
+    "code's exact numbers); trade_plans = one ready plan per strategy signal fired in the last 10 minutes, computed by code "
     "from the strategy registry (side, strike, delta, entry/stop/target premium, invalidation level, time stop, "
     "minimum target, the strategy's own exit_rule, reward_risk, or 'blocked' with the reason); account; "
     "position (if any, with its strategy, plan and exit_rule); entry_window.\n"
@@ -90,20 +87,28 @@ EXEC_SYSTEM = (
 )
 
 
-def strategy_cards(path: Path) -> str:
-    """One line per registered strategy: id, name, relation, side rule, time stop, exit rule (shortened)."""
-    try:
-        reg: Any = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError):
-        return ""
+def strategy_cards(reg: Any) -> str:
+    """One line per entry-capable strategy (registry + order-flow knowledge setups): id, name, relation,
+    side rule, delta band, time stop, minimum target, entry idea and exit (shortened)."""
     lines = []
-    for s in (reg or {}).get("strategies") or []:
-        if not isinstance(s, dict) or not s.get("id"):
-            continue
-        ot = s.get("options_translation") or {}
-        ex = " ".join(str(s.get("exit_rule") or "").split())[:220]
-        lines.append(f"- {s['id']} ({s.get('name', '')}; {s.get('auction_relation', '')}; tier {s.get('tier', '')}): "
-                     f"{ot.get('side', '')}; time stop {ot.get('time_stop_min', '?')} min; exit: {ex}")  # fmt: skip
+    for e in reg.entry_capable():
+        r = e.raw
+        ot = r.get("options_translation") or {}
+        idea = " ".join(str(r.get("name") or r.get("plain") or "").split())[:120]
+        ex = " ".join(
+            " ".join(
+                str(x)
+                for x in (
+                    r.get("exit_rule"),
+                    ot.get("stop_basis") and f"stop {ot['stop_basis']}",
+                    ot.get("target_rule") and f"target {ot['target_rule']}",
+                )
+                if x
+            ).split()
+        )[:220]
+        lines.append(f"- {e.id} ({idea}; {r.get('auction_relation', '')}): {ot.get('side') or ot.get('leg') or ''}; "
+                     f"delta {e.delta_band}; time stop {e.time_stop_min} min; min target {e.min_target_pts} pts; "
+                     f"exit: {ex}")  # fmt: skip
     return "\n".join(lines)
 
 

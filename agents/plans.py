@@ -61,6 +61,15 @@ def _pick_strike(opts: list[dict[str, Any]], band: tuple[float, float]) -> dict[
     return min(floor or live, key=lambda o: abs(abs(float(o["delta"])) - mid))
 
 
+def _exit_text(raw: Mapping[str, Any], thesis_exit: Any) -> str:
+    """The strategy's own exit, wherever its registration keeps it (registry ``exit_rule``; knowledge setups'
+    ``options_translation.stop_basis`` / ``target_rule``)."""
+    ot = raw.get("options_translation") or {}
+    parts = [str(thesis_exit or ""), f"stop: {ot['stop_basis']}" if ot.get("stop_basis") else "",
+             f"target: {ot['target_rule']}" if ot.get("target_rule") else ""]  # fmt: skip
+    return " ".join(" ".join(p for p in parts if p).split())[:400]
+
+
 def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.datetime) -> list[dict[str, Any]]:
     fut = _f((view.get("orderbook") or {}).get("last_price")) or _f((view.get("live") or {}).get("price"))
     if fut is None:
@@ -88,9 +97,15 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         level = ep["level_price"]
         min_t = float(ep["min_target_pts"])
         invalid = float(level) - up * STOP_BUFFER_PTS if level is not None else cand.signal_price - up * min_t / 2
+        ot = e.raw.get("options_translation") or {}
+        floor = _f(ot.get("stop_floor_pts"))
+        if floor is not None and (fut - invalid) * up < floor:  # the setup's own minimum stop distance
+            invalid = fut - up * floor
         stop_pts = (fut - invalid) * up
         tgt = ep["target_price"]
         tgt_pts = max(min_t, (float(tgt) - fut) * up) if tgt is not None else min_t
+        if "1.5 * stop" in str(ot.get("target_rule") or ""):  # knowledge setups: max(15, 1.5 × stop distance)
+            tgt_pts = max(tgt_pts, 1.5 * stop_pts)
         plan: dict[str, Any] = {
             "strategy": sid, "name": e.raw.get("name"), "side": side, "signal_ts": c["ts"], "age_sec": int(age),
             "signal_price": cand.signal_price, "nifty_fut": fut, "level_price": level,
@@ -98,7 +113,7 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             "points_to_invalidation": round(stop_pts, 2), "points_to_target": round(tgt_pts, 2),
             "time_stop_min": ep["time_stop_min"], "min_target_pts": min_t, "delta_band": ep["delta_band"],
             "agreeing": c.get("agreeing") or [], "why": c.get("why") or [],
-            "exit_rule": " ".join(str(ep["thesis_exit"] or "").split())[:400],
+            "exit_rule": _exit_text(e.raw, ep["thesis_exit"]),
         }  # fmt: skip
         if stop_pts <= 0:
             plan["blocked"] = "PRICE_ALREADY_BEYOND_INVALIDATION"

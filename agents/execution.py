@@ -97,7 +97,9 @@ class ExecutionAgent:
     def run(self, now: dt.datetime, why: str, ctx: Mapping[str, Any], briefs: Mapping[str, Mapping[str, Any]],
             cands: tuple[Any, ...]) -> dict[str, Any]:  # fmt: skip
         has_pos = ctx.get("position") is not None
-        user = json.dumps({"now": now.isoformat(timespec="seconds"), "trigger": why, **ctx, "briefs": briefs},
+        # the desks' judgement only — their raw facts already shaped the briefs, and the plans carry the prices
+        slim = {k: {f: v for f, v in b.items() if f not in {"facts", "desk", "valid"}} for k, b in briefs.items()}
+        user = json.dumps({"now": now.isoformat(timespec="seconds"), "trigger": why, **ctx, "briefs": slim},
                           separators=(",", ":"), default=str)  # fmt: skip
         res = self.gate.call("execution", self.s.exec_model, EXEC_SYSTEM, user,
                              reasoning=self.s.exec_reasoning, max_tokens=self.s.exec_max_tokens, now=now)  # fmt: skip

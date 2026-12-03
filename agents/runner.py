@@ -86,10 +86,10 @@ class AgentRuntime:
 
     def __init__(self, cfg: Any, s: Settings, gate: LlmGate, book: PaperBook, lot: int = 65):
         self.cfg, self.s, self.gate, self.book, self.lot = cfg, s, gate, book, lot
-        cards = strategy_cards(REPO / "spec" / "strategy_registry.yaml")
+        self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
+        cards = strategy_cards(self.reg)
         self.desks = {d: DeskAgent(d, gate, s, cards if d == "strategies" else "") for d in DESKS}
         self.exe = ExecutionAgent(gate, s)
-        self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
         self.guard = RiskGuard(cfg, s, lot)
         self.pool = cf.ThreadPoolExecutor(max_workers=len(DESKS), thread_name_prefix="desk")
         self.decisions: queue.Queue[dict[str, Any]] = queue.Queue()
