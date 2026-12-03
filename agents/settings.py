@@ -46,6 +46,7 @@ class Settings:
     min_stop_frac: float = 0.05  # stop at least 5% below the entry premium
     max_stop_frac: float = 0.50  # and no more than 50% below it
     max_trades_day: int = 6
+    require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)
 
     @classmethod

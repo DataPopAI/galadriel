@@ -42,11 +42,15 @@ def main() -> int:
         briefs[d] = b
         print(f"\n== {d} ({len(json.dumps(f))} chars of facts)")
         print(json.dumps({k: v for k, v in b.items() if k != "facts"}, indent=1, default=str))
-    dec = rt.exe.run(now, "dry_run", rt.exec_context(now), briefs, ())
+    ctx = rt.exec_context(now)
+    print(f"\n== trade_plans ({len(ctx['trade_plans'])})\n" + json.dumps(ctx["trade_plans"], indent=1, default=str))
+    dec = rt.exe.run(now, "dry_run", ctx, briefs, ())
     print("\n== execution\n" + json.dumps(dec, indent=1, default=str))
     if dec["action"] == "ENTER":
         q = quote_for(view, str(dec["side"]), float(dec["strike"]), now)
-        v = rt.guard.check_entry(dec, q, rt.book, now.replace(hour=11), rt.t_open, rt.t_close, True)
+        plans = rt.exec_context(now)["trade_plans"]
+        plan = next((p for p in plans if p["strategy"] == dec.get("strategy")), None)
+        v = rt.guard.check_entry(dec, q, rt.book, now.replace(hour=11), rt.t_open, rt.t_close, True, plan)
         print(f"risk code (as if 11:00): {v.reason} lots={v.lots} {v.detail}")
     print("\n== spend", json.dumps(gate.meter.view()))
     for line in (tmp / "calls.jsonl").read_text().splitlines():

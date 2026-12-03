@@ -14,7 +14,7 @@ from agents.briefs import validate_brief
 from agents.execution import validate_decision
 from agents.facts import desk_facts, five_min_bars
 from agents.llm import CostMeter, FakeClient, LlmGate, XaiClient, cost_usd
-from agents.risk import PaperBook, quote_for
+from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.runner import AgentRuntime
 from agents.settings import Settings
 from engine.plumbing.clock import IST
@@ -51,16 +51,17 @@ def view(now: dt.datetime = NOW, bid: float = 100.0, ask: float = 101.0) -> dict
         "quotes": {SYM: {"ltp": (bid + ask) / 2, "bid": bid, "ask": ask,
                          "ts": (now - dt.timedelta(seconds=1)).isoformat()}},
         "strategies": {"eval_ts": now.isoformat(), "eligible": ["sweep_reversal"], "candidates": [
-            {"ts": (now - dt.timedelta(seconds=30)).isoformat(), "strategy": "sweep_reversal", "dir": "LONG",
-             "price": 25528.0, "target": 25560.0, "why": ["swept 25520"]}], "ineligible": {"x": "OPEN_BLACKOUT"}},
+            {"ts": (now - dt.timedelta(seconds=30)).isoformat(), "strategy": "sweep_reversal", "dir": "CE",
+             "relation": "AGAINST", "price": 25528.0, "level": "PDL", "level_price": 25520.0, "target": 25560.0,
+             "why": ["swept 25520"]}], "ineligible": {"x": "OPEN_BLACKOUT"}},
         "previous": [{"session_date": "2026-12-03", "high": 25600.0, "low": 25400.0}],
     }  # fmt: skip
 
 
 def brief_reply(_m: str, system: str, _u: str) -> dict[str, Any]:
     if "EXECUTION AGENT" in system:
-        return {"action": "ENTER", "side": "CE", "strike": 25500, "lots": 3, "stop_premium": 80.0,
-                "target_premium": 140.0, "confidence": 0.7, "thesis": "buyers defend 25525",
+        return {"action": "ENTER", "strategy": "sweep_reversal", "side": "CE", "strike": 25500, "lots": 3,
+                "stop_premium": 93.5, "target_premium": 116.0, "confidence": 0.7, "thesis": "buyers defend 25525",
                 "desks_agreeing": ["orderbook", "strategies"]}  # fmt: skip
     return {"bias": "LONG", "conviction": 0.7, "key_levels": [{"price": 25525, "kind": "support", "why": "absorbed"}],
             "changed": "x", "warnings": [], "note": "up"}  # fmt: skip
@@ -116,8 +117,11 @@ def test_brief_validation_clips_and_drops_far_levels() -> None:
 def test_decision_validation_never_enters_on_malformed() -> None:
     assert validate_decision({"action": "ENTER", "side": "CE"}, False)["action"] == "STAND_ASIDE"
     assert validate_decision({"action": "BUY"}, False)["action"] == "STAND_ASIDE"
-    assert validate_decision({"action": "ENTER", "side": "CE", "strike": 1, "stop_premium": 1,
+    assert validate_decision({"action": "ENTER", "strategy": "x", "side": "CE", "strike": 1, "stop_premium": 1,
                               "target_premium": 2}, True)["action"] == "HOLD"  # fmt: skip
+    # no strategy named → never an entry
+    assert validate_decision({"action": "ENTER", "side": "CE", "strike": 1, "stop_premium": 1,
+                              "target_premium": 2}, False)["action"] == "STAND_ASIDE"  # fmt: skip
     assert validate_decision({"action": "EXIT"}, False)["action"] == "STAND_ASIDE"
 
 
@@ -130,11 +134,16 @@ def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
     pos = rt.book.position
     assert pos is not None, rt.recent
     assert pos["entry"] == 101.0
-    assert pos["stop"] == 80.0
+    assert pos["stop"] == 93.5
     assert pos["side"] == "CE"
-    # AFFORD: 0.9 × 50,000 / (101 × 65) = 6 lots by cash; risk (21 × 65 + costs) ≤ 5,000 → 3; agent asked 3
+    # AFFORD: 0.9 × 50,000 / (101 × 65) = 6 lots by cash; the agent asked 3 → 3
     assert pos["lots"] == 3
-    # the code stop: bid falls through 80 → closed at the bid, no model involved
+    # the strategy's own exits travel with the position
+    assert pos["strategy"] == "sweep_reversal"
+    assert pos["time_stop_min"] == 25.0
+    assert pos["invalidation"] == 25515.0
+    assert pos["paid_premium"] == 108.5
+    # the code stop: bid falls through 93.5 → closed at the bid, no model involved
     rt.view = view(NOW + dt.timedelta(seconds=30), bid=79.0, ask=80.0)
     rt.tick(NOW + dt.timedelta(seconds=30))
     assert rt.book.position is None
@@ -148,9 +157,10 @@ def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
 
 def test_risk_refusals(tmp_path: Path) -> None:
     rt = runtime(tmp_path)
-    g, book = rt.guard, rt.book
-    d = {"action": "ENTER", "side": "CE", "strike": 25500, "stop_premium": 80.0, "target_premium": 140.0,
-         "confidence": 0.7, "lots": None}  # fmt: skip
+    book = rt.book
+    g = RiskGuard(CFG, Settings(require_strategy_plan=False), 65)  # the limits alone (plan rules: next test)
+    d = {"action": "ENTER", "strategy": "sweep_reversal", "side": "CE", "strike": 25500, "stop_premium": 80.0,
+         "target_premium": 140.0, "confidence": 0.7, "lots": None}  # fmt: skip
     q = quote_for(rt.view or {}, "CE", 25500, NOW)
     assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, armed=False).reason == "TRADING_STOPPED"
     early = NOW.replace(hour=9, minute=25)
@@ -169,6 +179,63 @@ def test_risk_refusals(tmp_path: Path) -> None:
     book.st["pnl_day"] = -0.15 * float(book.st["open_day"])
     book.st["day"] = NOW.date().isoformat()
     assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, True).reason == "DAILY_LOSS_LIMIT"
+
+
+def test_trade_plan_from_registry() -> None:
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    (p,) = trade_plans(view(), reg, CFG, NOW)
+    assert p["strategy"] == "sweep_reversal"
+    assert p["side"] == "CE"
+    assert p["strike"] == 25500  # delta 0.50 inside the 0.48-0.62 band, tightest spread
+    assert p["invalidation"] == 25515.0  # level 25520 − 5
+    assert p["points_to_invalidation"] == 15.0
+    assert p["stop_premium"] == 93.5  # 101 − 0.5 × 15
+    assert p["target_premium"] == 116.0  # 101 + 0.5 × max(15, 25560 − 25530)
+    assert p["time_stop_min"] == 25.0
+    assert p["reward_risk"] == 2.0
+    assert trade_plans(view(), reg, CFG, NOW + dt.timedelta(minutes=11)) == []  # the signal is too old
+
+
+def test_entry_must_follow_a_strategy_plan(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    v = rt.view or {}
+    q = quote_for(v, "CE", 25500, NOW)
+    plan = rt.exec_context(NOW)["trade_plans"][0]
+    g, book = rt.guard, rt.book
+    d = {"strategy": "sweep_reversal", "side": "CE", "strike": 25500, "stop_premium": 93.5,
+         "target_premium": 116.0, "confidence": 0.7, "lots": None}  # fmt: skip
+    assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, True, None).reason == "NO_STRATEGY_SIGNAL"
+    r = g.check_entry({**d, "side": "PE"}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
+    assert r.reason == "SIDE_NOT_STRATEGY_SIDE"
+    r = g.check_entry({**d, "strike": 25550}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
+    assert r.reason == "STRIKE_NOT_PLAN_STRIKE"
+    r = g.check_entry({**d, "stop_premium": 85.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
+    assert r.reason == "STOP_WIDER_THAN_PLAN"
+    assert g.check_entry({**d, "stop_premium": 95.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan).ok
+
+
+def test_code_exits_on_invalidation_and_time_stop(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    rt.tick(NOW)
+    assert rt.book.position is not None
+    t = NOW + dt.timedelta(seconds=20)
+    v = view(t, bid=97.0, ask=98.0)
+    v["orderbook"]["last_price"] = 25514.0  # futures through the plan's invalidation 25515
+    rt.view = v
+    rt.tick(t)
+    assert rt.book.st["trades_today"][-1]["reason"] == "INVALIDATED"
+    (tmp_path / "b").mkdir()
+    rt2 = runtime(tmp_path / "b")
+    rt2.think(NOW)
+    rt2.tick(NOW)
+    t2 = NOW + dt.timedelta(minutes=26)
+    rt2.view = view(t2, bid=102.0, ask=103.0)  # above the stop, below paid 108.5, not invalidated
+    rt2.tick(t2)
+    assert rt2.book.st["trades_today"][-1]["reason"] == "TIME_STOP"
 
 
 def test_hard_flat_and_target(tmp_path: Path) -> None:

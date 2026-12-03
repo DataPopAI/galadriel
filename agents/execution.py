@@ -30,6 +30,7 @@ def validate_decision(reply: Mapping[str, Any], has_position: bool) -> dict[str,
     act = str(reply.get("action", "")).upper()
     d: dict[str, Any] = {
         "action": act if act in ACTIONS else fallback,
+        "strategy": str(reply.get("strategy") or "") or None,
         "side": str(reply.get("side") or "").upper() or None,
         "strike": _num(reply.get("strike")),
         "lots": None,
@@ -45,7 +46,7 @@ def validate_decision(reply: Mapping[str, Any], has_position: bool) -> dict[str,
     lots = _num(reply.get("lots"))
     d["lots"] = int(lots) if lots is not None and lots >= 1 else None
     if d["action"] == "ENTER" and (
-        d["side"] not in {"CE", "PE"} or None in (d["strike"], d["stop_premium"], d["target_premium"])
+        d["side"] not in {"CE", "PE"} or None in (d["strategy"], d["strike"], d["stop_premium"], d["target_premium"])
     ):
         d.update(action="STAND_ASIDE", malformed=True)
     if d["action"] in {"EXIT", "ADJUST_STOP", "HOLD"} and not has_position:

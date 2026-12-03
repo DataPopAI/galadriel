@@ -29,12 +29,14 @@ from agents.desks import DeskAgent
 from agents.execution import ExecutionAgent
 from agents.facts import DESKS, desk_facts, near_atm_quotes
 from agents.llm import CostMeter, LlmGate, client_from_env
+from agents.plans import trade_plans
 from agents.prompts import strategy_cards
 from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.settings import Settings
 from engine.plumbing.clock import IST
 from engine.plumbing.live_view import read_live_view
 from engine.plumbing.paths import state_dir
+from engine.strat.registry import load_registry
 
 __all__ = ["AgentRuntime", "agents_dir", "agents_view_path", "main", "read_armed"]
 
@@ -87,6 +89,7 @@ class AgentRuntime:
         cards = strategy_cards(REPO / "spec" / "strategy_registry.yaml")
         self.desks = {d: DeskAgent(d, gate, s, cards if d == "strategies" else "") for d in DESKS}
         self.exe = ExecutionAgent(gate, s)
+        self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
         self.guard = RiskGuard(cfg, s, lot)
         self.pool = cf.ThreadPoolExecutor(max_workers=len(DESKS), thread_name_prefix="desk")
         self.decisions: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -112,7 +115,7 @@ class AgentRuntime:
             "daily_loss_room": round(r.daily, 2), "trades_today": len(st["trades_today"]),
             "trades": st["trades_today"][-6:], "open_position_side": None if pos is None else pos["side"],
             "open_position": pos, "recent_decisions": [
-                {k: x.get(k) for k in ("ts", "action", "side", "strike", "confidence", "verdict", "thesis")}
+                {k: x.get(k) for k in ("ts", "action", "strategy", "side", "strike", "confidence", "verdict", "thesis")}
                 for x in self.recent[-6:]],
             "previous_sessions": [{k: p.get(k) for k in ("session_date", "high", "low", "close", "poc", "vah", "val")}
                                   for p in ((self.view or {}).get("previous") or [])[:2]],
@@ -129,7 +132,9 @@ class AgentRuntime:
                         "daily_loss_room": round(r.daily, 2), "trades_today": len(st["trades_today"]),
                         "max_trades_day": self.s.max_trades_day, "lot_size": self.lot},
             "position": self.book.position,
-            "candidates_options": [q for q in near_atm_quotes(v, 2) if q.get("ask")],
+            "trade_plans": trade_plans(v, self.reg, self.cfg, now),
+            "options_near_atm": [{k: q.get(k) for k in ("strike", "type", "bid", "ask", "delta")}
+                                 for q in near_atm_quotes(v, 2) if q.get("ask")],
         }  # fmt: skip
 
     # -- the agent thread ----------------------------------------------------------------------------
@@ -177,10 +182,13 @@ class AgentRuntime:
         verdict = "NO_ACTION"
         if act == "ENTER":
             q = quote_for(v, str(d["side"]), float(d["strike"]), now)
-            res = self.guard.check_entry(d, q, self.book, now, self.t_open, self.t_close, self.armed)
+            plan = next(
+                (p for p in trade_plans(v, self.reg, self.cfg, now) if p["strategy"] == d.get("strategy")), None
+            )
+            res = self.guard.check_entry(d, q, self.book, now, self.t_open, self.t_close, self.armed, plan)
             verdict = res.reason
             if res.ok and q is not None:
-                p = self.book.open(now, q, res, d, self.lot)
+                p = self.book.open(now, q, res, d, self.lot, plan)
                 self.alert(now, "ENTRY", f"PAPER BUY {p['lots']}×{int(p['strike'])}{p['side']} @ {p['entry']:.2f}, "
                                          f"stop {p['stop']:.2f}, target {p['target']:.2f}")  # fmt: skip
             d["risk_detail"] = dict(res.detail or {})
@@ -223,7 +231,7 @@ class AgentRuntime:
         pos = self.book.position
         if pos is not None and self.view is not None:
             q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
-            hit = self.guard.manage(self.book, q, now)
+            hit = self.guard.manage(self.book, q, now, self.price())
             if hit:
                 self.close(now, hit[1], hit[0], q)
         while True:

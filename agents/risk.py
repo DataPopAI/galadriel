@@ -108,15 +108,28 @@ class PaperBook:
         with self.journal.open("a") as f:
             f.write(json.dumps(row, default=str) + "\n")
 
-    def open(self, now: dt.datetime, q: Quote, v: Verdict, decision: Mapping[str, Any], lot: int) -> dict[str, Any]:
+    def open(  # noqa: PLR0917
+        self, now: dt.datetime, q: Quote, v: Verdict, decision: Mapping[str, Any], lot: int,
+        plan: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
         assert v.entry is not None
         assert v.stop is not None
         assert v.target is not None
         pos = {"symbol": q.symbol, "side": q.side, "strike": q.strike, "lots": v.lots, "units": v.lots * lot,
                "entry": v.entry, "stop": v.stop, "target": v.target, "opened": now.isoformat(timespec="seconds"),
-               "thesis": decision.get("thesis"), "invalidation": decision.get("underlying_invalidation"),
+               "thesis": decision.get("thesis"), "invalidation": None,
+               "agent_invalidation": decision.get("underlying_invalidation"),
                "confidence": decision.get("confidence"), "desks": decision.get("desks_agreeing"),
                "mark": v.entry, "unrealized": 0.0}  # fmt: skip
+        if plan is not None:
+            # the strategy's own exits travel with the position (code enforces time stop and invalidation)
+            # code enforces the plan's invalidation; the agent's own (underlying_invalidation) is kept as
+            # context and acted on by the agent with EXIT
+            pos.update({"strategy": plan.get("strategy"), "time_stop_min": plan.get("time_stop_min"),
+                        "paid_premium": plan.get("paid_premium"), "invalidation": plan.get("invalidation"),
+                        "agent_invalidation": decision.get("underlying_invalidation"),
+                        "exit_rule": plan.get("exit_rule"), "thesis_target": plan.get("thesis_target"),
+                        "level_price": plan.get("level_price")})  # fmt: skip
         self.st["position"] = pos
         self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
         self.save()
@@ -183,7 +196,7 @@ class RiskGuard:
 
     def check_entry(  # noqa: PLR0917
         self, d: Mapping[str, Any], q: Quote | None, book: PaperBook, now: dt.datetime, t_open: dt.time,
-        t_close: dt.time, armed: bool,
+        t_close: dt.time, armed: bool, plan: Mapping[str, Any] | None = None,
     ) -> Verdict:  # fmt: skip
         if not armed:
             return Verdict(False, "TRADING_STOPPED")
@@ -198,6 +211,16 @@ class RiskGuard:
             return Verdict(False, "DAILY_LOSS_LIMIT")
         if float(d.get("confidence") or 0) < self.s.min_confidence:
             return Verdict(False, "LOW_CONFIDENCE")
+        if self.s.require_strategy_plan:
+            # the trade must be one the registry's strategy signalled in the last 10 min, on its side and strike
+            if plan is None:
+                return Verdict(False, "NO_STRATEGY_SIGNAL", detail={"strategy": d.get("strategy")})
+            if plan.get("blocked"):
+                return Verdict(False, f"PLAN_BLOCKED_{plan['blocked']}")
+            if plan.get("side") != d.get("side"):
+                return Verdict(False, "SIDE_NOT_STRATEGY_SIDE")
+            if plan.get("strike") is None or abs(float(plan["strike"]) - float(d["strike"])) > 1e-6:
+                return Verdict(False, "STRIKE_NOT_PLAN_STRIKE", detail={"plan_strike": plan.get("strike")})
         if q is None:
             return Verdict(False, "STRIKE_NOT_IN_CHAIN")
         if q.bid is None or q.ask is None or q.ask <= 0 or q.bid <= 0:
@@ -212,6 +235,11 @@ class RiskGuard:
             return Verdict(False, "STOP_OUT_OF_RANGE", detail={"entry": entry, "stop": stop})
         if target <= entry + spread:
             return Verdict(False, "TARGET_BELOW_ENTRY", detail={"entry": entry, "target": target})
+        if plan is not None and plan.get("entry_premium") and plan.get("stop_premium") is not None:
+            # the plan's stop moved with the ask since it was computed: compare distances, never wider
+            plan_dist = float(plan["entry_premium"]) - float(plan["stop_premium"])
+            if entry - stop > plan_dist * 1.02 + 0.05:
+                return Verdict(False, "STOP_WIDER_THAN_PLAN", detail={"stop_dist": entry - stop, "plan": plan_dist})
         units = self.lot
         req = {"premium_per_lot": entry * units, "risk_per_lot": (entry - stop) * units,
                "round_trip_cost_per_lot": self.costs(entry, stop, units, spread)}  # fmt: skip
@@ -229,8 +257,12 @@ class RiskGuard:
             return Verdict(False, "STOP_ABOVE_BID")
         return Verdict(True, "APPROVED", stop=new_stop)
 
-    def manage(self, book: PaperBook, q: Quote | None, now: dt.datetime) -> tuple[str, float] | None:
-        """The every-second code guard on an open position: returns (reason, exit price) when it must close."""
+    def manage(
+        self, book: PaperBook, q: Quote | None, now: dt.datetime, fut: float | None = None
+    ) -> tuple[str, float] | None:
+        """The every-second code guard on an open position: returns (reason, exit price) when it must close.
+        Order: hard flat, premium stop, premium target, thesis invalidated (futures through the strategy's
+        level), daily loss limit, strategy time stop (unpaid after time_stop_min)."""
         pos = book.position
         if pos is None or q is None or q.bid is None:
             return None
@@ -242,6 +274,14 @@ class RiskGuard:
             return "STOP", q.bid
         if q.bid >= float(pos["target"]):
             return "TARGET", q.bid
+        inv = pos.get("invalidation")
+        if fut is not None and inv is not None and (fut - float(inv)) * (1 if pos["side"] == "CE" else -1) < 0:
+            return "INVALIDATED", q.bid
         if self.daily_breached(book, float(pos["unrealized"])):
             return "DAILY_LOSS_LIMIT", q.bid
+        ts_min, paid = pos.get("time_stop_min"), pos.get("paid_premium")
+        if ts_min is not None and paid is not None:
+            held = (now - dt.datetime.fromisoformat(str(pos["opened"]))).total_seconds() / 60
+            if held >= float(ts_min) and q.bid < float(paid):
+                return "TIME_STOP", q.bid
         return None
