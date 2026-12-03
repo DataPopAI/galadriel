@@ -589,10 +589,10 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
         }  # fmt: skip
 
 
-def run(stop_at: dt.datetime | None = None, out: Path | None = None) -> int:
+def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.date | None = None) -> int:
     cfg = startup()
     out = out or live_view_path()
-    today = dt.datetime.now(IST).date()
+    today = day or dt.datetime.now(IST).date()
     session = recordings_dir() / today.isoformat()
     meta = None
     while meta is None:
@@ -629,7 +629,11 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None) -> int:
 
 
 def main() -> int:
+    """No arguments: the service. ``--check <YYYY-MM-DD> <out.json>``: build the final view of a finished
+    recording once (drain + payload) and write it to ``out.json`` — a post-session smoke test."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
+    if len(sys.argv) == 4 and sys.argv[1] == "--check":
+        return run(stop_at=dt.datetime.now(IST), out=Path(sys.argv[3]), day=dt.date.fromisoformat(sys.argv[2]))
     return run()
 
 

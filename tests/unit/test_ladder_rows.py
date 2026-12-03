@@ -69,3 +69,16 @@ def test_pick_monthlies() -> None:
           (d(2027, 1, 26), "e"), (d(2027, 2, 23), "f")]  # fmt: skip
     assert pick_monthlies(ex, d(2026, 12, 3)) == ["c", "e"]
     assert pick_monthlies(ex, d(2026, 12, 30)) == ["e", "f"]
+
+
+def test_rolling_sums_survive_zero_and_netting_events() -> None:
+    """2026-12-03 VPS replay: KeyError when a key netted to zero was deleted while a later event for it
+    was still queued."""
+    r = RollingSums(10 * S)
+    r.add(LevelDiff(1 * S, "ASK", 7, 5, 0, 0, 0))
+    r.add(LevelDiff(2 * S, "ASK", 7, 0, 0, 0, 0))  # all-zero diff
+    r.add(LevelDiff(3 * S, "ASK", 7, 0, 0, 5, 1))
+    assert r.get(12 * S) == {("ASK", 7): {"added": 0, "executed": 0, "cancelled": 5, "pulled": 1}}
+    assert r.get(20 * S) == {}
+    r.q.append(LevelDiff(21 * S, "BID", 2, 1, 0, 0, 0))  # a queued event whose key is gone
+    assert r.get(40 * S) == {}

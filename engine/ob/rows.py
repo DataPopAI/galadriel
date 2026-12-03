@@ -68,6 +68,8 @@ class RollingSums:
     sums: dict[tuple[str, int], list[int]] = field(default_factory=dict)
 
     def add(self, d: LevelDiff) -> None:
+        if not (d.added or d.executed or d.cancelled or d.pulled_orders):
+            return  # an all-zero diff changes no sum
         self.q.append(d)
         s = self.sums.setdefault((d.side, d.price), [0, 0, 0, 0])
         s[0] += d.added
@@ -80,7 +82,9 @@ class RollingSums:
         while self.q and self.q[0].ts < cutoff:
             d = self.q.popleft()
             key = (d.side, d.price)
-            s = self.sums[key]
+            s = self.sums.get(key)
+            if s is None:  # every earlier event at this key netted to zero and was dropped; so did this one
+                continue
             s[0] -= d.added
             s[1] -= d.executed
             s[2] -= d.cancelled
