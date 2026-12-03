@@ -21,7 +21,7 @@ PRICES_USD_PER_M: dict[str, tuple[float, float, float]] = {
 class Settings:
     base_url: str = "https://api.x.ai/v1"
     desk_model: str = "grok-4.7"  # the five desk agents: reasoning off (grok-4.3 is not on this account)
-    desk_reasoning: str = "none"
+    desk_reasoning: str = "low"  # grok-4.7 refuses "none"
     exec_model: str = "grok-4.7"  # the Execution agent: flagship
     exec_reasoning: str = "low"
     timeout_sec: float = 20.0
