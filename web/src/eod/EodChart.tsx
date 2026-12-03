@@ -751,6 +751,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 q.v !== null,
             )
           : []),
+        ...(["ib_high", "ib_low"] as const).flatMap((k) => {
+          const v = eod.ind_live?.registry?.[k];
+          return typeof v === "number"
+            ? [{ v, cls: "lvl ib", label: k === "ib_high" ? "IBH" : "IBL" }]
+            : [];
+        }),
         ...nearest(
           eod.naked_pocs.map((q) => q.price),
           2,
@@ -1091,13 +1097,39 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             }}
           >
             <defs>
-              <pattern id="hatch-amber" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <pattern
+                id="hatch-amber"
+                width="6"
+                height="6"
+                patternUnits="userSpaceOnUse"
+                patternTransform="rotate(45)"
+              >
                 <rect width="6" height="6" fill="rgba(245,158,11,0.06)" />
-                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(245,158,11,0.5)" strokeWidth="1.5" />
+                <line
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="6"
+                  stroke="rgba(245,158,11,0.5)"
+                  strokeWidth="1.5"
+                />
               </pattern>
-              <pattern id="hatch-violet" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <pattern
+                id="hatch-violet"
+                width="6"
+                height="6"
+                patternUnits="userSpaceOnUse"
+                patternTransform="rotate(45)"
+              >
                 <rect width="6" height="6" fill="rgba(167,139,250,0.06)" />
-                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(167,139,250,0.5)" strokeWidth="1.5" />
+                <line
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="6"
+                  stroke="rgba(167,139,250,0.5)"
+                  strokeWidth="1.5"
+                />
               </pattern>
               <clipPath id="plot-clip">
                 <rect x={0} y={0} width={plotW} height={priceH} />

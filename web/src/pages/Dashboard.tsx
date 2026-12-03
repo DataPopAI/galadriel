@@ -205,6 +205,29 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
               )
               .join(" · ")}
       </div>
+      {eod?.ind_live ? (
+        <>
+          <div>
+            Profile vs prior: <b>{eod.ind_live.profile_vs_prior ?? "—"}</b> ·
+            auction {num(eod.ind_live.auction?.["auction_state"])} ·
+            maturity {num(eod.ind_live.auction?.["maturity"])}
+          </div>
+          <div>
+            ER {num(eod.ind_live.auction?.["er"])} · opening{" "}
+            {num(eod.ind_live.auction?.["opening_type"])} · IB{" "}
+            {num(eod.ind_live.registry?.["ib_low"], 0)}–
+            {num(eod.ind_live.registry?.["ib_high"], 0)} · value migration{" "}
+            {num(eod.ind_live.auction?.["value_migration_pts"], 1)} pts
+          </div>
+          <div>
+            VWAP band {num(eod.ind_live.vwap?.["band_state"])} · z{" "}
+            {num(eod.ind_live.vwap?.["z_at_snapshot"])} · σ{" "}
+            {num(eod.ind_live.vwap?.["stddev"])} · slope{" "}
+            {num(eod.ind_live.vwap?.["slope"], 3)} · rolling POC{" "}
+            {num(eod.ind_live.rolling?.poc, 0)}
+          </div>
+        </>
+      ) : null}
       <div>
         Naked POCs:{" "}
         {(eod?.naked_pocs ?? []).length === 0

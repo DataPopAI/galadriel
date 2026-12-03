@@ -300,3 +300,4 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .tbl.chain td.bu { font-size: 10px; font-weight: 700; } .bu.LB { color: var(--buy); } .bu.SB { color: var(--sell); } .bu.SC { color: #86efac; } .bu.LU { color: #fca5a5; }
 .stat.dim .v { color: #64748b; } .stat.hollow .v { -webkit-text-stroke: 0.6px currentColor; color: transparent; }
 .card.padded.wide { max-width: none; }
+.eod-chart .lvl.ib { stroke: #2dd4bf; stroke-dasharray: 8 3; stroke-opacity: 0.7; }

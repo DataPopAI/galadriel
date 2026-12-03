@@ -181,6 +181,15 @@ export interface Eod {
     readonly sigma?: readonly (number | null)[];
     readonly bands?: readonly number[];
   };
+  /** Live only: Indicators desk fields beyond levels (profile vs prior, auction state, IB, VWAP band state). */
+  readonly ind_live?: {
+    readonly profile_vs_prior: string | null;
+    readonly rolling: { minutes: number; poc: number | null; vah: number | null; val: number | null } | null;
+    readonly auction: Readonly<Record<string, unknown>> | null;
+    readonly registry: Readonly<Record<string, unknown>> | null;
+    readonly vwap: Readonly<Record<string, unknown>> | null;
+    readonly quality: Readonly<Record<string, unknown>> | null;
+  };
   readonly profile_prev?: readonly { price: number; buy: number; sell: number; uncl: number }[];
   readonly levels?: readonly EodZone[];
   readonly bubbles?: readonly { t: string; price: number; side: string; vol: number }[];
