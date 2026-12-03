@@ -18,7 +18,16 @@ from typing import Any
 
 from engine.plumbing.budget import AUTH_ERROR_CODES, RATE_LIMIT_CODES, ApiBudget, Category, Priority
 
-__all__ = ["ChainPoller", "pick_expiries"]
+__all__ = ["ChainPoller", "pick_expiries", "pick_monthlies"]
+
+
+def pick_monthlies(expiries: Sequence[tuple[dt.date, str]], today: dt.date, n: int = 2) -> list[str]:
+    """Epochs of the next ``n`` monthly expiries: each calendar month's last listed expiry (display only)."""
+    month_end: dict[tuple[int, int], tuple[dt.date, str]] = {}
+    for d, e in expiries:
+        if d >= today and ((d.year, d.month) not in month_end or d > month_end[(d.year, d.month)][0]):
+            month_end[(d.year, d.month)] = (d, e)
+    return [e for _, e in sorted(month_end.values())[:n]]
 
 
 def pick_expiries(
@@ -44,19 +53,22 @@ class ChainPoller:
     secondary_every: int
     min_dte: int
     on_rate_limit: Callable[[], str]
+    monthly_every: int = 0  # 0 = off; else one monthly chain every Nth cycle, alternating (display only)
     cycle: int = 0
+    monthlies: list[str] = field(default_factory=list)
+    m_idx: int = 0
     primary: str | None = None
     secondary: str | None = None
     stats: dict[str, int] = field(default_factory=lambda: {"sent": 0, "skipped_budget": 0, "errors": 0})
     stopped: str | None = None
 
-    def _call(self, epoch: str | None, now_mono: float) -> Mapping[str, Any] | None:
+    def _call(self, epoch: str | None, now_mono: float, role: str = "primary") -> Mapping[str, Any] | None:
         if not self.budget.try_acquire(Category.DATA, Priority.CHAIN, now_mono):
             self.stats["skipped_budget"] += 1
             return None
         resp = self.fetch(epoch)
         self.stats["sent"] += 1
-        self.record(time.time_ns(), {"expiry_epoch": epoch, "resp": resp})
+        self.record(time.time_ns(), {"expiry_epoch": epoch, "role": role, "resp": resp})
         code = resp.get("code") if isinstance(resp, Mapping) else None
         if code in RATE_LIMIT_CODES:
             self.stats["errors"] += 1
@@ -73,7 +85,7 @@ class ChainPoller:
         if self.stopped:
             return
         if self.primary is None:
-            resp = self._call(None, now_mono)
+            resp = self._call(None, now_mono, "discover")
             data = (resp or {}).get("data") or {}
             exps = []
             for e in data.get("expiryData") or []:
@@ -82,9 +94,16 @@ class ChainPoller:
                 except (KeyError, ValueError):
                     continue
             self.primary, self.secondary = pick_expiries(exps, today, self.min_dte)
+            polled = {self.primary, self.secondary}
+            self.monthlies = [e for e in pick_monthlies(exps, today) if e not in polled]
             return
         self.cycle += 1
+        if self.monthlies and self.monthly_every > 0 and self.cycle % self.monthly_every == 0:
+            self._call(self.monthlies[self.m_idx % len(self.monthlies)], now_mono, "monthly")
+            self.m_idx += 1
+            return
         use_secondary = (
             self.secondary is not None and self.secondary_every > 0 and self.cycle % self.secondary_every == 0
         )
-        self._call(self.secondary if use_secondary else self.primary, now_mono)
+        self._call(self.secondary if use_secondary else self.primary, now_mono,
+                   "secondary" if use_secondary else "primary")  # fmt: skip

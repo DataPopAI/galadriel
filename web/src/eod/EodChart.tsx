@@ -1,6 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Eod, EodBar } from "./useEod";
 
+/** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
+const IST_MS = 330 * 60_000;
+function istParts(t: string): { day: string; min: number } {
+  const d = new Date(new Date(t).getTime() + IST_MS);
+  return { day: d.toISOString().slice(0, 10), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+function hm(min: number): string {
+  return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+}
+export function istHM(t: string): string {
+  return hm(istParts(t).min);
+}
+type TF = 1 | 5 | 15;
+interface CBar extends EodBar {
+  readonly day: string;
+  readonly min: number; // bucket start, IST minutes
+  readonly today: boolean;
+  readonly last1m: number; // index of the bucket's last 1-minute bar in today's eod.bars (−1 for history)
+}
+/** 1-minute bars → tf bars by aggregation only (Orderbook §10), aligned to 09:15 (on every 1/5/15 grid). */
+function aggregate(hist: readonly EodBar[], today: readonly EodBar[], tf: TF): CBar[] {
+  const out: CBar[] = [];
+  const push = (b: EodBar, isToday: boolean, k: number): void => {
+    const { day, min } = istParts(b.t);
+    const m = min - (min % tf);
+    const p = out.at(-1);
+    if (p?.day === day && p.min === m) {
+      out[out.length - 1] = {
+        ...p,
+        h: Math.max(p.h, b.h),
+        l: Math.min(p.l, b.l),
+        c: b.c,
+        v: p.v === null && b.v === null ? null : (p.v ?? 0) + (b.v ?? 0),
+        delta: p.delta === null && b.delta === null ? null : (p.delta ?? 0) + (b.delta ?? 0),
+        uncl: b.uncl,
+        forming: b.forming ?? false,
+        last1m: isToday ? k : -1,
+      };
+    } else {
+      out.push({ ...b, day, min: m, today: isToday, last1m: isToday ? k : -1 });
+    }
+  };
+  hist.forEach((b) => {
+    push(b, false, -1);
+  });
+  today.forEach((b, k) => {
+    push(b, true, k);
+  });
+  return out;
+}
+
 /**
  * The archived session chart, TradingView-style (owner requests 2026-12-02).
  *
@@ -22,7 +73,9 @@ import type { Eod, EodBar } from "./useEod";
 const MAX_ZONES = 6;
 const AXIS_W = 60;
 const TIME_H = 20;
-const DELTA_H = 64;
+const VOL_H = 44;
+const IMB_H = 8;
+const CVD_H = 56;
 const PROF_W = 70;
 const GAP = 6;
 const HIT_PX = 6;
@@ -92,18 +145,33 @@ function distToSeg(px: number, py: number, x1: number, y1: number, x2: number, y
 }
 
 export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
-  const bars = eod.bars;
+  const [tf, setTf] = useState<TF>(1);
+  const [showHist, setShowHist] = useState(true);
+  const [showSr, setShowSr] = useState(true);
+  const [showZones, setShowZones] = useState(true);
+  const [bubOn, setBubOn] = useState(eod.display?.show_bubbles ?? false);
+  const hist = useMemo(() => eod.history ?? [], [eod.history]);
+  const bars = useMemo(() => aggregate(showHist ? hist : [], eod.bars, tf), [hist, eod.bars, tf, showHist]);
   const n = bars.length;
+  const todayN = bars.filter((b) => b.today).length;
+  const homeView = (): View => ({ i0: Math.max(-0.5, n - Math.max(todayN, 60) - 2), i1: Math.max(1, n) + 4, ylo: null, yhi: null });
   const host = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ w: 800, h: 400 });
-  const [view, setView] = useState<View>({ i0: -0.5, i1: Math.max(1, n) + 4, ylo: null, yhi: null });
+  const [view, setView] = useState<View>(homeView);
+  // a new timeframe or history toggle re-homes the view (derived during render, not in an effect)
+  const vkey = `${String(tf)}|${String(showHist)}`;
+  const [viewKey, setViewKey] = useState(vkey);
+  if (viewKey !== vkey) {
+    setViewKey(vkey);
+    setView(homeView());
+  }
   // live session: when the view shows the newest bar, a new bar scrolls it along (TradingView's
   // right-edge follow); a view panned back into history stays where the owner left it
   const prevN = useRef(n);
   useEffect(() => {
     const grew = n - prevN.current;
-    if (grew > 0) {
+    if (grew > 0 && grew <= 3) {
       setView((v) => (v.i1 >= prevN.current - 0.5 ? { ...v, i0: v.i0 + grew, i1: v.i1 + grew } : v));
     }
     prevN.current = n;
@@ -143,13 +211,16 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const W = size.w;
   const H = size.h;
   const plotW = W - AXIS_W - PROF_W;
-  const priceH = H - TIME_H - DELTA_H - GAP;
-  const deltaTop = priceH + GAP;
+  const priceH = H - TIME_H - VOL_H - IMB_H - CVD_H - 2 * GAP - 2;
+  const volTop = priceH + GAP;
+  const imbTop = volTop + VOL_H + 2;
+  const deltaTop = imbTop + IMB_H + GAP; // the CVD sub-pane
+  const DELTA_H = CVD_H;
   const deltaMid = deltaTop + DELTA_H / 2;
   const span = view.i1 - view.i0;
   const i0 = Math.max(0, Math.floor(view.i0));
   const i1 = Math.min(n, Math.ceil(view.i1));
-  const vis: EodBar[] = bars.slice(i0, i1);
+  const vis: CBar[] = bars.slice(i0, i1);
   const autoHi = vis.length ? Math.max(...vis.map((b) => b.h)) : 1;
   const autoLo = vis.length ? Math.min(...vis.map((b) => b.l)) : 0;
   const pad = (autoHi - autoLo) * 0.08 || 1;
@@ -357,7 +428,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   };
 
   const resetAll = (): void => {
-    setView({ i0: -0.5, i1: Math.max(1, n) + 4, ylo: null, yhi: null });
+    setView(homeView());
   };
   const onDouble = (e: React.MouseEvent<SVGSVGElement>): void => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -365,15 +436,50 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const py = e.clientY - r.top;
     const reg = region(px, py);
     if (reg === "price") setView((v) => ({ ...v, ylo: null, yhi: null }));
-    else if (reg === "time") setView((v) => ({ ...v, i0: -0.5, i1: Math.max(1, n) + 4 }));
+    else if (reg === "time") setView((v) => ({ ...v, i0: homeView().i0, i1: Math.max(1, n) + 4 }));
     else if (reg === "plot" && !hitDrawing(px, py)) resetAll();
   };
 
-  const curve = eod.vwap_curve?.values ?? [];
-  const zones = useMemo(() => (eod.levels ?? []).slice(0, MAX_ZONES), [eod.levels]);
-  const showBubbles = eod.display?.show_bubbles ?? false;
-  const tIndex = useMemo(() => new Map(bars.map((b, i) => [b.t, i])), [bars]);
-  const dmax = Math.max(1, ...vis.map((b) => Math.abs(b.delta ?? 0)));
+  // the session VWAP when each tf bar's last minute closed; history bars have none
+  const curve = useMemo(() => {
+    const c1 = eod.vwap_curve?.values ?? [];
+    return bars.map((b) => (b.last1m >= 0 ? (c1[b.last1m] ?? null) : null));
+  }, [bars, eod.vwap_curve]);
+  const zones = useMemo(() => (showZones ? (eod.levels ?? []).slice(0, MAX_ZONES) : []), [eod.levels, showZones]);
+  const srZones = showSr ? (eod.sr ?? []) : [];
+  const showBubbles = bubOn;
+  const tIndex = useMemo(() => {
+    const m = new Map<string, number>();
+    const pos = new Map(bars.map((b, i) => [`${b.day}@${String(b.min)}`, i]));
+    for (const b of eod.bars) {
+      const { day, min } = istParts(b.t);
+      const i = pos.get(`${day}@${String(min - (min % tf))}`);
+      if (i !== undefined) m.set(b.t, i);
+    }
+    return m;
+  }, [bars, eod.bars, tf]);
+  // session CVD: cumulative bar delta, reset at each session open
+  const cvdLine = useMemo(() => {
+    const out: (number | null)[] = [];
+    let acc = 0;
+    for (let i = 0; i < bars.length; i += 1) {
+      const b = bars[i];
+      if (!b) continue;
+      if (i === 0 || bars[i - 1]?.day !== b.day) acc = 0;
+      if (b.delta === null) {
+        out.push(null);
+        continue;
+      }
+      acc += b.delta;
+      out.push(acc);
+    }
+    return out;
+  }, [bars]);
+  const cvdVis = cvdLine.slice(i0, i1).filter((v): v is number => v !== null);
+  const dmax = Math.max(1, ...cvdVis.map((v) => Math.abs(v)));
+  const vmaxBar = Math.max(1, ...vis.map((b) => b.v ?? 0));
+  const livePrice = eod.live?.price ?? eod.bars.at(-1)?.c ?? null;
+  const dataTs = eod.live?.data_ts ?? null;
   const prof = eod.profile;
   const pmax = Math.max(1, ...prof.map((p) => p.buy + p.sell + p.uncl));
   const bmax = Math.max(1, ...(eod.bubbles ?? []).map((b) => b.vol));
@@ -386,8 +492,18 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const tStep = Math.max(1, Math.round(niceStep(span, Math.max(4, Math.round(plotW / 90)))));
   const tTicks: number[] = [];
   for (let i = Math.ceil(Math.max(0, view.i0) / tStep) * tStep; i < Math.min(n, view.i1); i += tStep) tTicks.push(i);
+  const seps: { i: number; day: string }[] = [];
+  for (let i = Math.max(1, i0); i < i1; i += 1) if (bars[i]?.day !== bars[i - 1]?.day) seps.push({ i, day: bars[i]?.day ?? "" });
+  const lastBar = bars.at(-1);
+  const formingSec =
+    eod.live && lastBar?.forming && dataTs
+      ? Math.max(0, Math.round((istParts(dataTs).min - lastBar.min) * 60 + (new Date(dataTs).getUTCSeconds() % 60)))
+      : null;
 
   const inChart = mouse !== null && mouse.x >= 0 && mouse.x <= plotW && mouse.y <= deltaTop + DELTA_H;
+  const cvdPath = cvdLine
+    .map((v, i) => (v === null || i < i0 - 1 || i > i1 ? null : `${x(i).toFixed(1)},${(deltaMid - (v / dmax) * (DELTA_H / 2 - 3)).toFixed(1)}`))
+    .filter((q): q is string => q !== null);
   const hRaw = inChart ? Math.round(iAt(mouse.x)) : n - 1;
   const hIdx = Math.min(n - 1, Math.max(0, hRaw));
   const hb = bars[hIdx];
@@ -545,11 +661,49 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       </div>
       <div className="chart-main">
         <div className="chart-legend">
-          <b>NIFTY FUT · 1m · {eod.session?.date}</b>
+          <span className="tf-btns">
+            {([1, 5, 15] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={tf === k ? "on" : ""}
+                onClick={() => {
+                  setTf(k);
+                }}
+              >
+                {k}m
+              </button>
+            ))}
+            <span className="sep" />
+            {(
+              [
+                ["History", showHist, setShowHist, `previous ${String(new Set(hist.map((b) => b.session)).size)} sessions`],
+                ["S/R", showSr, setShowSr, "major support / resistance from swing pivots over the history (engine/ind/sr.py)"],
+                ["Zones", showZones, setShowZones, "merged level zones (Options §4.10)"],
+                ["Bubbles", bubOn, setBubOn, "trade bubbles (Orderbook §6.6.3)"],
+              ] as const
+            ).map(([label, on, set, tip]) => (
+              <button
+                key={label}
+                type="button"
+                title={tip}
+                className={on ? "on" : ""}
+                onClick={() => {
+                  set((v: boolean) => !v);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </span>
+          <b>
+            NIFTY FUT · {tf}m · {eod.session?.date}
+            {formingSec !== null ? <span className="forming"> · forming {formingSec}s</span> : null}
+          </b>
           {hb ? (
             <span>
               {" "}
-              {hb.t.slice(11, 16)} O <i>{hb.o.toFixed(1)}</i> H <i>{hb.h.toFixed(1)}</i> L <i>{hb.l.toFixed(1)}</i> C{" "}
+              {hm(hb.min)} O <i>{hb.o.toFixed(1)}</i> H <i>{hb.h.toFixed(1)}</i> L <i>{hb.l.toFixed(1)}</i> C{" "}
               <i className={hb.c >= hb.o ? "up" : "down"}>{hb.c.toFixed(1)}</i> Vol <i>{hb.v === null ? "—" : hb.v.toLocaleString("en-IN")}</i> Δ{" "}
               <i className={(hb.delta ?? 0) < 0 ? "down" : "up"}>{hb.delta === null ? "—" : `${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")}`}</i> VWAP{" "}
               <i className="vw">{vAt === null || vAt === undefined ? "—" : vAt.toFixed(1)}</i>
@@ -582,6 +736,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               <clipPath id="delta-clip">
                 <rect x={0} y={deltaTop} width={plotW} height={DELTA_H} />
               </clipPath>
+              <clipPath id="vol-clip">
+                <rect x={0} y={volTop} width={plotW} height={VOL_H} />
+              </clipPath>
+              <clipPath id="imb-clip">
+                <rect x={0} y={imbTop} width={plotW} height={IMB_H} />
+              </clipPath>
               <clipPath id="prof-clip">
                 <rect x={plotW} y={0} width={PROF_W} height={priceH} />
               </clipPath>
@@ -613,11 +773,33 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   </g>
                 );
               })}
+              {srZones.map((z, k) => {
+                const top = y(z.high + 1);
+                const h = Math.max(3, y(z.low - 1) - top);
+                return (
+                  <g key={`sr${String(z.price)}`} className={`sr ${z.role === "RESISTANCE" ? "res" : "sup"}`}>
+                    <rect x={0} width={plotW} y={top} height={h} style={{ opacity: 0.1 + 0.25 * z.score }} />
+                    <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
+                    <text x={6} y={top - 2} className="sr-label">
+                      {z.role === "RESISTANCE" ? "R" : "S"}
+                      {String(k + 1)} {z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })} · {z.touches} touches · score {z.score.toFixed(2)}
+                    </text>
+                  </g>
+                );
+              })}
+              {seps.map((sp) => (
+                <g key={`sep${sp.day}`} className="sess-sep">
+                  <line x1={x(sp.i - 0.5)} x2={x(sp.i - 0.5)} y1={0} y2={priceH} />
+                  <text x={x(sp.i - 0.5) + 4} y={12}>
+                    {sp.day}
+                  </text>
+                </g>
+              ))}
               {vis.map((b, k) => {
                 const i = i0 + k;
                 const up = b.c >= b.o;
                 return (
-                  <g key={b.t} className={up ? "cdl up" : "cdl down"}>
+                  <g key={`${b.day}${String(b.min)}`} className={`cdl ${up ? "up" : "down"}${b.today ? "" : " hist"}`}>
                     <line x1={x(i)} x2={x(i)} y1={y(b.h)} y2={y(b.l)} />
                     <rect x={x(i) - bw * 0.35} width={Math.max(1, bw * 0.7)} y={y(Math.max(b.o, b.c))} height={Math.max(1, Math.abs(y(b.o) - y(b.c)))} />
                   </g>
@@ -654,41 +836,68 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             <line x1={plotW + PROF_W} x2={plotW + PROF_W} y1={0} y2={deltaTop + DELTA_H} className="axis" />
             <line x1={0} x2={W} y1={deltaTop + DELTA_H} y2={deltaTop + DELTA_H} className="axis" />
             <line x1={0} x2={plotW} y1={deltaMid} y2={deltaMid} className="axis" />
-            <g clipPath="url(#delta-clip)">
+            <g clipPath="url(#vol-clip)">
               {vis.map((b, k) => {
                 const i = i0 + k;
-                if (b.delta === null) return null;
-                const h = (Math.abs(b.delta) / dmax) * (DELTA_H / 2 - 2);
+                const h = ((b.v ?? 0) / vmaxBar) * (VOL_H - 2);
+                const cls = b.delta === null ? "vol na" : b.delta >= 0 ? "vol up" : "vol down";
+                return <rect key={`v${b.day}${String(b.min)}`} x={x(i) - bw * 0.35} width={Math.max(1, bw * 0.7)} y={volTop + VOL_H - h} height={h} className={cls} />;
+              })}
+            </g>
+            <text x={4} y={volTop + 10} className="tick">
+              Volume (coloured by bar delta)
+            </text>
+            <g clipPath="url(#imb-clip)">
+              {vis.map((b, k) => {
+                const i = i0 + k;
+                if (b.delta === null || !b.v) return null;
+                const cls = b.v * (1 - (b.uncl ?? 0));
+                const fi = cls > 0 ? b.delta / cls : 0;
                 return (
                   <rect
-                    key={`d${b.t}`}
-                    x={x(i) - bw * 0.35}
-                    width={Math.max(1, bw * 0.7)}
-                    y={b.delta >= 0 ? deltaMid - h : deltaMid}
-                    height={h}
-                    className={b.delta >= 0 ? "dl up" : "dl down"}
-                  />
+                    key={`f${b.day}${String(b.min)}`}
+                    x={x(i) - bw / 2}
+                    width={Math.max(1, bw)}
+                    y={imbTop}
+                    height={IMB_H}
+                    className={fi >= 0 ? "imb up" : "imb down"}
+                    style={{ opacity: Math.min(1, 0.15 + Math.abs(fi) * 1.5) }}
+                  >
+                    <title>{`FI ${fi.toFixed(2)}`}</title>
+                  </rect>
                 );
               })}
             </g>
+            <g clipPath="url(#delta-clip)">
+              {cvdPath.length > 1 ? <polyline points={cvdPath.join(" ")} className="cvd-line" /> : null}
+            </g>
             <text x={4} y={deltaTop + 10} className="tick">
-              Δ per bar{vis.every((b) => b.delta === null) ? " — none archived" : ""}
+              CVD (session, from bar delta){vis.every((b) => b.delta === null) ? " — no footprint for these bars" : ""}
             </text>
             {tTicks.map((i) => (
               <text key={`t${String(i)}`} x={x(i)} y={H - 6} textAnchor="middle" className="tick">
-                {bars[i]?.t.slice(11, 16)}
+                {bars[i] ? hm(bars[i].min) : null}
               </text>
             ))}
+            {livePrice !== null && livePrice >= ylo && livePrice <= yhi ? (
+              <g pointerEvents="none" className="last-px">
+                <line x1={0} x2={plotW + PROF_W} y1={y(livePrice)} y2={y(livePrice)} />
+                <rect data-link="chart-price" x={plotW + PROF_W + 1} y={y(livePrice) - 8} width={AXIS_W - 2} height={16} />
+                <text x={plotW + PROF_W + 6} y={y(livePrice) + 4}>
+                  {livePrice.toFixed(1)}
+                </text>
+              </g>
+            ) : null}
             {crossOk && hb ? (
               <g pointerEvents="none">
                 <line x1={x(hIdx)} x2={x(hIdx)} y1={0} y2={deltaTop + DELTA_H} className="crosshair" />
                 <rect x={x(hIdx) - 22} y={deltaTop + DELTA_H + 2} width={44} height={16} className="axis-tag" />
                 <text x={x(hIdx)} y={deltaTop + DELTA_H + 14} textAnchor="middle" className="axis-tag-t">
-                  {hb.t.slice(11, 16)}
+                  {hm(hb.min)}
                 </text>
-                {hb.delta !== null && mouse.y >= deltaTop ? (
+                {hb.delta !== null && mouse.y >= volTop ? (
                   <text x={x(hIdx) + 6} y={deltaTop + 22} className={`delta-tag ${hb.delta < 0 ? "down" : "up"}`}>
-                    {`${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")}`}
+                    {`Δ ${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")} · CVD ${(cvdLine[hIdx] ?? 0).toLocaleString("en-IN")}`}
                   </text>
                 ) : null}
               </g>

@@ -279,6 +279,7 @@ class RecorderService:
             int(opt.CHAIN_SECONDARY_EVERY),
             int(opt.MIN_DTE),
             self.guard.on_http_429,
+            int(opt.CHAIN_MONTHLY_EVERY),
         )
         a, b = (dt.time.fromisoformat(x) for x in opt.CHAIN_POLL_WINDOW)
 

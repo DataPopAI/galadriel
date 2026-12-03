@@ -31,13 +31,34 @@ function pct(v: number | null | undefined, dp = 1): string {
 }
 
 export function OptionsEod({ eod, error }: { eod: Eod | null; error: string | null }): React.JSX.Element {
-  const rows = eod?.options.rows ?? [];
-  const d = eod?.options.desk;
+  // expiry selector (owner 2026-12-03): live = every recorded expiry's newest chain (trade weekly, this month,
+  // next month); archive = the expiries stored in the day's last snapshot
+  const live = eod?.options.expiries ?? [];
+  const tradeExp = eod?.options.expiry ?? eod?.options.desk?.expiry ?? null;
+  const archExp = [...new Set((eod?.options.rows ?? []).map((r) => r.expiry))].sort();
+  const tabs: { expiry: string; label: string; pending?: string }[] =
+    live.length > 0
+      ? live.map((t) => ({ expiry: t.expiry, label: t.expiry === tradeExp ? `${t.label} · trade expiry` : t.label, pending: t.pending }))
+      : archExp.map((e) => ({ expiry: e, label: e === tradeExp ? "trade expiry" : "" }));
+  const [expSel, setExpSel] = useState<string | null>(null);
+  const cur = expSel ?? tradeExp ?? tabs[0]?.expiry ?? null;
+  const tab = live.find((t) => t.expiry === cur);
+  const rows: readonly ChainRow[] = tab
+    ? tab.rows.map((r) => ({ ...r, expiry: tab.expiry }))
+    : (eod?.options.rows ?? []).filter((r) => cur === null || r.expiry === cur);
+  const isTrade = cur === null || cur === tradeExp || live.length === 0;
+  const d = isTrade ? eod?.options.desk : undefined;
+  const oiC = rows.filter((r) => r.type === "CE").reduce((a, r) => a + (r.oi ?? 0), 0);
+  const oiP = rows.filter((r) => r.type === "PE").reduce((a, r) => a + (r.oi ?? 0), 0);
+  const spotNow = tab?.spot ?? eod?.options.spot ?? null;
   const strikes = [...new Set(rows.map((r) => r.strike))].sort((a, b) => a - b);
   const pick = (k: number, t: string): ChainRow | undefined => rows.find((r) => r.strike === k && r.type === t);
   const removed = new Map((d?.filter?.removed ?? []).map((x) => [`${String(x.strike)}${x.type}`, x.reason]));
   const [sel, setSel] = useState<number | null>(null);
-  const focus = sel ?? d?.atm_strike ?? null;
+  const atmGuess =
+    spotNow === null || strikes.length === 0 ? null : strikes.reduce((a, k) => (Math.abs(k - spotNow) < Math.abs(a - spotNow) ? k : a), strikes[0] ?? 0);
+  const atm = d?.atm_strike ?? atmGuess;
+  const focus = sel ?? atm;
   const fc = focus === null ? undefined : pick(focus, "CE");
   const fpu = focus === null ? undefined : pick(focus, "PE");
   const box = (label: string, v: string): React.JSX.Element => (
@@ -48,12 +69,36 @@ export function OptionsEod({ eod, error }: { eod: Eod | null; error: string | nu
     <div className="card padded">
       <h2>Options</h2>
       <EodBanner eod={eod} error={error} />
-      {eod?.options.snapshot_ts ? (
+      {tabs.length > 0 ? (
+        <div className="exp-tabs" role="tablist" aria-label="Expiry">
+          {tabs.map((t) => (
+            <button
+              key={t.expiry}
+              type="button"
+              role="tab"
+              aria-selected={t.expiry === cur}
+              className={t.expiry === cur ? "on" : ""}
+              title={t.pending}
+              onClick={() => {
+                setExpSel(t.expiry);
+                setSel(null);
+              }}
+            >
+              {t.expiry}
+              {t.label ? <span className="muted"> {t.label}</span> : null}
+              {t.pending ? " ⏳" : ""}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {tab?.pending ? <p className="muted">{tab.expiry}: {tab.pending}.</p> : null}
+      {eod?.options.snapshot_ts && rows.length > 0 ? (
         <>
           <p className="muted">
-            Chain {eod.options.snapshot_ts.slice(0, 19).replace("T", " ")}
-            {d?.expiry ? ` · expiry ${d.expiry}` : ""} · spot {num(eod.options.spot)} · VIX {num(eod.options.vix)} · refreshed
-            every chain poll (6 s); greeks as the feed reports them
+            Chain {(tab?.snapshot_ts ?? eod.options.snapshot_ts).slice(0, 19).replace("T", " ")}
+            {cur ? ` · expiry ${cur}` : ""} · spot {num(spotNow)} · VIX {num(tab?.vix ?? eod.options.vix)} · PCR (OI){" "}
+            {oiC > 0 ? num(oiP / oiC) : "—"} · CE OI {num(oiC, 0)} · PE OI {num(oiP, 0)}
+            {isTrade ? " · refreshed every chain poll; greeks as the feed reports them" : " · display only: the Options desk analyses the trade expiry"}
           </p>
           <div className="gboxes">
             {box(`Strike ${focus === null ? "—" : num(focus, 0)}`, "CE | PE")}
@@ -97,7 +142,7 @@ export function OptionsEod({ eod, error }: { eod: Eod | null; error: string | nu
                   const rp = removed.get(`${String(k)}PE`);
                   const wall = d?.oi_walls?.find((w) => w.strike === k);
                   return (
-                    <tr key={k} className={`${k === d?.atm_strike ? "atm" : ""} ${k === sel ? "sel" : ""}`} onClick={() => { setSel(k); }}>
+                    <tr key={k} className={`${k === atm ? "atm" : ""} ${k === sel ? "sel" : ""}`} onClick={() => { setSel(k); }}>
                       <td className={rc ? "removed" : ""} title={rc}>{num(c?.oi, 0)}</td><td>{num(c?.oi_change, 0)}</td><td>{num(c?.volume, 0)}</td>
                       <td>{pct(c?.iv)}</td><td>{num(c?.delta)}</td><td>{num(c?.theta)}</td><td>{num(c?.bid)}</td><td>{num(c?.ask)}</td><td>{num(c?.ltp)}</td>
                       <td className="strike" title={wall ? `${wall.role} OI wall (${wall.state})` : undefined}>

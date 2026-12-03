@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from engine.exe.swing import ZigZag
-from engine.ob.book import Book
+from engine.ob.book import Book, bucket_ask, bucket_bid
 from engine.ob.bubbles import Bubble, ClusterBook, bubble_radius, select_bubbles
 from engine.ob.flow import Classifier, CvdState, Print, TradeDeriver
 from engine.ob.footprint import Bar, BarDetections, FootprintEngine, FootprintParams, rollup
@@ -38,7 +38,7 @@ from engine.ob.levels import (
 )
 from engine.ob.liquidity import ExcursionTracker, LiquidityParams, liquidity_pools
 from engine.ob.pctile import Dist
-from engine.ob.rows import BigTagger, IcebergTracker, RowFlow
+from engine.ob.rows import AbsorptionTracker, BigTagger, IcebergTracker, LevelDiff, RollingSums, RowFlow
 from engine.ob.terminal import Terminal
 from engine.opt.atr import WilderAtr
 from engine.plumbing.clock import IST
@@ -195,7 +195,16 @@ class OrderbookDesk:
             s: MagnetSelector(s, float(ob.MAGNET_HYSTERESIS), None if hold is None else int(float(hold) * 1e9))
             for s in ("BUY", "SELL")
         }
-        self.rowflow = RowFlow()
+        # §9.1 row window W = ROW_WINDOW_SEC (provisional, = CVD_WINDOW_SEC); executions from the print stream
+        row_w = int(float(ob.ROW_WINDOW_SEC) * 1e9)
+        self.row_roll = RollingSums(row_w)
+        self.rowflow = RowFlow(rolling=[self.row_roll])
+        self.exec_roll = RollingSums(row_w)
+        self.exec_1s = RollingSums(1_000_000_000)
+        self.absorb = AbsorptionTracker(
+            float(ob.ABSORB_MULT), int(float(ob.ABSORB_HOLD_SEC) * 1e9), float(ob.ICE_REFILL_PCT), row_w
+        )
+        self.absorb_events: list[dict[str, Any]] = []
         self.big = BigTagger(
             int(ob.BIG_LOOKBACK_MIN) * NS_MIN,
             float(ob.BIG_Z),
@@ -313,6 +322,12 @@ class OrderbookDesk:
         self.cvd.on_print(pr)  # skips the auction block itself
         if not pr.auction:  # an auction fill is not executed resting depth at a ladder row
             self.rowflow.on_print(pr.price_ticks, pr.qty, None if pr.side is None else pr.side.value)
+            if pr.side is not None:  # a BUY aggressor hits the asks, a SELL the bids (§9.1 executed(r, W))
+                hit = LevelDiff(
+                    pr.local_ns, "ASK" if pr.side.value == "BUY" else "BID", pr.price_ticks, 0, pr.qty, 0, 0
+                )
+                self.exec_roll.add(hit)
+                self.exec_1s.add(hit)
         bar_ts = trade_ns - trade_ns % NS_MIN
         if self.fp.current is not None and bar_ts < self.fp.current.bar_ts:
             bar_ts = self.fp.current.bar_ts  # a late-stamped push never reopens a closed minute
@@ -562,22 +577,9 @@ class OrderbookDesk:
             },
             "profile_passthrough": self._profile_passthrough(prof_ok),
             "magnets": magnets,
-            "per_row": [
-                {
-                    "price": r.bucket * self.tick,
-                    "side": r.side,
-                    "resting_lots": r.sum_qty / self.lot_size,
-                    "orders": r.sum_orders,
-                    "added": None,
-                    "executed": None,
-                    "pulled_est": None,  # row window W is not stated: SPEC_GAP
-                    "big_tag": bool(tags.get((r.side, r.bucket))),
-                    "iceberg_score": None,
-                    "absorbed": None,
-                    "stacking": None,
-                }
-                for r in rows
-            ],
+            "per_row": self._per_row(now_ns, rows, tags, det),
+            "row_window_sec": float(ob.ROW_WINDOW_SEC),
+            "absorption": list(self.absorb_events[-20:]),
             "coverage": {"depth_low": lo, "depth_high": hi},
             "signals": self._signals(),
             "fired": [
@@ -628,6 +630,63 @@ class OrderbookDesk:
         assert_no_nan(snap)
         self.published += 1
         return snap
+
+    def _per_row(
+        self, now_ns: int, rows: list[Any], tags: dict[tuple[str, int], bool], det: Any
+    ) -> list[dict[str, Any]]:
+        """§9.1 / §12.1 per display row over the row window W. Native levels map to rows by the §3 rules.
+
+        Quantities are lots (the feed's quantity ÷ lot size); ``pulled_est`` is an order count from the
+        feed's ``nord`` (estimated, §9.1); ``cancelled_lots`` is the yellow pulled segment of the bar.
+        """
+        ob = self.cfg.ob
+        bt = round(float(ob.BUCKET) / self.tick)
+        lot = float(self.lot_size)
+
+        def row_of(side: str, p: int) -> tuple[str, int]:
+            return side, bucket_bid(p, bt) if side == "BID" else bucket_ask(p, bt)
+
+        flow: dict[tuple[str, int], list[int]] = {}
+        for (side, p), v in self.row_roll.get(now_ns).items():
+            f = flow.setdefault(row_of(side, p), [0, 0, 0])
+            f[0] += v["added"]
+            f[1] += v["cancelled"]
+            f[2] += v["pulled"]
+        ex: dict[tuple[str, int], int] = {}
+        for (side, p), v in self.exec_roll.get(now_ns).items():
+            k = row_of(side, p)
+            ex[k] = ex.get(k, 0) + v["executed"]
+        ex1: dict[tuple[str, int], int] = {}
+        for (side, p), v in self.exec_1s.get(now_ns).items():
+            k = row_of(side, p)
+            ex1[k] = ex1.get(k, 0) + v["executed"]
+        ice: dict[tuple[str, int], float] = {}
+        for side, p in list(self.ice.levels):
+            sc = self.ice.score(side, p, float(ob.ICE_CV_REF), int(ob.ICE_MIN_REFILLS), float(ob.ICE_EXEC_MULT))
+            if sc is not None:
+                k = row_of(side, p)
+                ice[k] = max(ice.get(k, 0.0), sc)
+        w = float(ob.ROW_WINDOW_SEC)
+        resting = {(r.side, r.bucket): r.sum_qty for r in rows}
+        last = None if self.last_print is None else self.last_print.price_ticks
+        for side, b in self.absorb.update(now_ns, ex1, {k: v / w for k, v in ex.items()}, resting, last, bt):
+            self.absorb_events.append({"label": f"ABSORBED_AT_{b * self.tick:g}", "side": side,
+                                       "price": b * self.tick, "ts": now_ns})  # fmt: skip
+        stacked = [] if det is None or det.quality_low else list(det.stacked)
+        out = []
+        for r in rows:
+            k = (r.side, r.bucket)
+            lo, hi = (r.bucket, r.bucket + bt - 1) if r.side == "BID" else (r.bucket - bt + 1, r.bucket)
+            f = flow.get(k, [0, 0, 0])
+            out.append({
+                "price": r.bucket * self.tick, "side": r.side, "resting_lots": r.sum_qty / lot,
+                "orders": r.sum_orders, "added": f[0] / lot, "executed": ex.get(k, 0) / lot,
+                "cancelled_lots": f[1] / lot, "pulled_est": f[2], "big_tag": bool(tags.get(k)),
+                "iceberg_score": ice.get(k), "absorbed": self.absorb.absorbed(k),
+                "stacking": any(s_lo <= hi and lo <= s_hi for _, s_lo, s_hi in stacked),
+                "levels": r.level_count,
+            })  # fmt: skip
+        return out
 
     def _profile_passthrough(self, ok: bool) -> dict[str, Any]:
         p = self.profile

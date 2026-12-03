@@ -66,6 +66,14 @@ def test_live_view_follows_a_growing_recording(tmp_path: Path) -> None:
     assert second["live"]["records"] > first["live"]["records"]
     assert sum(r["bought"] + r["sold"] + r["uncl"] for r in second["ladder"]) > 0
     assert second["session"]["date"] == DAY
+    ob = second["orderbook"]
+    assert ob["rows_per_side"] == 11
+    assert ob["bucket"] == 5.0
+    assert isinstance(ob["per_row"], list)
+    assert "imbalance" in ob
+    assert "magnets" in ob
+    assert second["history"] == []
+    assert isinstance(second["sr"], list)
     rec.close()
 
 
@@ -116,4 +124,8 @@ def test_live_view_runs_the_options_desk_on_the_chain(tmp_path: Path) -> None:
     assert len(out["options"]["rows"]) == 6
     assert out["options"]["rows"][0]["iv"] == 0.12
     assert "desk" in out["options"]
+    ex = out["options"]["expiries"]
+    assert ex
+    assert ex[0]["rows"]
+    assert ex[0]["expiry"] == out["options"]["expiry"]
     rec.close()

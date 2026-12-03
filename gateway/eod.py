@@ -96,6 +96,15 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
         "ORDER BY price_low",
         (day,),
     ).fetchall()
+    prof_prev = (
+        conn.execute(
+            "SELECT price_low, buy_vol, sell_vol, uncl_vol FROM galadriel.profile_buckets WHERE session_date = %s "
+            "ORDER BY price_low",
+            (ind[1]["session_date"],),
+        ).fetchall()
+        if len(ind) > 1
+        else []
+    )
     npocs = conn.execute(
         "SELECT origin_date, price FROM galadriel.naked_pocs WHERE status = 'NAKED' ORDER BY origin_date DESC LIMIT 10"
     ).fetchall()
@@ -143,6 +152,8 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
             "levels": level_zones(conn, day, today_ind, ind[1:], prof, cfg),
             "bubbles": bubbles(conn, day, float(cfg.ob.BUBBLE_MIN_PCTILE)),
             "ladder": ladder(conn, day),
+            "history": (hist := history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS))),
+            "sr": sr_zones(cfg, hist, out_bars, out_bars[-1]["c"] if out_bars else None),
             "display": {
                 "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
@@ -159,6 +170,7 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
         "indicators": today_ind and {k: (v.isoformat() if isinstance(v, dt.date) else v) for k, v in today_ind.items()},
         "previous": [{k: (v.isoformat() if isinstance(v, dt.date) else v) for k, v in r.items()} for r in ind[1:]],
         "profile": [{"price": _f(p), "buy": _f(b), "sell": _f(s), "uncl": _f(u)} for p, b, s, u in prof],
+        "profile_prev": [{"price": _f(p), "buy": _f(b), "sell": _f(s), "uncl": _f(u)} for p, b, s, u in prof_prev],
         "naked_pocs": [{"origin": o.isoformat(), "price": _f(p)} for o, p in npocs],
         "options": {"snapshot_ts": snap[0].isoformat() if snap and snap[0] else None, "rows": chain},
         "journal": [
@@ -190,6 +202,50 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
 
 
 # --- derived views, each computed by the desks' own tested functions -----------------------------
+
+
+_IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+
+
+def history_bars(conn: psycopg.Connection[Any], day: dt.date, sessions: int) -> list[dict[str, Any]]:
+    """The futures' 1-minute bars of the ``sessions`` sessions before ``day`` (candles only: footprint
+    delta where it was recorded live, else null), oldest first, each tagged with its session date."""
+    days = [r[0] for r in conn.execute(
+        "SELECT DISTINCT session_date FROM galadriel.candles_1m WHERE instrument = %s AND session_date < %s "
+        "ORDER BY session_date DESC LIMIT %s", (FUT, day, sessions)).fetchall()]  # fmt: skip
+    if not days:
+        return []
+    rows = conn.execute(
+        """SELECT c.session_date, c.ts, c.open, c.high, c.low, c.close, c.volume, f.buy, f.sell
+           FROM galadriel.candles_1m c
+           LEFT JOIN (SELECT bar_ts, sum(buy_vol) buy, sum(sell_vol) sell FROM galadriel.footprint_1m
+                      WHERE session_date = ANY(%s) GROUP BY bar_ts) f ON f.bar_ts = c.ts
+           WHERE c.instrument = %s AND c.session_date = ANY(%s) ORDER BY c.ts""",
+        (days, FUT, days),
+    ).fetchall()
+    return [
+        {"t": ts.astimezone(_IST).isoformat(), "o": _f(o), "h": _f(h), "l": _f(lo), "c": _f(c), "v": _f(v),
+         "delta": None if b is None else float(b) - float(sl), "uncl": None, "src": "HISTORY",
+         "session": d.isoformat()}
+        for d, ts, o, h, lo, c, v, b, sl in rows
+    ]  # fmt: skip
+
+
+def sr_zones(
+    cfg: Any, history: list[dict[str, Any]], today: list[dict[str, Any]], last: float | None
+) -> list[dict[str, Any]]:
+    """Major support / resistance (engine/ind/sr.py) over the history bars plus today's."""
+    from engine.ind.sr import Bar, major_sr  # noqa: PLC0415
+
+    bars = [
+        Bar(dt.datetime.fromisoformat(str(b["t"])), float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]),
+            float(b.get("v") or 0.0))
+        for b in [*history, *today]
+        if b.get("o") is not None
+    ]  # fmt: skip
+    i = cfg.ind
+    return major_sr(bars, last, int(i.SR_TF_MIN), int(i.SR_PIVOT_BARS), float(i.SR_MERGE_PTS),
+                    int(i.SR_MIN_TOUCHES), int(i.SR_MAX_PER_SIDE))  # fmt: skip
 
 
 def vwap_curve(bars: list[dict[str, Any]], method: str) -> list[float | None]:

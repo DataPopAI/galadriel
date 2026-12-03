@@ -11,6 +11,80 @@ export interface EodBar {
   readonly delta: number | null;
   readonly uncl: number | null;
   readonly src: string;
+  readonly forming?: boolean;
+  /** History bars only: the session they belong to. */
+  readonly session?: string;
+}
+/** One ladder row, Orderbook §12.1 per_row (lots; pulled_est is an order count, estimated). */
+export interface ObRow {
+  readonly price: number;
+  readonly side: "BID" | "ASK";
+  readonly resting_lots: number;
+  readonly orders: number;
+  readonly added: number | null;
+  readonly executed: number;
+  readonly cancelled_lots: number | null;
+  readonly pulled_est: number | null;
+  readonly big_tag: boolean;
+  readonly iceberg_score: number | null;
+  readonly absorbed: boolean | null;
+  readonly stacking: boolean | null;
+  readonly levels?: number;
+}
+type N = number | null;
+/** The Orderbook desk's §12.1 snapshot, passed through the live view. */
+export interface ObSnap {
+  readonly last_price: N;
+  readonly best_bid: N;
+  readonly best_ask: N;
+  readonly spread: N;
+  readonly microprice: N;
+  readonly imbalance: { I1: N; I5: N; I10: N; I20: N; I50: N; flow_FI_60s: N; ofi_window: N; ofi_depth2: N; ofi_depth3: N } | null;
+  readonly cvd: { session: N; rolling: N; slope: N; divergence: unknown; quality: string; cq_joint: N; unclassified_pct: N } | null;
+  readonly footprint: Readonly<Record<string, unknown>> | null;
+  readonly profile_passthrough: { available: boolean; poc: N; vah: N; val: N; shape: string | null; hvn: readonly number[]; lvn: readonly number[] };
+  readonly magnets: { buy: { price: number; score: number } | null; sell: { price: number; score: number } | null } | null;
+  readonly per_row?: readonly ObRow[];
+  readonly row_window_sec: N;
+  readonly absorption?: readonly { label: string; side: string; price: number; ts: number }[];
+  readonly coverage: { depth_low: N; depth_high: N };
+  readonly signals?: readonly { name: string; price_range: readonly number[] }[];
+  readonly trap_zones?: readonly { side: string; low: number; high: number; state: string; source: string }[];
+  readonly fired: readonly { concept: string; band: number; bars_seen: number; state: string }[] | null;
+  readonly confirmed: readonly { concept: string; band: number; bars_seen: number }[] | null;
+  readonly data_quality_flags: readonly string[] | null;
+  readonly spec_gaps: readonly string[] | null;
+  readonly data_state: string | null;
+  readonly tick_regime: Readonly<Record<string, unknown>> | null;
+  readonly bucket: number;
+  readonly rows_per_side: number;
+  readonly recenter_edge_pct: number;
+  readonly ice_conf_min: number;
+  readonly bar_scale: string;
+  readonly lot_size: number;
+}
+/** Major support / resistance from price history (engine/ind/sr.py). */
+export interface SrZone {
+  readonly price: number;
+  readonly low: number;
+  readonly high: number;
+  readonly touches: number;
+  readonly highs: number;
+  readonly lows: number;
+  readonly volume: number;
+  readonly score: number;
+  readonly role: string;
+  readonly last_touch: string;
+}
+export interface ExpiryTable {
+  readonly expiry: string;
+  readonly label: string;
+  readonly monthly: boolean;
+  readonly snapshot_ts: string | null;
+  readonly spot?: number | null;
+  readonly vix?: number | null;
+  readonly rows: readonly Omit<ChainRow, "expiry">[];
+  readonly pending?: string;
 }
 export interface EodIndicators {
   readonly session_date: string;
@@ -90,6 +164,9 @@ export interface Eod {
     readonly vix?: number | null;
     /** Live only: the Options desk's own outputs on the newest chain (Options §4–§5). */
     readonly desk?: OptionsDeskView;
+    readonly expiry?: string | null;
+    /** Live only: every recorded expiry's newest chain (weekly, this month, next month). */
+    readonly expiries?: readonly ExpiryTable[];
   };
   readonly journal: readonly JournalRow[];
   readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
@@ -109,6 +186,11 @@ export interface Eod {
     readonly flags: readonly string[];
     readonly price: number | null;
   };
+  readonly orderbook?: ObSnap;
+  /** Live view terminal (UI_SPEC §1.4 FLOW / LEVELS / SYSTEM / ERROR lines; templated). */
+  readonly terminal?: readonly { ts: string; mode: string; category: string; severity: string; message: string }[];
+  readonly history?: readonly EodBar[];
+  readonly sr?: readonly SrZone[];
   /** Resting order book (live only; never archived). */
   readonly book?: {
     readonly bids: readonly { price: number; qty: number; orders: number }[];

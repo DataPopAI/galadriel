@@ -311,6 +311,12 @@ class IndicatorsConfig(_Desk):
     SHAPE_SKEW_MIN: float  # provisional; IND §5.5.1
     SHAPE_TREND_POC_MAX: float  # provisional; IND §5.5.1
     SHOW_PRIOR_PROFILE: bool  # set; IND §6.5
+    SR_LOOKBACK_SESSIONS: int  # provisional; owner 2026-12-03: previous sessions' bars on the chart with major S/R from data (engine/ind/sr.py); display only
+    SR_MAX_PER_SIDE: int  # provisional; owner 2026-12-03
+    SR_MERGE_PTS: float  # provisional; owner 2026-12-03; = 2 × ob.BUCKET
+    SR_MIN_TOUCHES: int  # provisional; owner 2026-12-03
+    SR_PIVOT_BARS: int  # provisional; owner 2026-12-03; fractal half-width
+    SR_TF_MIN: int  # provisional; owner 2026-12-03; engine/ind/sr.py pivot timeframe
     STATE_SNAPSHOT_SEC: int  # set; IND §3, §12, §13
     SWING_PTS: float  # set; IND §4.5, §12
     VA_PCT: float  # set; IND §5.3, §12, §13
@@ -338,6 +344,7 @@ class OptionsConfig(_Desk):
     BREAK_HOLD_SEC: int  # set; OPT §4.9, §11
     BREAK_OI_UNWIND_PCT: float  # set; OPT §4.9, §11; FUNCTION_CATALOG §13
     BREAK_WINDOW_MIN: int  # set; OPT §4.9, §11
+    CHAIN_MONTHLY_EVERY: int  # provisional; owner 2026-12-03: options tables for this month's and next month's (monthly) expiries; one monthly chain every Nth cycle, alternating, display only
     CHAIN_POLL_WINDOW: tuple[str, ...]  # set; OPT §2.4, §11.2: index options trade 09:15-15:30
     CHAIN_REFRESH_SEC: Mapping[str, float]  # set; OPT §2.4, §11; M35
     CHAIN_SECONDARY_EVERY: int  # set; OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget
@@ -540,6 +547,7 @@ class OrderbookConfig(_Desk):
     RENDER_MS: int  # set; OB §11, §14
     ROUND_NUMBER_STEP: float  # provisional; OB §6.7.8; orderflow_knowledge liquidity_pool (validate empirically before weighting)
     ROWS_PER_SIDE: int  # set; OB §4, §14
+    ROW_WINDOW_SEC: int  # provisional; OB §9.1 rolling window W (not stated: SPEC_GAP); provisional = CVD_WINDOW_SEC, 2026-12-03 — remeasure
     R_MAX: int  # set; OB §6.6.3, §6.6.8
     R_MIN: int  # set; OB §6.6.3, §6.6.8
     SHOW_BUBBLES: bool  # set; UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02 (bubbles at major levels)

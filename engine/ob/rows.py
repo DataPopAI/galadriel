@@ -22,9 +22,11 @@ from engine.core import coef_variation, safe_div
 from engine.core.stats import MAD_SCALE
 
 __all__ = [
+    "AbsorptionTracker",
     "BigTagger",
     "IcebergTracker",
     "LevelDiff",
+    "RollingSums",
     "RowFlow",
     "cancelled_estimate",
     "iceberg_score",
@@ -50,6 +52,47 @@ class LevelDiff:
     pulled_orders: int
 
 
+_FIELDS = ("added", "executed", "cancelled", "pulled")
+
+
+@dataclass
+class RollingSums:
+    """Per native level sums of ``LevelDiff`` fields over a fixed trailing window, kept incrementally.
+
+    ``window()`` rescans the event queue; the ladder needs the same sums every second for every row, so
+    they are added on arrival and subtracted on expiry instead (O(events) per session, not per publish).
+    """
+
+    window_ns: int
+    q: collections.deque[LevelDiff] = field(default_factory=collections.deque)
+    sums: dict[tuple[str, int], list[int]] = field(default_factory=dict)
+
+    def add(self, d: LevelDiff) -> None:
+        self.q.append(d)
+        s = self.sums.setdefault((d.side, d.price), [0, 0, 0, 0])
+        s[0] += d.added
+        s[1] += d.executed
+        s[2] += d.cancelled
+        s[3] += d.pulled_orders
+
+    def expire(self, now_ns: int) -> None:
+        cutoff = now_ns - self.window_ns
+        while self.q and self.q[0].ts < cutoff:
+            d = self.q.popleft()
+            key = (d.side, d.price)
+            s = self.sums[key]
+            s[0] -= d.added
+            s[1] -= d.executed
+            s[2] -= d.cancelled
+            s[3] -= d.pulled_orders
+            if not any(s):
+                del self.sums[key]
+
+    def get(self, now_ns: int) -> dict[tuple[str, int], dict[str, int]]:
+        self.expire(now_ns)
+        return {k: dict(zip(_FIELDS, v, strict=True)) for k, v in self.sums.items()}
+
+
 @dataclass
 class RowFlow:
     """Price-keyed diffs of the positional book, with executions attributed first (§9.1)."""
@@ -57,6 +100,7 @@ class RowFlow:
     levels: dict[str, dict[int, tuple[int, int]]] = field(default_factory=lambda: {"BID": {}, "ASK": {}})
     executed_since: dict[tuple[str, int], int] = field(default_factory=lambda: collections.defaultdict(int))
     events: collections.deque[LevelDiff] = field(default_factory=collections.deque)
+    rolling: list[RollingSums] = field(default_factory=list)
 
     def on_print(self, price: int, qty: int, side: str | None) -> None:
         """A BUY aggressor executes against asks, a SELL against bids."""
@@ -90,6 +134,8 @@ class RowFlow:
                     )
                     out.append(d)
                     self.events.append(d)
+                    for r in self.rolling:
+                        r.add(d)
             self.levels[side] = cur
         return out
 
@@ -103,13 +149,14 @@ class RowFlow:
         agg: dict[tuple[str, int], dict[str, int]] = collections.defaultdict(
             lambda: {"added": 0, "executed": 0, "cancelled": 0, "pulled": 0}
         )
-        for e in self.events:
-            if e.ts >= cutoff:
-                a = agg[(e.side, e.price)]
-                a["added"] += e.added
-                a["executed"] += e.executed
-                a["cancelled"] += e.cancelled
-                a["pulled"] += e.pulled_orders
+        for e in reversed(self.events):  # newest first: stop at the window edge
+            if e.ts < cutoff:
+                break
+            a = agg[(e.side, e.price)]
+            a["added"] += e.added
+            a["executed"] += e.executed
+            a["cancelled"] += e.cancelled
+            a["pulled"] += e.pulled_orders
         return dict(agg)
 
 
@@ -231,6 +278,65 @@ class IcebergTracker:
         if s is None or s.refills < min_refills or s.executed < exec_mult * s.max_displayed:
             return None
         return iceberg_score(s.refills, s.executed, s.max_displayed, s.refill_sizes, cv_ref)
+
+
+@dataclass
+class _Absorb:
+    start_ns: int
+    resting0: int
+
+
+@dataclass
+class AbsorptionTracker:
+    """§9.4 ``ABSORBED_AT_<price>`` per display row (side, bucket ticks).
+
+    A row is a candidate when its executed volume over the last second is at least ``mult`` times its
+    mean per second over the trailing row window. It is confirmed when, for ``hold_ns`` afterwards,
+    the last price never trades through the row (below a bid row's floor, above an ask row's ceiling)
+    and its resting quantity is back to at least ``refill_frac`` of what it was at the trigger. A
+    confirmed row stays marked for ``show_ns``. Estimated, like every inference about resting orders.
+    """
+
+    mult: float
+    hold_ns: int
+    refill_frac: float
+    show_ns: int
+    cand: dict[tuple[str, int], _Absorb] = field(default_factory=dict)
+    marked: dict[tuple[str, int], int] = field(default_factory=dict)  # key → confirmed at
+
+    def update(  # noqa: PLR0917
+        self,
+        now_ns: int,
+        exec_1s: dict[tuple[str, int], int],
+        exec_mean: dict[tuple[str, int], float],
+        resting: dict[tuple[str, int], int],
+        last_ticks: int | None,
+        bucket_ticks: int,
+    ) -> list[tuple[str, int]]:
+        """Returns the rows confirmed on this call."""
+        for key, ex in exec_1s.items():
+            mean = exec_mean.get(key, 0.0)
+            if key not in self.cand and ex > 0 and mean > 0 and ex >= self.mult * mean:
+                self.cand[key] = _Absorb(now_ns, resting.get(key, 0))
+        done = []
+        for key, c in list(self.cand.items()):
+            side, b = key
+            through = last_ticks is not None and (last_ticks < b if side == "BID" else last_ticks > b)
+            if through:
+                del self.cand[key]
+            elif now_ns - c.start_ns >= self.hold_ns:
+                del self.cand[key]
+                if c.resting0 > 0 and resting.get(key, 0) >= self.refill_frac * c.resting0:
+                    self.marked[key] = now_ns
+                    done.append(key)
+        for key, t in list(self.marked.items()):
+            if now_ns - t > self.show_ns:
+                del self.marked[key]
+        _ = bucket_ticks
+        return done
+
+    def absorbed(self, key: tuple[str, int]) -> bool:
+        return key in self.marked
 
 
 def slice_detect(prints: Sequence[tuple[int, int]], min_prints: int, cv_max: float) -> bool | None:

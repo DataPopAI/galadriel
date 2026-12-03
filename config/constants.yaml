@@ -274,6 +274,12 @@ exe:
 
 # --- Indicators Desk ---------------------------------------------------------------------------
 ind:
+  SR_LOOKBACK_SESSIONS: {value: 5, unit: sessions, status: provisional, src: "owner 2026-12-03: previous sessions' bars on the chart with major S/R from data (engine/ind/sr.py); display only"}
+  SR_TF_MIN: {value: 5, unit: min, status: provisional, src: "owner 2026-12-03; engine/ind/sr.py pivot timeframe"}
+  SR_PIVOT_BARS: {value: 3, unit: bars, status: provisional, src: "owner 2026-12-03; fractal half-width"}
+  SR_MERGE_PTS: {value: 10.0, unit: pts, status: provisional, src: "owner 2026-12-03; = 2 × ob.BUCKET"}
+  SR_MIN_TOUCHES: {value: 2, unit: count, status: provisional, src: "owner 2026-12-03"}
+  SR_MAX_PER_SIDE: {value: 4, unit: count, status: provisional, src: "owner 2026-12-03"}
   BAND_MULTIPLES: {value: [1, 2, 3], unit: list, src: "IND §4.3, §12"}
   BOUNDARY_SEC: {value: 300, unit: s, status: provisional, src: "IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 20, so no entry decision is affected"}
   BUCKET_RETENTION_SESSIONS: {value: 90, unit: sessions, src: "IND §8.2, §12"}
@@ -347,6 +353,7 @@ opt:
   BREAK_WINDOW_MIN: {value: 10, unit: min, src: "OPT §4.9, §11"}
   CHAIN_POLL_WINDOW: {value: ["09:15", "15:30"], unit: list, src: "OPT §2.4, §11.2: index options trade 09:15-15:30"}
   CHAIN_SECONDARY_EVERY: {value: 4, unit: count, src: "OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget"}
+  CHAIN_MONTHLY_EVERY: {value: 10, unit: count, status: provisional, src: "owner 2026-12-03: options tables for this month's and next month's (monthly) expiries; one monthly chain every Nth cycle, alternating, display only"}
   CHAIN_REFRESH_SEC: {value: {STANDARD: 6, PRIME: 3}, unit: table, src: "OPT §2.4, §11; M35"}
   CHAIN_STALE_SEC: {value: 15, unit: s, src: "OPT §2.4, §7, §11, §13"}
   CHOP_DURATION_MIN: {value: 45, unit: min, src: "OPT §5.8, §11"}
@@ -532,6 +539,7 @@ ob:
   RECENTER_EDGE_PCT: {value: 0.2, unit: frac, src: "OB §4, §14; FUNCTION_CATALOG §13"}
   RENDER_MS: {value: 1000, unit: ms, src: "OB §11, §14"}
   ROWS_PER_SIDE: {value: 11, unit: count, src: "OB §4, §14"}
+  ROW_WINDOW_SEC: {value: 300, unit: s, status: provisional, src: "OB §9.1 rolling window W (not stated: SPEC_GAP); provisional = CVD_WINDOW_SEC, 2026-12-03 — remeasure"}
   R_MAX: {value: 14, unit: count, src: "OB §6.6.3, §6.6.8"}
   R_MIN: {value: 3, unit: min, src: "OB §6.6.3, §6.6.8"}
   SHOW_BUBBLES: {value: true, unit: bool, src: "UI_SPEC §1.1 one toggle; ON by owner request 2026-12-02 (bubbles at major levels)"}

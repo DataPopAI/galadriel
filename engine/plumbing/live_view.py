@@ -68,6 +68,16 @@ def read_live_view(
     return dict(v)
 
 
+def _ltpch(rec: Mapping[str, Any]) -> dict[str, float | None]:
+    """Symbol → the feed's LTP change on the day (for the buildup column); not parsed into Leg."""
+    out: dict[str, float | None] = {}
+    for r in ((rec.get("resp") or {}).get("data") or {}).get("optionsChain") or []:
+        if isinstance(r, Mapping) and r.get("symbol"):
+            v = r.get("ltpch")
+            out[str(r["symbol"])] = float(v) if isinstance(v, (int, float)) else None
+    return out
+
+
 def _iso(ns: int) -> str:
     return dt.datetime.fromtimestamp(ns / 1e9, tz=IST).isoformat()
 
@@ -115,7 +125,13 @@ class LiveView:
         self.last_ind: dict[str, Any] = {}
         self.last_ob: dict[str, Any] = {}
         self.vwap_at: dict[int, float | None] = {}  # bar_ts → session VWAP when that minute closed
+        self.sd_at: dict[int, float | None] = {}  # bar_ts → its σ (Indicators §4.3 bands)
         self.chain: dict[str, Any] | None = None
+        self.chains: dict[str, dict[str, Any]] = {}  # expiry ISO date → newest chain record of that expiry
+        self.epoch_n: dict[str, int] = {}
+        self.ev_prev: dict[str, Any] = {}  # last published state per terminal event key (state changes only)
+        self.sr: list[dict[str, Any]] = []
+        self.last_sr_bars = -1
         self.last_ns = 0
         self.records = 0
         self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain")}
@@ -159,16 +175,35 @@ class LiveView:
             n_before = len(self.ob.fp.bars)
             self.last_ob = self.ob.publish_snapshot(self.next_pub)
             if len(self.ob.fp.bars) > n_before:
-                v = ((self.last_ind.get("vwap") or {}).get("session") or {}).get("value")
+                vs_ = (self.last_ind.get("vwap") or {}).get("session") or {}
+                v, sd_ = vs_.get("value"), vs_.get("stddev")
                 for b in self.ob.fp.bars[n_before:]:
                     self.vwap_at[b.bar_ts] = v
+                    self.sd_at[b.bar_ts] = sd_
             self.next_pub += self.pub_ns
         if stream == "chain":
             obj = rec.json()
             if isinstance(obj, Mapping) and "resp" in obj:
-                self.chain = {"ns": rec.local_ns, **obj}
-                self.opt.on_chain(parse_chain(obj["resp"], rec.local_ns, obj.get("expiry_epoch")), rec.local_ns / 1e9)
-                self.opt_snap = self.opt.snapshot() or {}
+                ch = parse_chain(obj["resp"], rec.local_ns, obj.get("expiry_epoch"))
+                if ch.expiry is not None and ch.legs:
+                    self.chains[ch.expiry.isoformat()] = {"ns": rec.local_ns, **obj}
+                    self.epoch_n[ch.expiry.isoformat()] = self.epoch_n.get(ch.expiry.isoformat(), 0) + 1
+                if obj.get("role") != "monthly":  # a display-only monthly chain never reaches the desk
+                    self.opt.on_chain(ch, rec.local_ns / 1e9)
+                    self.opt_snap = self.opt.snapshot() or {}
+                # the main table is the trade expiry: the one polled most (the secondary is every Nth cycle)
+                if (
+                    ch.expiry is not None
+                    and ch.legs
+                    and (
+                        obj.get("role") == "primary"
+                        or (
+                            obj.get("role") is None
+                            and self.epoch_n[ch.expiry.isoformat()] == max(self.epoch_n.values())
+                        )
+                    )
+                ):
+                    self.chain = {"ns": rec.local_ns, **obj}
         elif stream == "tbt" and rec.kind is Kind.RAW:
             _err, updates = decode_depth(rec.payload)
             for u in updates:
@@ -189,6 +224,133 @@ class LiveView:
         self.last_ns = max(self.last_ns, ns)
         self.records += 1
 
+    def _events(self, levels: list[dict[str, Any]], last: float | None) -> None:
+        """UI_SPEC §1.4 FLOW / LEVELS lines from the published snapshot: state changes only, through the
+        desk's own Terminal (dedup, rate cap). Flow prints only near a published level (§1.4 location
+        filter, CONTEXT_LEVEL_TOL_PTS). Measured wording only — never who is trading."""
+        snap, term, tick = self.last_ob, self.ob.terminal, self.ob.tick
+        ts = int(snap.get("ts_receive") or self.last_ns or 0)
+        if not ts:
+            return
+        tol = float(self.cfg.exe.CONTEXT_LEVEL_TOL_PTS)
+        lv = [(float(z["low"]), float(z["high"])) for z in levels if z.get("low") is not None]
+        lv += [(float(z["low"]), float(z["high"])) for z in self.sr]
+
+        def near(p: float) -> bool:
+            return any(lo - tol <= p <= hi + tol for lo, hi in lv)
+
+        add = float(self.cfg.ui.TERM_BIG_ADD_PCT)
+        ice_min = float(self.cfg.ob.ICE_CONF_MIN)
+        big_prev: dict[str, float] = self.ev_prev.setdefault("big", {})
+        ice_prev: set[str] = self.ev_prev.setdefault("ice", set())
+        big_now: dict[str, float] = {}
+        ice_now: set[str] = set()
+        for r in snap.get("per_row") or []:
+            p = float(r["price"])
+            key = f"{r['side']}:{p:g}"
+            who = "Buyers" if r["side"] == "BID" else "Sellers"
+            if r.get("big_tag"):
+                q = float(r["resting_lots"])
+                big_now[key] = q
+                old = big_prev.get(key)
+                if near(p) and (old is None or q >= old * (1 + add)):
+                    if old is None:
+                        msg = f"Big {who} resting at {p:,.0f}: {q:,.0f} lots"
+                    else:
+                        msg = f"{who} adding at {p:,.0f}: {old:,.0f} → {q:,.0f} lots (+{(q / old - 1) * 100:.0f}%)"
+                    term.emit(ts, "FLOW", "info", msg)
+                elif old is not None:
+                    big_now[key] = old  # growth is measured from the size last printed
+            sc = r.get("iceberg_score")
+            if sc is not None and sc >= ice_min:
+                ice_now.add(key)
+                if key not in ice_prev and near(p):
+                    term.emit(ts, "FLOW", "info", f"Probable iceberg at {p:,.0f} ({r['side'].lower()}), score {sc:.2f}")
+        self.ev_prev["big"], self.ev_prev["ice"] = big_now, ice_now
+        seen_abs: set[str] = self.ev_prev.setdefault("abs", set())
+        for a in snap.get("absorption") or []:
+            k = f"{a['label']}@{a['ts']}"
+            if k not in seen_abs:
+                seen_abs.add(k)
+                if near(float(a["price"])):
+                    term.emit(
+                        ts,
+                        "FLOW",
+                        "info",
+                        f"Absorption confirmed at {float(a['price']):,.0f} ({a['side'].lower()} row)",
+                    )
+        conf_prev: set[str] = self.ev_prev.setdefault("conf", set())
+        for c in snap.get("confirmed") or []:
+            k = f"{c['concept']}@{c['band']}"
+            if k not in conf_prev:
+                conf_prev.add(k)
+                if near(float(c["band"])):
+                    term.emit(
+                        ts,
+                        "FLOW",
+                        "info",
+                        f"{str(c['concept']).replace('_', ' ')} CONFIRMED at {float(c['band']):,.0f}",
+                    )
+        traps_prev: dict[str, str] = self.ev_prev.setdefault("traps", {})
+        traps_now = {}
+        for z in snap.get("trap_zones") or []:
+            k = f"{z['side']}:{z['low']}"
+            traps_now[k] = str(z["state"])
+            if traps_prev.get(k) != z["state"] and z["state"] in {"CONFIRMED", "RELEASED"}:
+                who = "buyers" if str(z["side"]).upper().startswith("B") else "sellers"
+                lo_hi = f"{float(z['low']):,.0f}–{float(z['high']):,.0f}"
+                term.emit(ts, "LEVELS", "level", f"Trapped {who} {lo_hi} {str(z['state']).lower()}")
+        self.ev_prev["traps"] = traps_now
+        zset = {
+            f"{z.get('role')}:{float(z['low']):.0f}-{float(z['high']):.0f}"
+            for z in levels[:6]
+            if z.get("low") is not None
+        }
+        old_z: set[str] | None = self.ev_prev.get("zones")
+        if old_z is not None:
+            for z in sorted(zset - old_z):
+                term.emit(ts, "LEVELS", "level", f"New level zone {z.split(':')[1]} ({z.split(':')[0].lower()})")
+            for z in sorted(old_z - zset):
+                term.emit(ts, "LEVELS", "level", f"Level zone removed {z.split(':')[1]}")
+        self.ev_prev["zones"] = zset
+        st = snap.get("data_state")
+        if st is not None and st != self.ev_prev.get("state"):
+            if st == "NO_TRADE":
+                fl = ", ".join(snap.get("data_quality_flags") or [])
+                term.emit(ts, "ERROR", "error", f"Orderbook data NO_TRADE ({fl}): live view keeps displaying, flagged")
+            elif self.ev_prev.get("state") is None:
+                term.emit(ts, "SYSTEM", "info", f"Feeds connected: depth and quotes live, data {st}")
+            self.ev_prev["state"] = st
+        _ = (tick, last)
+
+    def _expiry_tables(self, listed: list[tuple[dt.date, str, str]]) -> list[dict[str, Any]]:
+        """Every recorded expiry's newest chain, labelled: the month's last listed expiry is its monthly."""
+        month_end: dict[tuple[int, int], dt.date] = {}
+        for d, _e, _f in listed:
+            if d >= self.day:
+                month_end[(d.year, d.month)] = max(d, month_end.get((d.year, d.month), d))
+        monthlies = sorted(month_end.values())
+        label = {m.isoformat(): ("This month" if i == 0 else "Next month" if i == 1 else "Monthly")
+                 for i, m in enumerate(monthlies)}  # fmt: skip
+        out = []
+        for key in sorted(self.chains):
+            rec = self.chains[key]
+            c = parse_chain(rec.get("resp") or {}, int(rec["ns"]), rec.get("expiry_epoch"))
+            lc_e = _ltpch(rec)
+            out.append({
+                "expiry": key, "label": label.get(key, "Weekly"), "monthly": key in label,
+                "snapshot_ts": _iso(int(rec["ns"])), "spot": c.spot, "vix": c.vix,
+                "rows": [{"strike": g.strike, "type": g.kind, "ltp": g.ltp, "bid": g.bid, "ask": g.ask,
+                          "volume": g.volume, "oi": g.oi, "oi_change": g.oich, "iv": g.iv, "delta": g.delta,
+                          "gamma": g.gamma, "theta": g.theta, "vega": g.vega, "ltp_ch": lc_e.get(g.symbol)}
+                         for g in sorted(c.legs, key=lambda x: (x.strike, x.kind))],
+            })  # fmt: skip
+        listed_only = [m for m in monthlies[:2] if m.isoformat() not in self.chains]
+        out.extend({"expiry": m.isoformat(), "label": label[m.isoformat()], "monthly": True, "snapshot_ts": None,
+                    "rows": [], "pending": "not polled yet: the recorder polls monthly chains from the next session"}
+                   for m in listed_only)  # fmt: skip
+        return out
+
     def drain(self) -> int:
         """End of session: read everything left and feed it, holdback included."""
         n = 0
@@ -203,7 +365,7 @@ class LiveView:
 
     # -- the view -----------------------------------------------------------------------------------
     def payload(self, now: dt.datetime, lag_sec: float | None) -> dict[str, Any]:
-        from gateway.eod import level_zones  # noqa: PLC0415
+        from gateway.eod import level_zones, sr_zones  # noqa: PLC0415
 
         cfg, ob, tick = self.cfg, self.ob, self.ob.tick
         fp = ob.fp
@@ -215,10 +377,13 @@ class LiveView:
             bars.append({
                 "t": _iso(b.bar_ts), "o": b.open * tick, "h": b.high * tick, "l": b.low * tick, "c": b.close * tick,
                 "v": float(b.volume), "delta": float(b.delta), "uncl": uncl, "src": "LIVE", "forming": b is fp.current,
+                # footprint cells (Orderbook §6.5): [price low, sold at bid, bought at ask, unclassified]
+                "cells": [[k * tick, c.bid_vol, c.ask_vol, c.uncl] for k, c in sorted(b.cells.items())],
             })  # fmt: skip
         vs = (self.last_ind.get("vwap") or {}).get("session") or {}
         vnow = vs.get("value")
         curve = [self.vwap_at.get(b.bar_ts, vnow if b is fp.current else None) for b in bars_src]
+        sigma = [self.sd_at.get(b.bar_ts, vs.get("stddev") if b is fp.current else None) for b in bars_src]
         ps = (self.last_ind.get("profile") or {}).get("session") or {}
         last: float | None = bars_src[-1].close * tick if bars_src else None
         today = {
@@ -282,6 +447,7 @@ class LiveView:
             ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
             o = self.opt_snap
             lvl = o.get("levels") or {}
+            lc = _ltpch(self.chain)
             options = {
                 "desk": {
                     "iv_atm": o.get("iv_atm"), "atm_strike": o.get("atm_strike"), "expiry": o.get("expiry"),
@@ -295,8 +461,31 @@ class LiveView:
                 "rows": [{"expiry": None if ch.expiry is None else ch.expiry.isoformat(), "strike": g.strike,
                           "type": g.kind, "ltp": g.ltp, "bid": g.bid, "ask": g.ask, "volume": g.volume, "oi": g.oi,
                           "oi_change": g.oich, "iv": g.iv, "delta": g.delta, "gamma": g.gamma, "theta": g.theta,
-                          "vega": g.vega} for g in sorted(ch.legs, key=lambda x: (x.strike, x.kind))],
+                          "vega": g.vega, "ltp_ch": lc.get(g.symbol)}
+                         for g in sorted(ch.legs, key=lambda x: (x.strike, x.kind))],
+                "expiry": None if ch.expiry is None else ch.expiry.isoformat(),
+                "expiries": self._expiry_tables(ch.expiries),
             }  # fmt: skip
+        hist = list(self.static.get("history") or [])
+        if self.last_sr_bars != len(bars) - 1 and len(bars) > 1:  # recompute once per closed bar
+            self.last_sr_bars = len(bars) - 1
+            self.sr = sr_zones(cfg, hist, bars[:-1], last)
+        else:
+            for z in self.sr:
+                z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
+        snap = self.last_ob
+        orderbook = {k: snap.get(k) for k in (
+            "ts_receive", "last_price", "best_bid", "best_ask", "spread", "microprice", "imbalance", "cvd",
+            "footprint", "profile_passthrough", "magnets", "per_row", "row_window_sec", "absorption", "coverage",
+            "signals", "fired", "confirmed", "trap_zones", "data_quality_flags", "spec_gaps", "data_state",
+            "tick_regime")}  # fmt: skip
+        orderbook["bucket"] = float(cfg.ob.BUCKET)
+        orderbook["rows_per_side"] = int(cfg.ob.ROWS_PER_SIDE)
+        orderbook["recenter_edge_pct"] = float(cfg.ob.RECENTER_EDGE_PCT)
+        orderbook["ice_conf_min"] = float(cfg.ob.ICE_CONF_MIN)
+        orderbook["bar_scale"] = str(cfg.ob.BAR_SCALE_MODE)
+        orderbook["lot_size"] = self.lot
+        self._events(levels, last)
         cvd = self.last_ob.get("cvd")
         flags = list(self.last_ob.get("data_quality_flags") or []) + list(
             (self.last_ind.get("quality") or {}).get("flags") or []
@@ -309,11 +498,21 @@ class LiveView:
             "profile": profile,
             "naked_pocs": list(self.static.get("naked_pocs") or []),
             "options": options,
-            "vwap_curve": {"tier": vs.get("tier") or "TICK", "method": "PRINTS", "values": curve},
+            "vwap_curve": {"tier": vs.get("tier") or "TICK", "method": "PRINTS", "values": curve, "sigma": sigma,
+                           "bands": list(self.cfg.ind.BAND_MULTIPLES or [])},
+            "profile_prev": list(self.static.get("profile_prev") or []),
             "levels": levels,
             "bubbles": bub,
             "ladder": ladder,
             "book": book,
+            "orderbook": orderbook,
+            "terminal": [
+                {"ts": _iso(ln.ts_ns), "mode": "VIEW", "category": ln.category, "severity": ln.severity.upper(),
+                 "message": ln.message + (f" ×{ln.count}" if ln.count > 1 else "")}
+                for ln in ob.terminal.lines[-200:]
+            ],
+            "history": hist,
+            "sr": self.sr,
             "display": {
                 "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
@@ -347,7 +546,7 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
 
     from engine.plumbing import ind_archive as ia  # noqa: PLC0415
     from engine.plumbing.ob_archive import load_prior_samples  # noqa: PLC0415
-    from gateway.eod import archive_levels, eod  # noqa: PLC0415
+    from gateway.eod import archive_levels, eod, history_bars  # noqa: PLC0415
 
     bps = max(1, (t_close.hour * 60 + t_close.minute) - (t_open.hour * 60 + t_open.minute))
     with psycopg.connect(dsn, autocommit=True) as conn:
@@ -358,6 +557,8 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
         return {
             "session_type": stype, "ob_prior": ob_prior, "ind_prior": ind_prior, "previous": prev_rows,
             "naked_pocs": prev.get("naked_pocs") or [], "archive_levels": archive_levels(conn, day),
+            "history": history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS)),
+            "profile_prev": prev.get("profile") or [],
         }  # fmt: skip
 
 
