@@ -171,6 +171,18 @@ class LiveView:
         self.last_ns = max(self.last_ns, ns)
         self.records += 1
 
+    def drain(self) -> int:
+        """End of session: read everything left and feed it, holdback included."""
+        n = 0
+        while (k := self.poll()) > 0:
+            n += k
+        self.pending.sort(key=lambda x: (x[0], x[1], x[2]))
+        for ns, s, _, r in self.pending:
+            self._feed(s, r, ns)
+        n += len(self.pending)
+        self.pending = []
+        return n
+
     # -- the view -----------------------------------------------------------------------------------
     def payload(self, now: dt.datetime, lag_sec: float | None) -> dict[str, Any]:
         from gateway.eod import level_zones  # noqa: PLC0415
@@ -346,6 +358,7 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None) -> int:
             last_write = time.monotonic()
         if fed == 0:
             time.sleep(0.25)
+    lv.drain()  # started after the close (or the last seconds): the whole recording, once
     _write(lv.payload(dt.datetime.now(IST), None), out)
     log.info("session over: live view stopped (%d records)", lv.records)
     return 0

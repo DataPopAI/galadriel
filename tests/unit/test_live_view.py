@@ -76,3 +76,17 @@ def test_read_live_view_rejects_stale_or_other_day(tmp_path: Path) -> None:
     assert read_live_view(now, p) is not None
     assert read_live_view(now + dt.timedelta(minutes=5), p) is None
     assert read_live_view(now + dt.timedelta(days=1), p) is None
+
+
+def test_drain_feeds_the_holdback(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    quotes(rec, at(9, 15), 60, 0)
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
+    fed = lv.poll()
+    assert lv.pending  # the last 1.5 s wait for the other streams
+    assert lv.drain() > 0
+    assert not lv.pending
+    assert lv.records == 61  # the META and all 60 quotes
+    assert fed < 61
+    rec.close()
