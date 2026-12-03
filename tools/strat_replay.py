@@ -13,6 +13,7 @@ Deterministic: two runs give the same digest.
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import datetime as dt
 import hashlib
@@ -27,6 +28,10 @@ sys.path.insert(0, str(ROOT))
 from engine.ind.desk import IndicatorsDesk
 from engine.ob.desk import OrderbookDesk
 from engine.ob.footprint import Bar
+from engine.opt.chain import parse_chain
+from engine.opt.desk import OptionsDesk
+from engine.plumbing.recorder import Kind
+from engine.plumbing.replay import merged
 from engine.strat.guards import candidates, conflicting_triggers
 from engine.strat.inputs import InputAssembler
 from engine.strat.ready import eligibility
@@ -36,6 +41,40 @@ from tools.ob_replay import _hours, _meta
 from tools.ob_replay import run as ob_run
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+SPOT = "NSE:NIFTY50-INDEX"
+
+
+def options_timeline(session: Path, cfg: Any) -> tuple[list[int], list[dict[str, Any]]]:
+    """The Options desk's snapshot after every recorded chain poll (local ns), fed exactly as
+    tools/opt_replay does; empty for sessions recorded before the chain stream existed."""
+    if not (session / "chain.galrec").exists():
+        return [], []
+    meta = _meta(session)
+    fut = meta["future"]
+    fut_exp = dt.date.fromisoformat(str(fut["expiry"])) if fut.get("expiry") else None
+    desk = OptionsDesk(cfg, dt.date.fromisoformat(session.name), int(fut["lot_size"]), fut_exp)
+    ts_list: list[int] = []
+    snaps: list[dict[str, Any]] = []
+    for stream, rec in merged(session, ["data", "chain"]):
+        if rec.kind is not Kind.JSON:
+            continue
+        msg = rec.json()
+        ts = rec.local_ns / 1e9
+        if stream == "data" and isinstance(msg, dict):
+            sym, ltp = msg.get("symbol"), msg.get("ltp")
+            if sym == SPOT and ltp:
+                desk.on_spot(float(ltp), ts)
+            elif sym == fut["ticker"] and ltp:
+                desk.on_fut(float(ltp), ts)
+            elif sym and msg.get("bid_price") is not None:
+                desk.on_quote(str(sym), msg.get("bid_price"), msg.get("ask_price"), ts)
+        elif stream == "chain" and isinstance(msg, dict) and "resp" in msg and msg.get("role") != "monthly":
+            desk.on_chain(parse_chain(msg["resp"], rec.local_ns, msg.get("expiry_epoch")), ts)
+            snap = desk.snapshot()
+            if snap:
+                ts_list.append(rec.local_ns)
+                snaps.append(snap)
+    return ts_list, snaps
 
 
 def run(session: Path, hours: str | None = None) -> dict[str, Any]:
@@ -44,6 +83,7 @@ def run(session: Path, hours: str | None = None) -> dict[str, Any]:
     meta = _meta(session)
     t_open, t_close = _hours(meta, hours)
     asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), t_open, t_close)
+    opt_ts, opt_snaps = options_timeline(session, cfg)
     eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
     state: dict[str, Any] = {"next": None, "tick": 0.05, "ind": {}}
     status: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
@@ -88,7 +128,8 @@ def run(session: Path, hours: str | None = None) -> dict[str, Any]:
         if not t_open <= now.time() <= t_close:
             return
         evals += 1
-        x = asm.assemble(now, ob, ind, None)
+        k = bisect.bisect_right(opt_ts, now_ns) - 1
+        x = asm.assemble(now, ob, ind, opt_snaps[k] if k >= 0 else None)
         eligible = []
         for e in reg.entry_capable():
             why = eligibility(e, x, cfg)
@@ -116,6 +157,7 @@ def run(session: Path, hours: str | None = None) -> dict[str, Any]:
         "registry_hash": reg.registry_hash,
         "n_trials": reg.n_trials,
         "evaluations": evals,
+        "options_snapshots": len(opt_snaps),
         "candidates": len(cands),
         "conflicts": len(conflicts),
         "digest": digest.hexdigest(),
