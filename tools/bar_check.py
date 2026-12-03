@@ -17,8 +17,7 @@ import sys
 import time
 from typing import Any
 
-from fyers_apiv3 import fyersModel
-
+from engine.plumbing.candle_poller import day_candles
 from engine.plumbing.clock import IST
 from engine.plumbing.fyers_auth import TokenStore
 from engine.plumbing.history import Candle, parse_candles
@@ -28,9 +27,8 @@ from engine.plumbing.paths import state_dir, token_path
 MON = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 
-def _hist(m: fyersModel.FyersModel, sym: str, day: dt.date) -> dict[int, Candle]:
-    resp = m.history({"symbol": sym, "resolution": "1", "date_format": "1",
-                      "range_from": day.isoformat(), "range_to": day.isoformat()})  # fmt: skip
+def _hist(m: Any, sym: str, day: dt.date) -> dict[int, Candle]:
+    resp = day_candles(m.app_id, m.access_token, sym, day, "/tmp/bc/")  # noqa: S108 — diagnostic SDK log
     try:
         return {c.ts: c for c in parse_candles(resp)}
     except Exception as exc:
@@ -73,6 +71,7 @@ def _t(ts: int) -> str:
 
 
 def main() -> int:
+    os.makedirs("/tmp/bc", exist_ok=True)  # noqa: S108
     day = dt.datetime.now(IST).date()
     fut = sys.argv[1] if len(sys.argv) > 1 else f"NSE:NIFTY{day:%y}{MON[day.month - 1]}FUT"
     print(f"today {day}  future {fut}")
@@ -80,7 +79,7 @@ def main() -> int:
     if rec is None:
         print("no Fyers token")
         return 1
-    m = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False, log_path="/tmp")  # noqa: S108 — SDK log of a read-only diagnostic
+    m = rec
 
     # the archive the dashboard shows when no live view runs: candles_1m of the last archived sessions
     dsn = os.environ.get("GATEWAY_DSN") or os.environ.get("ENGINE_DSN")

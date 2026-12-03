@@ -95,7 +95,7 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .obl-cols { color: var(--muted); font-size: 10px; padding: 3px 4px; border-bottom: 1px solid var(--line); font-family: system-ui, sans-serif; }
 .obl-cols span:nth-child(1) { text-align: right; } .obl-cols span:nth-child(2) { text-align: center; }
 .obl-rows { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; padding: 2px 4px; }
-.obl-row { flex: 1 1 0; min-height: 15px; max-height: 26px; position: relative; border-bottom: 1px solid rgba(31,42,68,0.5); }
+.obl-row { flex: 1 1 0; min-height: 9px; max-height: 26px; position: relative; border-bottom: 1px solid rgba(31,42,68,0.5); }
 .obl-row.last { background: rgba(251,191,36,0.10); outline: 1px solid rgba(251,191,36,0.45); }
 .obl-row.stacked::before { content: ""; position: absolute; left: -4px; top: 1px; bottom: 1px; width: 3px; background: var(--acc); }
 .obl-row.partial { outline: 1px dashed #475569; }
@@ -301,3 +301,5 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .stat.dim .v { color: #64748b; } .stat.hollow .v { -webkit-text-stroke: 0.6px currentColor; color: transparent; }
 .card.padded.wide { max-width: none; }
 .eod-chart .lvl.ib { stroke: #2dd4bf; stroke-dasharray: 8 3; stroke-opacity: 0.7; }
+.obl-rows.dense { font-size: 9.5px; } .obl-rows.dense .lb-q { font-size: 8.5px; } .obl-rows.dense .obl-tag { font-size: 8.5px; }
+.obl-rows.dense .obl-row { border-bottom-color: rgba(31,42,68,0.3); }

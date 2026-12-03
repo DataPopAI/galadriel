@@ -16,7 +16,10 @@ function hm(min: number): string {
 export function istHM(t: string): string {
   return hm(istParts(t).min);
 }
-type TF = 1 | 5 | 15;
+type TF = 1 | 5 | 15 | 30 | 60;
+/** Bucket start in IST minutes, aligned to the 09:15 open (as Fyers draws 30 / 60 min bars). */
+const OPEN_MIN = 9 * 60 + 15;
+const bucketMin = (min: number, tf: number): number => OPEN_MIN + Math.floor((min - OPEN_MIN) / tf) * tf;
 interface CBar extends EodBar {
   readonly day: string;
   readonly min: number; // bucket start, IST minutes
@@ -32,7 +35,7 @@ function aggregate(
   const out: CBar[] = [];
   const push = (b: EodBar, isToday: boolean, k: number): void => {
     const { day, min } = istParts(b.t);
-    const m = min - (min % tf);
+    const m = bucketMin(min, tf);
     const p = out.at(-1);
     if (p?.day === day && p.min === m) {
       out[out.length - 1] = {
@@ -574,7 +577,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const pos = new Map(bars.map((b, i) => [`${b.day}@${String(b.min)}`, i]));
     for (const b of eod.bars) {
       const { day, min } = istParts(b.t);
-      const i = pos.get(`${day}@${String(min - (min % tf))}`);
+      const i = pos.get(`${day}@${String(bucketMin(min, tf))}`);
       if (i !== undefined) m.set(b.t, i);
     }
     return m;
@@ -986,7 +989,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       <div className="chart-main">
         <div className="chart-legend">
           <span className="tf-btns">
-            {([1, 5, 15] as const).map((k) => (
+            {([1, 5, 15, 30, 60] as const).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -995,7 +998,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   setTf(k);
                 }}
               >
-                {k}m
+                {k === 60 ? "1h" : `${String(k)}m`}
               </button>
             ))}
             <span className="sep" />

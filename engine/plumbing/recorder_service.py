@@ -31,6 +31,7 @@ import requests
 from fyers_apiv3 import fyersModel
 
 from engine.plumbing.budget import RATE_LIMIT_CODES, Category, Priority, RateLimitGuard, chain_refresh_sec, data_budget
+from engine.plumbing.candle_poller import CandlePoller
 from engine.plumbing.chain_poller import ChainPoller
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
@@ -73,6 +74,7 @@ class RecorderService:
         self.log_dir = str(sdk_log_dir())
         self.budget = data_budget(self.cfg, state_dir() / "api_ledger")
         self.poller: ChainPoller | None = None
+        self.candles: CandlePoller | None = None
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -195,6 +197,7 @@ class RecorderService:
         data.start()
         order.start()
         chain_thread = self._start_chain_poller(rec, recorder, today)
+        candle_thread = self._start_candle_poller(rec, recorder, today, fut.ticker, hours)
 
         end = dt_combine(today, hours.close) + POST_CLOSE_MIN * 60
         last_health = 0.0
@@ -222,6 +225,7 @@ class RecorderService:
             for f in (tbt, data, order):
                 _bounded_stop(f, STOP_TIMEOUT_SEC)
             chain_thread.join(timeout=15)
+            candle_thread.join(timeout=15)
             summary = recorder.close()
             manifest = {
                 **meta,
@@ -255,7 +259,14 @@ class RecorderService:
             },
             "budget": {"sent": self.budget.sent[Category.DATA], "refused": self.budget.refused[Category.DATA]},
             "chain": None if self.poller is None else dict(self.poller.stats),
+            "candles": None if self.candles is None else dict(self.candles.stats),
         }
+
+    def _start_candle_poller(
+        self, rec: TokenRecord, recorder: Recorder, today: dt.date, ticker: str, hours: Any
+    ) -> threading.Thread:
+        """Exchange 1-minute candles every minute (engine/plumbing/candle_poller.py)."""
+        return _start_candle_poller_impl(self, rec, recorder, today, ticker, hours)
 
     def _start_chain_poller(self, rec: TokenRecord, recorder: Recorder, today: dt.date) -> threading.Thread:
         """Poll the option chain every CHAIN_REFRESH_SEC inside CHAIN_POLL_WINDOW (Options §2.4)."""
@@ -302,6 +313,46 @@ class RecorderService:
         th = threading.Thread(target=loop, name="chain-poller", daemon=True)
         th.start()
         return th
+
+
+CANDLE_LAG_SEC = 4.0  # after a minute closes, before asking for it (the candle is final on the exchange)
+
+
+def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, today: dt.date, ticker: str,  # noqa: PLR0917
+                              hours: Any) -> threading.Thread:  # fmt: skip
+    model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=svc.log_dir)
+
+    def fetch(day: dt.date) -> Any:
+        return model.history({"symbol": ticker, "resolution": "1", "date_format": "1",
+                              "range_from": day.isoformat(), "range_to": day.isoformat()})  # fmt: skip
+
+    svc.candles = CandlePoller(fetch, lambda ns, obj: recorder.json("candles", ns, 0, obj), svc.budget,
+                               svc.guard.on_http_429)  # fmt: skip
+    t_open = dt_combine(today, hours.open)
+    t_end = dt_combine(today, hours.close) + 120
+
+    def loop() -> None:
+        poller = svc.candles
+        first = True
+        while not svc.stop_flag.is_set():
+            now = time.time()
+            if now >= t_end + 60 or poller.stopped:
+                if poller.stopped:
+                    log.error("candle poller stopped: %s", poller.stopped)
+                return
+            if now >= t_open + 60 and (first or now <= t_end + 60):
+                try:
+                    poller.step(today, time.monotonic())
+                    first = False
+                except Exception as exc:  # a failed poll is skipped and counted, never fatal to the recorder
+                    poller.stats["errors"] += 1
+                    log.warning("candle poll: %r", exc)
+            nxt = (int(time.time() // 60) + 1) * 60 + CANDLE_LAG_SEC
+            svc.stop_flag.wait(max(1.0, nxt - time.time()))
+
+    th = threading.Thread(target=loop, name="candle-poller", daemon=True)
+    th.start()
+    return th
 
 
 STOP_TIMEOUT_SEC = 10.0

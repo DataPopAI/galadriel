@@ -129,3 +129,25 @@ def test_live_view_runs_the_options_desk_on_the_chain(tmp_path: Path) -> None:
     assert ex[0]["rows"]
     assert ex[0]["expiry"] == out["options"]["expiry"]
     rec.close()
+
+
+def test_exchange_candles_override_print_bars(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    quotes(rec, at(9, 16), 120, 0)  # prints 09:16–09:19; the sign-in came late
+    t0, t1 = at(9, 15) // S, at(9, 16) // S
+    rec.json("candles", at(9, 17, 4), 0, {"resolution": "1", "resp": {"s": "ok", "candles": [
+        [t0, 25880.0, 25930.0, 25870.0, 25899.0, 9100], [t1, 25899.5, 25999.0, 25801.0, 25905.0, 6500]]}})  # fmt: skip
+    rec.flush()
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
+    lv.poll()
+    out = lv.payload(dt.datetime(2026, 12, 3, 9, 21, tzinfo=IST), 1.0)
+    b915, b916 = out["bars"][0], out["bars"][1]
+    assert (b915["src"], b915["o"], b915["h"], b915["delta"]) == ("EXCHANGE", 25880.0, 25930.0, None)  # pre-print
+    assert (b916["src"], b916["h"], b916["l"], b916["v"]) == ("EXCHANGE", 25999.0, 25801.0, 6500.0)
+    assert b916["delta"] is not None  # aggressor delta still from the prints
+    assert out["bars"][-1]["src"] == "LIVE"
+    assert out["bars"][-1]["forming"]
+    assert len(out["vwap_curve"]["values"]) == len(out["bars"])
+    assert out["indicators"]["high"] == 25999.0
+    rec.close()

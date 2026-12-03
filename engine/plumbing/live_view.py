@@ -30,6 +30,7 @@ from engine.ind.desk import IndicatorsDesk
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
 from engine.opt.desk import OptionsDesk
+from engine.plumbing.candle_poller import exchange_candles
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
@@ -134,7 +135,8 @@ class LiveView:
         self.last_sr_bars = -1
         self.last_ns = 0
         self.records = 0
-        self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain")}
+        self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain", "candles")}
+        self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
         self.seq = 0
@@ -147,6 +149,9 @@ class LiveView:
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
+        for r in self.tails["candles"].poll(MAX_FRAMES):
+            if r.kind is Kind.JSON:
+                self.xc.update(exchange_candles([r.json()]))
         for r in self.tails["chain"].poll(MAX_FRAMES):
             if r.kind is Kind.JSON:
                 self.seq += 1
@@ -370,26 +375,38 @@ class LiveView:
         cfg, ob, tick = self.cfg, self.ob, self.ob.tick
         fp = ob.fp
         bars_src = [*fp.bars, *([fp.current] if fp.current is not None else [])]
+        # OHLCV from the exchange's own 1-minute candles wherever one exists (derived prints miss the trades
+        # between conflated pushes); delta / cells / CVD stay from the classified prints
+        by_ts = {b.bar_ts: b for b in bars_src}
+        cur_ts = None if fp.current is None else fp.current.bar_ts
+        all_ts = sorted(set(by_ts) | {t for t in self.xc if cur_ts is None or t < cur_ts})
         bars: list[dict[str, Any]] = []
-        for b in bars_src:
-            tot = b.volume - b.auction
-            uncl = round(b.unclassified / tot, 4) if tot > 0 else None
-            bars.append({
-                "t": _iso(b.bar_ts), "o": b.open * tick, "h": b.high * tick, "l": b.low * tick, "c": b.close * tick,
-                "v": float(b.volume), "delta": float(b.delta), "uncl": uncl, "src": "LIVE", "forming": b is fp.current,
-                # footprint cells (Orderbook §6.5): [price low, sold at bid, bought at ask, unclassified]
-                "cells": [[k * tick, c.bid_vol, c.ask_vol, c.uncl] for k, c in sorted(b.cells.items())],
-            })  # fmt: skip
+        for t in all_ts:
+            b = by_ts.get(t)
+            x = None if t == cur_ts else self.xc.get(t)
+            row: dict[str, Any] = {"t": _iso(t), "forming": t == cur_ts, "delta": None, "uncl": None, "cells": []}
+            if b is not None:
+                tot = b.volume - b.auction
+                row.update({
+                    "o": b.open * tick, "h": b.high * tick, "l": b.low * tick, "c": b.close * tick,
+                    "v": float(b.volume), "delta": float(b.delta), "src": "LIVE",
+                    "uncl": round(b.unclassified / tot, 4) if tot > 0 else None,
+                    # footprint cells (Orderbook §6.5): [price low, sold at bid, bought at ask, unclassified]
+                    "cells": [[k * tick, c.bid_vol, c.ask_vol, c.uncl] for k, c in sorted(b.cells.items())],
+                })  # fmt: skip
+            if x is not None:
+                row.update({"o": x[0], "h": x[1], "l": x[2], "c": x[3], "v": x[4], "src": "EXCHANGE"})
+            bars.append(row)
         vs = (self.last_ind.get("vwap") or {}).get("session") or {}
         vnow = vs.get("value")
-        curve = [self.vwap_at.get(b.bar_ts, vnow if b is fp.current else None) for b in bars_src]
-        sigma = [self.sd_at.get(b.bar_ts, vs.get("stddev") if b is fp.current else None) for b in bars_src]
+        curve = [self.vwap_at.get(t, vnow if t == cur_ts else None) for t in all_ts]
+        sigma = [self.sd_at.get(t, vs.get("stddev") if t == cur_ts else None) for t in all_ts]
         ps = (self.last_ind.get("profile") or {}).get("session") or {}
-        last: float | None = bars_src[-1].close * tick if bars_src else None
+        last: float | None = float(bars[-1]["c"]) if bars else None
         today = {
             "session_date": self.day.isoformat(), "vwap": vnow, "poc": ps.get("poc"), "vah": ps.get("vah"),
-            "val": ps.get("val"), "high": max((b.high * tick for b in bars_src), default=None),
-            "low": min((b.low * tick for b in bars_src), default=None), "close": last, "tier": vs.get("tier"),
+            "val": ps.get("val"), "high": max((float(b["h"]) for b in bars), default=None),
+            "low": min((float(b["l"]) for b in bars), default=None), "close": last, "tier": vs.get("tier"),
             "shape": ps.get("shape"),
         }  # fmt: skip
         profile = []
@@ -476,7 +493,8 @@ class LiveView:
         snap = self.last_ob
         orderbook = {k: snap.get(k) for k in (
             "ts_receive", "last_price", "best_bid", "best_ask", "spread", "microprice", "imbalance", "cvd",
-            "footprint", "profile_passthrough", "magnets", "per_row", "row_window_sec", "absorption", "coverage",
+            "footprint", "profile_passthrough", "magnets", "per_row", "per_level", "row_window_sec",
+            "absorption", "coverage",
             "signals", "fired", "confirmed", "trap_zones", "data_quality_flags", "spec_gaps", "data_state",
             "tick_regime")}  # fmt: skip
         orderbook["bucket"] = float(cfg.ob.BUCKET)

@@ -32,14 +32,17 @@ sys.path.insert(0, str(ROOT))
 import psycopg
 
 from engine.plumbing import ind_archive as ia
+from engine.plumbing.candle_poller import day_candles, exchange_candles
+from engine.plumbing.clock import IST
 from engine.plumbing.ob_archive import load_prior_samples, session_type_for, write_session
+from engine.plumbing.recorder import Kind, read_stream
 from shared.config import startup
 from tools.ob_replay import _hours, _meta, run
 
 
 def indicators_daily(  # noqa: PLR0917
     conn: psycopg.Connection, cfg: Any, day: dt.date, stype: str, report: dict[str, Any], ob: Any, ind: Any,
-    lot: int | None, t_open: dt.time, t_close: dt.time, bps: int,
+    lot: int | None, t_open: dt.time, t_close: dt.time, bps: int, session: Path | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     out: dict[str, Any] = {}
     wm, done, _ = ia.read_watermark(conn)
@@ -47,9 +50,33 @@ def indicators_daily(  # noqa: PLR0917
         return {"skipped": "one-time backfill not completed: run tools/ind_backfill.py --authorise"}
     if (n := ia.calc_version_mismatch(conn, cfg)) > 0:
         return {"halted": f"calc_version mismatch on {n} rows: authorised recompute required (§8.10)"}
-    bars = [
-        (b.bar_ts, b.open * ob.tick, b.high * ob.tick, b.low * ob.tick, b.close * ob.tick, b.volume) for b in ob.fp.bars
-    ]
+    live = {b.bar_ts: (b.open * ob.tick, b.high * ob.tick, b.low * ob.tick, b.close * ob.tick, b.volume)
+            for b in ob.fp.bars}  # fmt: skip
+    # OHLCV from the exchange's own candles where recorded (candle_poller); derived prints miss trades
+    # between conflated pushes. Minutes the exchange did not return keep the print-built bar.
+    xc: dict[int, Any] = {}
+    cpath = None if session is None else session / "candles.galrec"
+    if cpath is not None and cpath.exists():
+        xc = exchange_candles(r.json() for r in read_stream(cpath) if r.kind is Kind.JSON)
+    if not xc:  # nothing recorded (the recorder predates candle_poller, or it failed): one request now
+        try:
+            from engine.plumbing.fyers_auth import TokenStore  # noqa: PLC0415
+            from engine.plumbing.paths import sdk_log_dir, token_path  # noqa: PLC0415
+
+            rec = TokenStore(token_path(), os.environ["DASHBOARD_LOGIN_SECRET"]).load()
+            if rec is not None:
+                resp = day_candles(rec.app_id, rec.access_token, ob.ticker, day, str(sdk_log_dir()) + "/")
+                xc = exchange_candles([{"resp": resp}])
+        except Exception as exc:  # the archive still completes from the print-built bars
+            out["candle_fetch_error"] = repr(exc)
+    open_ns = int(dt.datetime.combine(day, t_open, IST).timestamp()) * 1_000_000_000
+    close_ns = int(dt.datetime.combine(day, t_close, IST).timestamp()) * 1_000_000_000
+    merged = {**live, **{t: (o, h, lo, c, int(v)) for t, (o, h, lo, c, v) in xc.items() if open_ns <= t < close_ns}}
+    out["candle_source"] = {
+        "exchange": sum(1 for t in merged if t in xc),
+        "prints": sum(1 for t in merged if t not in xc),
+    }
+    bars = [(t, *merged[t]) for t in sorted(merged)]
     out["live_bars"] = ia.write_live_bars(conn, ob.ticker, bars, stype, lot)
     repaired = []
     for d in ia.pending_sessions(conn, wm, day - dt.timedelta(days=1)):
@@ -110,7 +137,7 @@ def main() -> int:
         ind_prior = ia.load_prior(conn, cfg, day, bps)
         report, desk, ind = run(a.session, a.hours, prior, ind_prior)
         counts = write_session(conn, desk, stype)
-        ind_out = indicators_daily(conn, cfg, day, stype, report, desk, ind, lot, t_open, t_close, bps)
+        ind_out = indicators_daily(conn, cfg, day, stype, report, desk, ind, lot, t_open, t_close, bps, a.session)
     print(
         json.dumps(
             {

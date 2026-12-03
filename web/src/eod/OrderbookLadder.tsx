@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Eod, ObRow } from "./useEod";
 
 /**
@@ -36,6 +36,8 @@ const STEPS = [0.5, 1, 2.5, 5, 10, 25] as const;
 function rowsAt(eod: Eod, step: number, B: number, lot: number): ObRow[] {
   const ob = eod.orderbook;
   if (!ob) return [];
+  if (ob.per_level && ob.per_level.length > 0)
+    return levelsAt(ob.per_level, ob.per_row ?? [], step, B);
   if (step === B) return [...(ob.per_row ?? [])];
   const m = new Map<string, ObRow>();
   const key = (side: string, p: number): string =>
@@ -109,6 +111,77 @@ function rowsAt(eod: Eod, step: number, B: number, lot: number): ObRow[] {
   return [...m.values()];
 }
 
+/** Every native level of the full 50-deep book, bucketed at ``step`` (bid floor, ask ceil — §3), with all
+ *  §9.1 metrics; Big / absorbed / stacking come from the desk's B-point row that contains the row. */
+function levelsAt(
+  lv: readonly import("./useEod").ObLevel[],
+  rows: readonly ObRow[],
+  step: number,
+  B: number,
+): ObRow[] {
+  const deskRow = new Map(
+    rows.map((r) => [`${r.side}:${String(Math.round(r.price * 100))}`, r]),
+  );
+  const m = new Map<string, ObRow>();
+  for (const q of lv) {
+    const p =
+      q.side === "BID"
+        ? Math.floor(q.price / step + 1e-9) * step
+        : Math.ceil(q.price / step - 1e-9) * step;
+    const k = `${q.side}:${String(Math.round(p * 100))}`;
+    const a: ObRow = m.get(k) ?? {
+      price: p,
+      side: q.side,
+      resting_lots: 0,
+      orders: 0,
+      added: 0,
+      executed: 0,
+      cancelled_lots: 0,
+      pulled_est: 0,
+      big_tag: false,
+      iceberg_score: null,
+      absorbed: false,
+      stacking: false,
+      levels: 0,
+    };
+    const rb =
+      q.side === "BID"
+        ? Math.floor(q.price / B + 1e-9) * B
+        : Math.ceil(q.price / B - 1e-9) * B;
+    const dr = deskRow.get(`${q.side}:${String(Math.round(rb * 100))}`);
+    m.set(k, {
+      ...a,
+      resting_lots: a.resting_lots + q.lots,
+      orders: a.orders + q.orders,
+      added: (a.added ?? 0) + q.added,
+      executed: a.executed + q.executed,
+      cancelled_lots: (a.cancelled_lots ?? 0) + q.cancelled_lots,
+      pulled_est: (a.pulled_est ?? 0) + q.pulled,
+      iceberg_score:
+        q.iceberg_score === null
+          ? a.iceberg_score
+          : Math.max(a.iceberg_score ?? 0, q.iceberg_score),
+      big_tag: a.big_tag || Boolean(dr?.big_tag),
+      absorbed: Boolean(a.absorbed) || Boolean(dr?.absorbed),
+      stacking: Boolean(a.stacking) || Boolean(dr?.stacking),
+      levels: (a.levels ?? 0) + 1,
+    });
+  }
+  // executions / pulls at prices that are no longer resting still belong on the ladder
+  for (const r of rows) {
+    const k = `${r.side}:${String(Math.round((r.side === "BID" ? Math.floor(r.price / step) * step : Math.ceil(r.price / step) * step) * 100))}`;
+    if (!m.has(k) && step >= B)
+      m.set(k, {
+        ...r,
+        price:
+          r.side === "BID"
+            ? Math.floor(r.price / step) * step
+            : Math.ceil(r.price / step) * step,
+      });
+  }
+  return [...m.values()];
+}
+
 export function OrderbookLadder({
   eod: liveEod,
 }: {
@@ -118,11 +191,48 @@ export function OrderbookLadder({
   const eod = frozen ?? liveEod;
   const ob = eod.orderbook;
   const deskB = ob?.bucket ?? 5;
-  const [step, setStep] = useState<number>(deskB);
+  // "AUTO" = the full 50-deep book on screen: the finest step whose rows hold every level, fixed until the
+  // book no longer fits (owner 2026-12-03: "display full 50 tick by tick data, static and anchored")
+  const [mode, setMode] = useState<number | "AUTO">("AUTO");
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const hasOb = ob !== undefined;
+  const [rowsFit, setRowsFit] = useState(61);
+  useEffect(() => {
+    const el = rowsRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      setRowsFit(Math.max(23, Math.floor(el.clientHeight / 12)));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [hasOb]);
+  const N = Math.max(11, Math.floor((rowsFit - 1) / 2));
+  const lvAll = ob?.per_level ?? [];
+  const bidPx = lvAll.filter((q) => q.side === "BID").map((q) => q.price);
+  const askPx = lvAll.filter((q) => q.side === "ASK").map((q) => q.price);
+  const lastPx =
+    ob?.last_price ?? eod.live?.price ?? eod.bars.at(-1)?.c ?? null;
+  const reach =
+    lastPx === null || bidPx.length + askPx.length === 0
+      ? 0
+      : Math.max(
+          lastPx - Math.min(...bidPx, lastPx),
+          Math.max(...askPx, lastPx) - lastPx,
+        );
+  const fits = (st: number): boolean =>
+    Math.ceil(reach / st) + 2 <=
+    Math.floor((1 - (ob?.recenter_edge_pct ?? 0.2)) * N);
+  const [autoStep, setAutoStep] = useState<number | null>(null);
+  if (mode === "AUTO" && reach > 0 && (autoStep === null || !fits(autoStep))) {
+    const st = STEPS.find((x) => fits(x)) ?? 25;
+    if (st !== autoStep) setAutoStep(st);
+  }
+  const step = mode === "AUTO" ? (autoStep ?? deskB) : mode;
   const B = step;
-  const N = ob?.rows_per_side ?? 11;
   const edge = ob?.recenter_edge_pct ?? 0.2;
-  const last = ob?.last_price ?? eod.live?.price ?? eod.bars.at(-1)?.c ?? null;
+  const last = lastPx;
   const lastRow = last === null ? null : Math.floor(last / B) * B;
   const [anchor, setAnchor] = useState<number | null>(null);
   const [scale, setScale] = useState<Scale>(
@@ -135,6 +245,10 @@ export function OrderbookLadder({
     lastRow !== null &&
     (center === null ||
       Math.abs(lastRow - center) > (1 - edge) * N * B ||
+      (mode === "AUTO" &&
+        reach > 0 &&
+        (Math.min(...bidPx) < center - N * B ||
+          Math.max(...askPx) > center + N * B)) ||
       Math.round(center * 1e4) % Math.round(B * 1e4) !== 0)
   ) {
     center = lastRow;
@@ -160,6 +274,10 @@ export function OrderbookLadder({
   }
   const prices: number[] = [];
   for (let k = N; k >= -N; k -= 1) prices.push(center + k * B);
+  const lo = center - N * B;
+  const hi = center + (N + 1) * B;
+  const shownBid = bidPx.filter((p) => p >= lo && p < hi).length;
+  const shownAsk = askPx.filter((p) => p > lo - B && p <= hi).length;
   const vis = prices
     .flatMap((p) => [get("BID", p), get("ASK", p)])
     .filter((r): r is ObRow => r !== undefined);
@@ -238,17 +356,21 @@ export function OrderbookLadder({
     <div className="obl">
       <div className="obl-head">
         <b>
-          NIFTY FUT depth · {B} pt rows · W {fmtL(ob.row_window_sec)} s
+          TBT depth {shownBid}/{bidPx.length} bids · {shownAsk}/{askPx.length}{" "}
+          asks · {B} pt rows · W {fmtL(ob.row_window_sec)} s
           {frozen ? " · PAUSED" : ""}
         </b>
         <span className="obl-ctl">
           <select
-            value={step}
-            title="Price step (display only). Steps above the desk's 5 pts merge its rows; finer steps show resting depth from the native book"
+            value={String(mode)}
+            title="Price step (display only). Full 50 = the finest step that keeps every one of the 50 bid and 50 ask levels on screen; it stays fixed until the book outgrows it"
             onChange={(e) => {
-              setStep(Number(e.target.value));
+              setMode(
+                e.target.value === "AUTO" ? "AUTO" : Number(e.target.value),
+              );
             }}
           >
+            <option value="AUTO">Full 50</option>
             {STEPS.map((st) => (
               <option key={st} value={st}>
                 {st} pt
@@ -297,7 +419,10 @@ export function OrderbookLadder({
         <span>Exec</span>
         <span>Pulled</span>
       </div>
-      <div className="obl-rows">
+      <div
+        className={`obl-rows${2 * N + 1 > 41 ? " dense" : ""}`}
+        ref={rowsRef}
+      >
         {prices.map((p) => {
           const bid = get("BID", p);
           const ask = get("ASK", p);
@@ -395,7 +520,7 @@ export function OrderbookLadder({
                   <div className="obl-px">
                     {isLast ? <span className="arrow">▶</span> : null}
                     {partial ? "≈" : ""}
-                    {fmtL(p, 0)}
+                    {fmtL(p, B < 5 ? 1 : 0)}
                     {absorbed.has(Math.round(p * 100)) ||
                     bid?.absorbed ||
                     ask?.absorbed ? (

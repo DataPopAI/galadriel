@@ -578,6 +578,7 @@ class OrderbookDesk:
             "profile_passthrough": self._profile_passthrough(prof_ok),
             "magnets": magnets,
             "per_row": self._per_row(now_ns, rows, tags, det),
+            "per_level": self._per_level(now_ns),
             "row_window_sec": float(ob.ROW_WINDOW_SEC),
             "absorption": list(self.absorb_events[-20:]),
             "coverage": {"depth_low": lo, "depth_high": hi},
@@ -686,6 +687,26 @@ class OrderbookDesk:
                 "stacking": any(s_lo <= hi and lo <= s_hi for _, s_lo, s_hi in stacked),
                 "levels": r.level_count,
             })  # fmt: skip
+        return out
+
+    def _per_level(self, now_ns: int) -> list[dict[str, Any]]:
+        """Every live native level of the 50-deep TBT book (both sides) with the §9.1 window metrics at that
+        exact price, so the ladder can show the full book at any price step (display only; estimated as
+        per_row). Called after ``_per_row`` in the same publish, so the rolling sums are already expired."""
+        ob = self.cfg.ob
+        lot = float(self.lot_size)
+        flow = self.row_roll.sums
+        ex = self.exec_roll.sums
+        out = []
+        for side, lv in (("BID", self.book.live_bids()), ("ASK", self.book.live_asks())):
+            for sl in lv:
+                k = (side, sl.price)
+                f = flow.get(k, [0, 0, 0, 0])
+                sc = self.ice.score(side, sl.price, float(ob.ICE_CV_REF), int(ob.ICE_MIN_REFILLS),
+                                    float(ob.ICE_EXEC_MULT)) if k in self.ice.levels else None  # fmt: skip
+                out.append({"price": sl.price * self.tick, "side": side, "lots": sl.qty / lot, "orders": sl.nord,
+                            "added": f[0] / lot, "executed": ex.get(k, [0, 0, 0, 0])[1] / lot,
+                            "cancelled_lots": f[2] / lot, "pulled": f[3], "iceberg_score": sc})  # fmt: skip
         return out
 
     def _profile_passthrough(self, ok: bool) -> dict[str, Any]:

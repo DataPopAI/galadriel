@@ -34,6 +34,18 @@ export interface ObRow {
   readonly levels?: number;
 }
 type N = number | null;
+/** One native level of the 50-deep TBT book with its §9.1 window metrics (lots; pulled = orders). */
+export interface ObLevel {
+  readonly price: number;
+  readonly side: "BID" | "ASK";
+  readonly lots: number;
+  readonly orders: number;
+  readonly added: number;
+  readonly executed: number;
+  readonly cancelled_lots: number;
+  readonly pulled: number;
+  readonly iceberg_score: number | null;
+}
 /** The Orderbook desk's §12.1 snapshot, passed through the live view. */
 export interface ObSnap {
   readonly last_price: N;
@@ -47,6 +59,7 @@ export interface ObSnap {
   readonly profile_passthrough: { available: boolean; poc: N; vah: N; val: N; shape: string | null; hvn: readonly number[]; lvn: readonly number[] };
   readonly magnets: { buy: { price: number; score: number } | null; sell: { price: number; score: number } | null } | null;
   readonly per_row?: readonly ObRow[];
+  readonly per_level?: readonly ObLevel[];
   readonly row_window_sec: N;
   readonly absorption?: readonly { label: string; side: string; price: number; ts: number }[];
   readonly coverage: { depth_low: N; depth_high: N };
