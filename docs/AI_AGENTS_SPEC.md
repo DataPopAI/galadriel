@@ -62,7 +62,7 @@ cached) / 600 output; Risk ~20 calls; Supervisor ~75 calls; Reflection 1 call ×
 | B — strong Trader, slower cadence (Trader every 2 min flat, 1 min in position) | Haiku 5.5 | Sonnet 5.5 | ≈ $1 + ≈ $4 | ≈ $100 |
 | C — all fast | Haiku 5.5 | Haiku 5.5 | ≈ $1.5 | ≈ $30 |
 | D — xAI | grok fast tier | grok flagship ($2 / $6 per M, cached $0.50) | similar to B | ≈ $90–110 |
-| **E — xAI hybrid, chosen** (§7 cadence) | grok-4.3, reasoning none ($1.25 / $0.20 / $2.50) | grok-4.7, reasoning low ($2 / $0.50 / $6) | ≈ $1.2–2 | ≈ $25–40, capped |
+| **E — xAI hybrid, chosen** (§7 cadence) | planned grok-4.3; deployed grok-4.7 reasoning low ($2 / $0.50 / $6 — only 4.6/4.7 on the account) | grok-4.7, reasoning low ($2 / $0.50 / $6) | ≈ $2 (capped) | ≈ $40, capped |
 
 Prices are list prices found 2026-12-03 (docs.x.ai model pages; Vercel AI Gateway for grok-4.3) and must
 be re-checked against the xAI console bill after the first week.
@@ -109,21 +109,26 @@ NEUTRAL / 0 with the reason as a warning. ≈ 3–5× fewer tokens than prose; m
 | Strategies desk code, live | `engine/plumbing/live_view.py` | Every ENTRY_EVAL_SEC (2 s) in session: the registry's eligibility, candidates and conflict guard — the same code `tools/strat_replay.py` runs — published as `strategies` in the live view; option quotes from the data socket published as `quotes`; chain rows now carry `symbol`. |
 | Facts | `agents/facts.py` | Per-desk compact facts cut from the live view (rounded, capped lists, rows within 40 pts of price, near-ATM ±3 strikes with live quotes, 1 m bars and 5 m context bars only). |
 | xAI client, spend meter, call log | `agents/llm.py` | `POST https://api.x.ai/v1/chat/completions`, `response_format: json_object`, `reasoning_effort`, 20 s timeout. Spend checked before (estimate) and after (real usage) every call against the daily and monthly caps; each call → `llm_calls.jsonl` (tokens, cached tokens, latency, USD, reply). Key read from `XAI_API_KEY` only, never logged. |
-| Desk agents | `agents/desks.py`, `agents/prompts.py` | Called when due: first brief, every 300 s, a ≥ 15-pt futures move, or a desk-specific material change (new absorption / confirmed signal / trap zone; VWAP band state / auction state / new 5 m bar; new chain snapshot / ATM / PCR step; new strategy candidate; new trade). Never more often than every 60 s. The five run in parallel. Strategies agent's system prompt carries one card per registered strategy (side rule, time stop, exit rule). |
+| Desk agents | `agents/desks.py`, `agents/prompts.py` | Called when due: first brief, every 600 s (planned 300 s), a ≥ 20-pt futures move (planned 15), or a desk-specific material change (new absorption / confirmed signal / trap zone; VWAP band state / auction state / new 5 m bar; new chain snapshot / ATM / PCR step; new strategy candidate; new trade). Never more often than every 120 s (planned 60 s). The five run in parallel. Strategies agent's system prompt carries one card per registered strategy (side rule, time stop, exit rule). |
 | Execution agent | `agents/execution.py` | Called on a new strategy candidate, a desk bias flip or conviction shift ≥ 0.15, every 120 s with a position, every 300 s flat; never more than every 45 s; ≤ 120 calls/day; not called when flat and no entry is possible (blackout, max trades, daily limit). Output `{action ENTER|HOLD|EXIT|ADJUST_STOP|STAND_ASIDE, side, strike, lots, stop_premium, target_premium, underlying_invalidation, confidence, thesis, desks_agreeing, exit_reason}`; anything malformed → STAND_ASIDE / HOLD. |
 | Risk code + PAPER book | `agents/risk.py` | ENTER refused unless: START armed · flat · outside OPEN_BLACKOUT_MIN 20 / CLOSE_BLACKOUT_MIN 20 and before HARD_FLAT 15:29 · trades today < 6 · daily loss not hit · confidence ≥ 0.55 · strike in the trade-expiry chain · live quote ≤ 10 s old · spread ≤ 3 % · stop 5–50 % below the ask · target above ask + spread. Size = `size_afford` (AFFORD: 90 % cash, loss at stop ≤ 10 % of capital, daily/weekly/monthly/drawdown room, round-trip costs), never above the agent's lots. Fill: buy at the live ask, sell at the live bid. Every second: STOP (bid ≤ stop), TARGET (bid ≥ target), HARD_FLAT 15:29, DAILY_LOSS_LIMIT incl. unrealised. ADJUST_STOP only tightens and must stay below the bid. State `paper_book.json`; journal `agents_journal.jsonl`. |
 | Service | `agents/runner.py`, `ops/systemd/galadriel-agents.{service,timer}` | Weekdays 08:56 IST → 16 min after the close. Code loop every 1 s; agent thread every 2 s (a slow model never delays a stop). START/STOP = newest of the two in `engine_commands`; STOPPED → no model call at all (no cost), an open position stays under its code stop. Writes `agents/agents_view.json`. |
 | Dashboard | `/api/agents`, `web/src/components/AgentsPanel.tsx` | Five brief cards (bias, conviction, note, levels, warnings), the Execution decision with the risk verdict, position with mark / stop / target / unrealised, today's trades, AI spend vs caps. |
 
-**Models and money (owner choice: xAI, hybrid):** desk agents `grok-4.3` with reasoning `none`
-($1.25 in / $0.20 cached / $2.50 out per M); Execution `grok-4.7` with reasoning `low` ($2 / $0.50 / $6).
-Caps: **$2.00/day, $40/month** (`AGENTS_DAILY_BUDGET_USD`, `AGENTS_MONTHLY_BUDGET_USD` in
-/etc/galadriel/env override). Estimate: ≈ 400–600 desk calls × ~1.5k tokens + ≈ 60–80 Execution calls ×
-~5k tokens ≈ $1.2–2/day ≈ $25–40/month. At the cap the gate refuses: briefs go NEUTRAL, no new entries,
+**Models and money (owner choice: xAI, hybrid):** planned desk agents on `grok-4.3` with reasoning `none`
+($1.25 / $0.20 / $2.50 per M). **As deployed 2026-12-04 00:05:** the account's `/v1/language-models` lists
+only `grok-4.6` and `grok-4.7` (both $2 in / $0.50 cached / $6 out per M); `grok-4.3` → HTTP 404 and
+`grok-4.7` refuses reasoning `none` → desk agents AND Execution run on **`grok-4.7`, reasoning `low`**,
+and desk cadence was widened to every 600 s / ≥ 120 s apart / 20-pt move. Every request also carries
+≈ 1,150 tokens of xAI's own preamble, served from cache ($0.50/M). `tools/xai_check` verifies key + models.
+Caps: **$2.00/day, $40/month (provisional; at grok-4.7 prices the planned cadence would be ≈ $2.5–3/day, so the cap binds first — owner may raise it)** (`AGENTS_DAILY_BUDGET_USD`, `AGENTS_MONTHLY_BUDGET_USD` in
+/etc/galadriel/env override). Estimate on grok-4.3 (planned): ≈ 400–600 desk calls × ~1.5k tokens + ≈ 60–80 Execution calls ×
+~5k tokens ≈ $1.2–2/day ≈ $25–40/month; on grok-4.7 at the widened cadence ≈ 250 desk calls ≈ $0.9 +
+Execution ≈ $1.0 ≈ $1.9/day — measured spend replaces this after the first sessions. At the cap the gate refuses: briefs go NEUTRAL, no new entries,
 code keeps managing an open position. Every setting is overridable as `AGENTS_<NAME>` (agents/settings.py).
 
-**Owner action:** add `XAI_API_KEY=…` to /etc/galadriel/env (owner-edited, never pasted in chat), then
-press START on the dashboard to arm trading. Without the key the service runs, shows "XAI_API_KEY
+**Owner action:** `XAI_API_KEY` is present in /etc/galadriel/env (checked 2026-12-04 00:05, value never
+shown; `tools/xai_check` succeeds on grok-4.7). Press START on the dashboard to arm trading. Without the key the service runs, shows "XAI_API_KEY
 missing" and never enters.
 
 **Not yet built (next):** Reflection & memory agent after the close (lessons → Memory desk facts);
