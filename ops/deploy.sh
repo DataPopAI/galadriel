@@ -2,6 +2,9 @@
 # Deploy the current main to the VPS (run as root from the repo: sudo bash ops/deploy.sh).
 # Refuses 09:00-15:45 IST (BUILD_PLAN rule 6). Phase 13 adds tagged releases, DAG validation and the web build.
 set -euo pipefail
+# The whole body is one brace group, read before it runs: `git pull` below rewrites this file, and bash
+# otherwise reads a script as it goes (2026-12-03: a pulled-in timer was not enabled until a second run).
+{
 REPO=/home/galadriel/galadriel
 now=$((10#$(TZ=Asia/Kolkata date +%H%M)))  # base 10: "0900" is not octal
 if (( now >= 900 && now < 1545 )) && [[ "${FORCE_DEPLOY:-}" != "yes" ]]; then
@@ -20,3 +23,5 @@ systemctl restart galadriel-gateway.service
 if (( now >= 850 && now < 1545 )); then systemctl restart galadriel-live.service; fi
 systemctl reload caddy
 echo "deployed $(sudo -u galadriel git -C $REPO log --oneline -1)"
+exit 0
+}
