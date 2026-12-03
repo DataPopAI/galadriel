@@ -77,5 +77,14 @@ export interface Frame {
   readonly ts: string;
   readonly engine: EngineSnapshot | null;
   readonly recorder: { readonly active: boolean; readonly last_write: string | null; readonly token_today: boolean };
-  readonly fyers: { readonly connected: boolean; readonly issued?: string; readonly valid_until?: string };
+  readonly fyers: {
+    readonly connected: boolean;
+    readonly issued?: string;
+    readonly issued_at?: string;
+    readonly valid_until?: string;
+    readonly app?: string;
+    readonly profile?: string;
+    readonly start_ok?: boolean;
+    readonly minutes_left?: number;
+  };
 }

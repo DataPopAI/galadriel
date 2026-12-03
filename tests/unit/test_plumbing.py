@@ -222,9 +222,24 @@ def test_clock_sync_thresholds() -> None:
     for i in range(5):
         c.observe(exchange_ns=i * 10**9, local_ns=i * 10**9 + 100_000_000)  # +100 ms
     assert c.state() is ClockState.OK
-    for i in range(20):
-        c.observe(exchange_ns=i * 10**9, local_ns=i * 10**9 + 1_200_000_000)  # +1.2 s
+    for i in range(50):  # the local clock 1.2 s fast: EVERY message, the fastest included, is +1.2 s
+        c.observe(exchange_ns=i * 10**9, local_ns=i * 10**9 + 1_200_000_000)
     assert c.state() is ClockState.BLOCK
+    for i in range(50):  # clock 2.5 s slow: a negative envelope
+        c.observe(exchange_ns=i * 10**9, local_ns=i * 10**9 - 2_500_000_000)
+    assert c.state() is ClockState.HALT
+
+
+def test_feed_delay_is_not_clock_drift() -> None:
+    """2026-12-03: Fyers TBT feed_time a median ~1.09 s behind receipt while the VPS was on NTP to 0.3 ms
+    (whole-second timestamps + conflated frames). That is feed latency, not a wrong clock."""
+    c = ClockSync(250, 1000, 2000)
+    for i in range(50):
+        c.observe(exchange_ns=i * 10**9, local_ns=i * 10**9 + 60_000_000 + (i * 37 % 50) * 40_000_000)
+    assert c.feed_latency_ms is not None
+    assert c.feed_latency_ms > 900  # median ~1 s of delay
+    assert c.drift_ms == 60.0  # the fastest message: latency floor, clock fine
+    assert c.state() is ClockState.OK
 
 
 def test_loop_budget_throttles_the_ui_then_flags_overload() -> None:

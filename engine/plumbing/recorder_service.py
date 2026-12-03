@@ -248,7 +248,11 @@ class RecorderService:
             "data": {"connected": data.stats.connected, "msgs": data.stats.messages},
             "order": {"connected": order.stats.connected, "msgs": order.stats.messages},
             "gaps_open": {k: g.in_gap for k, g in gaps.items()},
-            "clock": {"drift_ms": self.clock_sync.drift_ms, "state": self.clock_sync.state().value},
+            "clock": {
+                "drift_ms": self.clock_sync.drift_ms,
+                "feed_latency_ms": self.clock_sync.feed_latency_ms,
+                "state": self.clock_sync.state().value,
+            },
             "budget": {"sent": self.budget.sent[Category.DATA], "refused": self.budget.refused[Category.DATA]},
             "chain": None if self.poller is None else dict(self.poller.stats),
         }

@@ -41,6 +41,7 @@ IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
 LATEST_MAX_AGE_SEC = 30.0
 _guard = auth.LoginGuard()
+_tg_state: dict[str, Any] = {"running": False}
 
 
 @asynccontextmanager
@@ -54,6 +55,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         svc = from_env(startup())
         if svc is not None:
             svc.start()
+    _tg_state["running"] = svc is not None
     yield
     if svc is not None:
         svc.stop.set()
@@ -98,10 +100,18 @@ def _token_today(now: dt.datetime) -> dict[str, Any]:
     rec = TokenStore(token_path(), os.environ.get("DASHBOARD_LOGIN_SECRET", "x" * 32)).load()
     if rec is None:
         return {"connected": False}
+    issued = dt.datetime.fromtimestamp(rec.issued_at_ns / 1e9, IST)
+    flat = dt.datetime.combine(now.date(), dt.time(15, 45), IST)
     return {
         "connected": now < rec.expires_at,
         "issued": str(rec.issued_date_ist),
+        "issued_at": issued.isoformat(timespec="seconds"),
         "valid_until": rec.expires_at.isoformat(),
+        "app": rec.app_id[:4] + "…" + rec.app_id[-3:] if len(rec.app_id) > 8 else "…",  # masked
+        "profile": rec.profile,
+        # Execution §6.2B.1.1 step 1: START needs a token valid through 15:45 today
+        "start_ok": now < rec.expires_at and rec.expires_at > flat,
+        "minutes_left": max(0, int((rec.expires_at - now).total_seconds() // 60)),
     }
 
 
@@ -291,6 +301,77 @@ async def api_command(request: Request) -> Response:
             (cmd, "MANUAL" if cmd == "STOP" else None),
         ).fetchone()
     return JSONResponse({"ok": True, "id": int(row[0]) if row else None})
+
+
+@app.get("/api/journal")
+def api_journal(request: Request) -> Response:
+    """UI_SPEC §3: trades with event timelines, filters, per-mode cards (never summed), the goal line."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.pages import journal  # noqa: PLC0415
+
+    try:
+        with psycopg.connect(_dsn(), autocommit=True) as conn:
+            body = journal(conn, dict(request.query_params))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/risk")
+def api_risk(request: Request) -> Response:
+    """UI_SPEC §6: limits, acknowledgements, goal, commands, Telegram, the full configuration and its hash."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.pages import risk_view  # noqa: PLC0415
+    from shared.config import startup  # noqa: PLC0415
+
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        body = risk_view(conn, startup(), _tg_state)
+    return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/owner")
+async def api_owner(request: Request) -> Response:
+    """Owner actions (clear kill switch, clear a halt with a reason, set the goal, acknowledgements) into the
+    engine's one command queue; each needs ``confirm: true``. LIVE_TRADING_ENABLED=true is refused (PAPER only)."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.pages import OwnerActionError, owner_action  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    try:
+        with psycopg.connect(_dsn(), autocommit=True) as conn:
+            cid = owner_action(conn, body if isinstance(body, dict) else {})
+    except OwnerActionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "id": cid, "note": "queued — applied by the engine at its next START"})
+
+
+@app.get("/api/it")
+def api_it(request: Request) -> Response:
+    """UI_SPEC §5: feeds (recorder health), the live view, data maturity and the error log."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.pages import it_desk  # noqa: PLC0415
+
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        body = it_desk(conn, dt.datetime.now(IST))
+    return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/telegram/test")
+def api_telegram_test(request: Request) -> Response:
+    if not _authed(request):
+        return _unauth()
+    from gateway.pages import telegram_test  # noqa: PLC0415
+
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        oid = telegram_test(conn, dt.datetime.now(IST))
+    return JSONResponse({"ok": True, "outbox_id": oid, "running": _tg_state["running"]})
 
 
 @app.websocket("/ws")

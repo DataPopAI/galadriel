@@ -6,7 +6,9 @@ import { CriticalBanner } from "./components/CriticalBanner";
 import { Dashboard } from "./pages/Dashboard";
 import { AuthPage } from "./pages/AuthPage";
 import { ItDeskPage } from "./pages/ItDeskPage";
-import { JournalEod, OptionsEod, SettingsEod } from "./pages/EodPages";
+import { OptionsEod } from "./pages/EodPages";
+import { JournalPage } from "./pages/JournalPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { useEod } from "./eod/useEod";
 
 /** UI_SPEC §0: six pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
@@ -71,10 +73,10 @@ export function App(): React.JSX.Element {
       page = <OptionsEod eod={eod} error={eodError} />;
       break;
     case "/journal":
-      page = <JournalEod eod={eod} error={eodError} />;
+      page = <JournalPage />;
       break;
     case "/settings":
-      page = <SettingsEod eod={eod} error={eodError} />;
+      page = <SettingsPage />;
       break;
     default:
       page = <Dashboard frame={frame} eod={eod} eodError={eodError} />;

@@ -24,9 +24,12 @@ class ClockState(enum.Enum):
 class ClockSync:
     """``clock_sync_check()``: local clock against exchange timestamps on feed messages.
 
-    Uses the median of recent (local − exchange) offsets, so one delayed packet is not drift.
-    Network latency makes the offset slightly positive in normal operation; the thresholds are
-    hundreds of milliseconds, well above it.
+    Feed delay and timestamp truncation only ever ADD to ``local − exchange``: on 2026-12-02/03 the Fyers TBT
+    ``feed_time`` ran a median ~1 s behind receipt with the server on NTP to 0.3 ms (whole-second timestamps
+    plus conflated ~500 ms frames). The median therefore measures feed latency, not the clock. Clock drift is
+    the LOWER envelope — the smallest offset in the window — because a wrong local clock shifts every offset,
+    including the fastest message, while a slow message cannot make the smallest one smaller. A clock that is
+    behind shows as a negative envelope. ``feed_latency_ms`` (the median) is published beside it.
     """
 
     def __init__(self, warn_ms: int, block_ms: int, halt_ms: int, window: int = 50) -> None:
@@ -40,6 +43,11 @@ class ClockSync:
 
     @property
     def drift_ms(self) -> float | None:
+        """Lower envelope: the clock error plus the fastest message's latency."""
+        return min(self._offsets) if self._offsets else None
+
+    @property
+    def feed_latency_ms(self) -> float | None:
         return statistics.median(self._offsets) if self._offsets else None
 
     def state(self) -> ClockState:

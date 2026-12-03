@@ -185,3 +185,23 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .muted { color: #94a3b8; }
 .down { color: #ef4444; }
 .up { color: #22c55e; }
+
+/* Journal and Risk & Settings (UI_SPEC §3, §6) */
+.tabs { display: flex; gap: 4px; margin: 6px 0; }
+.tab { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; padding: 4px 12px; border-radius: 6px; cursor: pointer; }
+.tab.on { background: #1e293b; border-color: #38bdf8; color: #f8fafc; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; font-size: 11px; color: #94a3b8; }
+.filters label { display: flex; flex-direction: column; gap: 2px; }
+.filters input, .settings input, .settings select { background: #0b1220; border: 1px solid #334155; color: #e2e8f0; border-radius: 4px; padding: 3px 6px; font-size: 12px; }
+.sum-cards { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.sum-card { border: 1px solid #334155; border-radius: 8px; padding: 8px; min-width: 260px; }
+.mode-badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; padding: 1px 6px; border-radius: 4px; }
+.mode-badge.live { background: #7f1d1d; color: #fecaca; } .mode-badge.paper { background: #1e3a8a; color: #bfdbfe; }
+.tbl.journal tr.row { cursor: pointer; } .tbl.journal tr.row:hover { background: rgba(148,163,184,0.06); }
+.timeline { display: grid; gap: 2px; margin: 4px 0; font-size: 12px; }
+.goal-line { font-size: 12px; color: #cbd5e1; margin: 4px 0; }
+.settings .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 6px 0; }
+.settings .group { display: inline-flex; gap: 4px; align-items: center; }
+.confirm-bar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #422006; border: 1px solid #f59e0b; border-radius: 6px; margin-bottom: 8px; }
+.settings details { margin: 4px 0; } .settings summary { cursor: pointer; color: #cbd5e1; }
+.settings .search { margin: 4px 0; width: 220px; }
