@@ -55,7 +55,24 @@ def main() -> int:
                     (o, h, lo, c, int(v), sym[0], dt.datetime.fromtimestamp(t / NS, tz=IST), o, h, lo, c, int(v)),
                 )
                 n += cur.rowcount
-            print(f"{d} {sym[0]}: {len(xc)} exchange candles, {n} archived bars corrected")
+            # minutes the archive never had (the feeds started after the open): inserted from the exchange,
+            # session columns copied from that day's archived rows
+            tmpl = conn.execute(
+                "SELECT session_type, lot_size, source, calc_version FROM galadriel.candles_1m "
+                "WHERE symbol = %s AND session_date = %s LIMIT 1", (sym[0], d)).fetchone()  # fmt: skip
+            ins = 0
+            for t, (o, h, lo, c, v) in xc.items():
+                ts = dt.datetime.fromtimestamp(t / NS, tz=IST)
+                if ts.date() != d or tmpl is None:
+                    continue
+                cur = conn.execute(
+                    "INSERT INTO galadriel.candles_1m (symbol, ts, instrument, session_date, session_type, open, high, "
+                    "low, close, volume, oi, lot_size, source, calc_version) "
+                    "VALUES (%s,%s,'FUT',%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (sym[0], ts, d, tmpl[0], o, h, lo, c, int(v), tmpl[1], tmpl[2], tmpl[3]),
+                )
+                ins += cur.rowcount
+            print(f"{d} {sym[0]}: {len(xc)} exchange candles, {n} archived bars corrected, {ins} missing bars added")
     return 0
 
 
