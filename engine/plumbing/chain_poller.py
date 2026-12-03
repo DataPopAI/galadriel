@@ -61,6 +61,7 @@ class ChainPoller:
     secondary: str | None = None
     stats: dict[str, int] = field(default_factory=lambda: {"sent": 0, "skipped_budget": 0, "errors": 0})
     stopped: str | None = None
+    primary_symbols: list[str] = field(default_factory=list)  # legs of the first primary chain (OI backfill)
 
     def _call(self, epoch: str | None, now_mono: float, role: str = "primary") -> Mapping[str, Any] | None:
         if not self.budget.try_acquire(Category.DATA, Priority.CHAIN, now_mono):
@@ -105,5 +106,9 @@ class ChainPoller:
         use_secondary = (
             self.secondary is not None and self.secondary_every > 0 and self.cycle % self.secondary_every == 0
         )
-        self._call(self.secondary if use_secondary else self.primary, now_mono,
-                   "secondary" if use_secondary else "primary")  # fmt: skip
+        resp = self._call(self.secondary if use_secondary else self.primary, now_mono,
+                          "secondary" if use_secondary else "primary")  # fmt: skip
+        if not use_secondary and not self.primary_symbols and isinstance(resp, Mapping):
+            rows = ((resp.get("data") or {}).get("optionsChain")) or []
+            legs = [r for r in rows if isinstance(r, Mapping) and r.get("option_type") in ("CE", "PE")]
+            self.primary_symbols = [str(r["symbol"]) for r in legs if r.get("symbol")]

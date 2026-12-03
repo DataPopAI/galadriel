@@ -1,0 +1,11 @@
+# Weekdays 08:35 IST: after Fyers' 06:30 token expiry, before the 08:45 reminder and the 08:50 recorder.
+[Unit]
+Description=Renew the Fyers token before the pre-open
+
+[Timer]
+OnCalendar=Mon..Fri 08:35 Asia/Kolkata
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

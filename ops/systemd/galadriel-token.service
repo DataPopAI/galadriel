@@ -1,0 +1,18 @@
+# Morning Fyers token renewal from the 15-day refresh token (engine/plumbing/token_renew.py).
+# Exit 1 = Fyers refused (wrong PIN or revoked): not retried; exit 2 = not configured.
+[Unit]
+Description=Galadriel Fyers token renewal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m engine.plumbing.token_renew
+SuccessExitStatus=2

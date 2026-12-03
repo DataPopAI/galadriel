@@ -123,6 +123,18 @@ class OiWindow:
         while len(d) > 2 and ts - d[1][0] >= self.window_sec:
             d.popleft()
 
+    def seed(self, symbol: str, points: list[tuple[float, float]]) -> None:
+        """Merge earlier observations (e.g. 1-minute history OI from before a late start) into the
+        window, oldest first; changes only, the newest kept as-is."""
+        merged = sorted({*self.q.get(symbol, deque()), *((float(t), float(o)) for t, o in points)})
+        d: deque[tuple[float, float]] = deque()
+        for t, oi in merged:
+            if not d or d[-1][1] != oi:
+                d.append((t, oi))
+        while len(d) > 2 and d[-1][0] - d[1][0] >= self.window_sec:
+            d.popleft()
+        self.q[symbol] = d
+
     def change(self, symbol: str, now: float) -> tuple[float | None, float | None]:
         """(ΔOI over the window, OI at the window start). Null until the window is covered."""
         d = self.q.get(symbol)

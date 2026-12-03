@@ -112,6 +112,14 @@ def _token_today(now: dt.datetime) -> dict[str, Any]:
         # Execution §6.2B.1.1 step 1: START needs a token valid through 15:45 today
         "start_ok": now < rec.expires_at and rec.expires_at > flat,
         "minutes_left": max(0, int((rec.expires_at - now).total_seconds() // 60)),
+        # automatic daily renewal (fyers_auth.refresh_access): the 15-day refresh token and whether the
+        # owner has put FYERS_PIN in /etc/galadriel/env (its presence only; the value never leaves the env)
+        "refresh_valid_until": None if rec.refresh_expires_at is None else rec.refresh_expires_at.isoformat(),
+        "refresh_days_left": None
+        if rec.refresh_expires_at is None
+        else round((rec.refresh_expires_at - now).total_seconds() / 86400, 1),
+        "auto_renew": bool(rec.refresh_token) and bool(os.environ.get("FYERS_PIN")),
+        "pin_configured": bool(os.environ.get("FYERS_PIN")),
     }
 
 

@@ -86,5 +86,9 @@ export interface Frame {
     readonly profile?: string;
     readonly start_ok?: boolean;
     readonly minutes_left?: number;
+    readonly refresh_valid_until?: string | null;
+    readonly refresh_days_left?: number | null;
+    readonly auto_renew?: boolean;
+    readonly pin_configured?: boolean;
   };
 }

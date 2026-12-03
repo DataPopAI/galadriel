@@ -30,7 +30,8 @@ from engine.ob.desk import OrderbookDesk
 from engine.ob.footprint import Bar
 from engine.opt.chain import parse_chain
 from engine.opt.desk import OptionsDesk
-from engine.plumbing.recorder import Kind
+from engine.plumbing.live_view import seed_option_oi
+from engine.plumbing.recorder import Kind, read_stream
 from engine.plumbing.replay import merged
 from engine.strat.guards import candidates, conflicting_triggers
 from engine.strat.inputs import InputAssembler
@@ -55,6 +56,11 @@ def options_timeline(session: Path, cfg: Any) -> tuple[list[int], list[dict[str,
     desk = OptionsDesk(cfg, dt.date.fromisoformat(session.name), int(fut["lot_size"]), fut_exp)
     ts_list: list[int] = []
     snaps: list[dict[str, Any]] = []
+    oc = session / "option_candles.galrec"
+    if oc.exists():  # late-start OI back-fill: earlier minutes, seeded before the replay
+        for r in read_stream(oc):
+            if r.kind is Kind.JSON:
+                seed_option_oi(desk, r.json())
     for stream, rec in merged(session, ["data", "chain"]):
         if rec.kind is not Kind.JSON:
             continue

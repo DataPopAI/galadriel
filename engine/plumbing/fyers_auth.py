@@ -10,19 +10,29 @@ must still be accepted by Fyers (a profile call), re-checked on any 401. **Fyers
 daily at 06:30 IST** (Fyers docs, validate-authcode; FyersDev/fyers-skills references/auth.md): a token
 issued before 06:30 dies at 06:30 the same morning, one issued after 06:30 lives until 06:30 the next
 day. The owner's daily login therefore belongs after 06:30 (the 08:45 routine, BUILD_PLAN 13.2).
+
+**Refresh token (owner rule 2026-12-03: data from 09:15 with no blanks).** The sign-in also returns a
+refresh token valid for 15 days. ``refresh_access()`` trades it, with the owner's Fyers PIN
+(``FYERS_PIN`` in /etc/galadriel/env, written by the owner, never by code) and the app hash
+SHA-256(``APP_ID:APP_SECRET``), for a new access token at ``validate-refresh-token``. The recorder does this
+by itself after 06:30, so the feeds start before the pre-open and the full 2FA sign-in is needed only
+once every 15 days. A refused refresh is never retried in a loop: a wrong PIN can lock the account.
 """
 
 from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import json
 import os
 import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import requests
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -38,10 +48,13 @@ __all__ = [
     "auth_check",
     "exchange_auth_code",
     "login_url",
+    "refresh_access",
 ]
 
 STATE_TTL_SEC = 600
 TOKEN_EXPIRY_IST = dt.time(6, 30)  # Fyers: access tokens expire daily at 06:30 IST
+REFRESH_TTL = dt.timedelta(days=15)  # Fyers: refresh tokens live 15 days from the full sign-in
+REFRESH_URL = "https://api-t1.fyers.in/api/v3/validate-refresh-token"
 
 
 class AuthError(RuntimeError):
@@ -54,6 +67,14 @@ class TokenRecord:
     access_token: str
     issued_at_ns: int
     profile: str  # FYERS_APP_PROFILE the token was issued under (DEV | PROD)
+    refresh_token: str | None = None  # from the full sign-in; 15 days
+    refresh_issued_at_ns: int | None = None  # when that sign-in happened (a refresh keeps it)
+
+    @property
+    def refresh_expires_at(self) -> dt.datetime | None:
+        if not self.refresh_token or self.refresh_issued_at_ns is None:
+            return None
+        return dt.datetime.fromtimestamp(self.refresh_issued_at_ns / 1e9, tz=IST) + REFRESH_TTL
 
     @property
     def issued_date_ist(self) -> dt.date:
@@ -148,7 +169,39 @@ def exchange_auth_code(app_id: str, secret: str, redirect_url: str, auth_code: s
     if not token:
         msg = resp.get("message") if isinstance(resp, dict) else resp
         raise AuthError(f"token exchange refused by Fyers: {msg}")
-    return TokenRecord(app_id=app_id, access_token=str(token), issued_at_ns=time.time_ns(), profile=profile)
+    now = time.time_ns()
+    refresh = resp.get("refresh_token") if isinstance(resp, dict) else None
+    return TokenRecord(app_id=app_id, access_token=str(token), issued_at_ns=now, profile=profile,
+                       refresh_token=str(refresh) if refresh else None,
+                       refresh_issued_at_ns=now if refresh else None)  # fmt: skip
+
+
+def refresh_access(
+    rec: TokenRecord, secret: str, pin: str, now_ns: int | None = None, post: Any = requests.post
+) -> TokenRecord:
+    """A new access token from the stored refresh token (Fyers validate-refresh-token). Raises AuthError
+    with Fyers' message on any refusal; the caller must not retry a refusal automatically."""
+    now_ns = time.time_ns() if now_ns is None else now_ns
+    exp = rec.refresh_expires_at
+    if rec.refresh_token is None or exp is None:
+        raise AuthError("no refresh token stored: sign in once at https://trade.blemai.app/fyers/login")
+    if dt.datetime.fromtimestamp(now_ns / 1e9, tz=IST) >= exp:
+        raise AuthError(f"the refresh token expired {exp:%Y-%m-%d %H:%M} IST (15 days): sign in again")
+    body = {"grant_type": "refresh_token",
+            "appIdHash": hashlib.sha256(f"{rec.app_id}:{secret}".encode()).hexdigest(),
+            "refresh_token": rec.refresh_token, "pin": pin}  # fmt: skip
+    try:
+        r = post(REFRESH_URL, json=body, timeout=15)
+        resp = r.json()
+    except Exception as exc:  # network or a non-JSON body: no token, reported
+        raise AuthError(f"refresh request failed: {exc!r}") from exc
+    token = resp.get("access_token") if isinstance(resp, dict) else None
+    if not token:
+        msg = resp.get("message") if isinstance(resp, dict) else resp
+        code = resp.get("code") if isinstance(resp, dict) else None
+        raise AuthError(f"Fyers refused the refresh (code {code}): {msg}")
+    return TokenRecord(app_id=rec.app_id, access_token=str(token), issued_at_ns=now_ns, profile=rec.profile,
+                       refresh_token=rec.refresh_token, refresh_issued_at_ns=rec.refresh_issued_at_ns)  # fmt: skip
 
 
 def auth_check(rec: TokenRecord | None, now_ns: int, *, live_probe: bool = True, log_dir: str = "") -> str:

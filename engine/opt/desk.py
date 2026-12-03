@@ -10,6 +10,7 @@ proposal or a NO_TRADE report; triggers, the trend engine and Risk clearance are
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 from collections import deque
 from collections.abc import Sequence
@@ -391,6 +392,16 @@ class OptionsDesk:
             "straddle_em": straddle_em(legs, atm_k),
             "quality_flags": sorted({*chain.flags, *bflags}),
         }
+
+    def seed_oi_history(self, symbol: str, points: list[tuple[float, float]]) -> None:
+        """1-minute OI from the history API for minutes before the first chain poll (late start), so the
+        ΔOI window and OI age have no blank from the open."""
+        self.oi.seed(symbol, points)
+        if points and symbol not in self.oi_changed:
+            ordered = sorted(points)
+            for (_t0, a), (t1, b) in itertools.pairwise(ordered):
+                if a != b:
+                    self.oi_changed[symbol] = t1
 
     def _oi_age_min(self, chain: Chain, atm_k: float | None, step: float, now_ts: float) -> float | None:
         """Minutes since the OI of any leg within two strikes of ATM last changed (the exchange updates OI

@@ -69,6 +69,19 @@ def read_live_view(
     return dict(v)
 
 
+def seed_option_oi(opt: OptionsDesk, obj: Any) -> int:
+    """Feed one recorded ``option_candles`` response (1-minute history with OI) into the Options desk's
+    OI window. Returns the points seeded."""
+    if not isinstance(obj, Mapping) or not obj.get("symbol"):
+        return 0
+    resp = obj.get("resp")
+    rows = resp.get("candles") if isinstance(resp, Mapping) and resp.get("s") == "ok" else None
+    pts = [(float(c[0]), float(c[6])) for c in rows or [] if isinstance(c, list) and len(c) > 6 and c[6] is not None]
+    if pts:
+        opt.seed_oi_history(str(obj["symbol"]), pts)
+    return len(pts)
+
+
 def _ltpch(rec: Mapping[str, Any]) -> dict[str, float | None]:
     """Symbol → the feed's LTP change on the day (for the buildup column); not parsed into Leg."""
     out: dict[str, float | None] = {}
@@ -135,7 +148,7 @@ class LiveView:
         self.last_sr_bars = -1
         self.last_ns = 0
         self.records = 0
-        self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain", "candles")}
+        self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain", "candles", "option_candles")}
         self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
@@ -149,6 +162,9 @@ class LiveView:
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
+        for r in self.tails["option_candles"].poll(MAX_FRAMES):
+            if r.kind is Kind.JSON:
+                seed_option_oi(self.opt, r.json())
         for r in self.tails["candles"].poll(MAX_FRAMES):
             if r.kind is Kind.JSON:
                 self.xc.update(exchange_candles([r.json()]))

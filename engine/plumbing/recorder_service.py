@@ -35,7 +35,7 @@ from engine.plumbing.candle_poller import CandlePoller
 from engine.plumbing.chain_poller import ChainPoller
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
-from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check
+from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check, refresh_access
 from engine.plumbing.monitors import ClockSync
 from engine.plumbing.paths import recordings_dir, sdk_log_dir, state_dir, token_path
 from engine.plumbing.recorder import Recorder
@@ -87,7 +87,10 @@ class RecorderService:
     def wait_for_token(self, deadline: dt.time) -> TokenRecord:
         store = TokenStore(token_path(), self.secret)
         announced = False
+        refused_for: int | None = None  # issued_at of the record whose refresh Fyers refused (never retried)
         while not self.stop_flag.is_set():
+            rec = store.load()
+            refused_for = self._try_refresh(store, rec, refused_for)
             rec = store.load()
             try:
                 name = auth_check(rec, time.time_ns(), log_dir=self.log_dir)
@@ -102,6 +105,25 @@ class RecorderService:
                 raise AuthError("no valid Fyers token before the session closed")
             self.stop_flag.wait(TOKEN_POLL_SEC)
         raise AuthError("stopped while waiting for a token")
+
+    def _try_refresh(self, store: TokenStore, rec: TokenRecord | None, refused_for: int | None) -> int | None:
+        """After 06:30, an expired access token is renewed from the 15-day refresh token with the owner's
+        FYERS_PIN, so the feeds start before the pre-open without a morning sign-in. A refusal is logged
+        once and not retried for that record (a wrong PIN must not be hammered)."""
+        pin, secret = os.environ.get("FYERS_PIN"), os.environ.get("FYERS_SECRET_ID")
+        if rec is None or not rec.refresh_token or not pin or not secret:
+            return refused_for
+        if refused_for == rec.issued_at_ns or dt.datetime.now(IST) < rec.expires_at:
+            return refused_for
+        try:
+            new = refresh_access(rec, secret, pin)
+        except AuthError as exc:
+            log.error("Fyers token refresh refused, not retried (sign in at /fyers/login): %s", exc)
+            return rec.issued_at_ns
+        store.save(new)
+        log.info("Fyers access token renewed from the refresh token (valid to %s; refresh token to %s)",
+                 new.expires_at, new.refresh_expires_at)  # fmt: skip
+        return refused_for
 
     def load_master(self) -> SymbolMaster:
         insts = []
@@ -331,7 +353,30 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
     t_open = dt_combine(today, hours.open)
     t_end = dt_combine(today, hours.close) + 120
 
+    late = time.time() > t_open + 60  # started after the open (sign-in after 09:15): back-fill option OI
+    backfilled = False
+
+    def backfill_options() -> None:
+        """Late start only: one 1-minute history request (with OI) per leg of the first trade-expiry
+        chain, recorded in ``option_candles`` — the ΔOI window and OI age then reach back to the open."""
+        syms = list(svc.poller.primary_symbols) if svc.poller is not None else []
+        for sym in syms:
+            waited = 0.0
+            while not svc.budget.try_acquire(Category.DATA, Priority.HISTORY, time.monotonic()):
+                if svc.stop_flag.wait(0.5) or waited > 60:
+                    return
+                waited += 0.5
+            try:
+                resp = model.history({"symbol": sym, "resolution": "1", "date_format": "1", "oi_flag": "1",
+                                      "range_from": today.isoformat(), "range_to": today.isoformat()})  # fmt: skip
+            except Exception as exc:  # one leg missing is reported, never fatal
+                log.warning("option OI backfill %s: %r", sym, exc)
+                continue
+            recorder.json("option_candles", time.time_ns(), 0, {"symbol": sym, "resp": resp})
+        log.info("option OI back-filled for %d legs from the open", len(syms))
+
     def loop() -> None:
+        nonlocal backfilled
         poller = svc.candles
         first = True
         while not svc.stop_flag.is_set():
@@ -347,6 +392,12 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
                 except Exception as exc:  # a failed poll is skipped and counted, never fatal to the recorder
                     poller.stats["errors"] += 1
                     log.warning("candle poll: %r", exc)
+            if late and not backfilled and svc.poller is not None and svc.poller.primary_symbols:
+                backfilled = True
+                try:
+                    backfill_options()
+                except Exception as exc:
+                    log.warning("option OI backfill: %r", exc)
             nxt = (int(time.time() // 60) + 1) * 60 + CANDLE_LAG_SEC
             svc.stop_flag.wait(max(1.0, nxt - time.time()))
 
