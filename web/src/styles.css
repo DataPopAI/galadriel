@@ -303,3 +303,16 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .eod-chart .lvl.ib { stroke: #2dd4bf; stroke-dasharray: 8 3; stroke-opacity: 0.7; }
 .obl-rows.dense { font-size: 9.5px; } .obl-rows.dense .lb-q { font-size: 8.5px; } .obl-rows.dense .obl-tag { font-size: 8.5px; }
 .obl-rows.dense .obl-row { border-bottom-color: rgba(31,42,68,0.3); }
+
+/* AI agents panel (agents.runner via /api/agents) */
+.main-grid .network { overflow: auto; }
+.agents { font: 11px/1.35 system-ui, sans-serif; padding: 6px; color: #e5e7eb; border-bottom: 1px solid var(--line); }
+.agents .pos { color: #22c55e; }
+.agents .neg { color: #f87171; }
+.ag-head { margin-bottom: 4px; }
+.ag-briefs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px; }
+.ag-brief { border: 1px solid var(--line); border-left-width: 3px; padding: 3px 5px; min-width: 0; overflow-wrap: anywhere; }
+.ag-brief.long { border-left-color: #22c55e; }
+.ag-brief.short { border-left-color: #f87171; }
+.ag-brief.neutral { border-left-color: #9ca3af; }
+.ag-decision, .ag-pos { margin-top: 4px; }

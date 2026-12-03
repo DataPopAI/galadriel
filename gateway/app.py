@@ -311,6 +311,22 @@ async def api_command(request: Request) -> Response:
     return JSONResponse({"ok": True, "id": int(row[0]) if row else None})
 
 
+@app.get("/api/agents")
+def api_agents(request: Request) -> Response:
+    """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk
+    verdict, the PAPER position and today's trades, AI spend. Null when the service has not written today."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+
+    try:
+        body = json.loads((state_dir() / "agents" / "agents_view.json").read_text())
+        stale = (dt.datetime.now(IST) - dt.datetime.fromisoformat(str(body["ts"]))).total_seconds() > 30
+    except (OSError, ValueError, KeyError):
+        body, stale = None, True
+    return JSONResponse({"agents": body, "stale": stale}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/journal")
 def api_journal(request: Request) -> Response:
     """UI_SPEC §3: trades with event timelines, filters, per-mode cards (never summed), the goal line."""

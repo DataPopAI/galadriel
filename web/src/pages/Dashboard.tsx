@@ -1,5 +1,6 @@
 import type { Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
+import { AgentsPanel } from "../components/AgentsPanel";
 import { useEffect, useRef, useState } from "react";
 import { EodLadder } from "../eod/EodLadder";
 import { EodChart } from "../eod/EodChart";
@@ -209,8 +210,8 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
         <>
           <div>
             Profile vs prior: <b>{eod.ind_live.profile_vs_prior ?? "—"}</b> ·
-            auction {num(eod.ind_live.auction?.["auction_state"])} ·
-            maturity {num(eod.ind_live.auction?.["maturity"])}
+            auction {num(eod.ind_live.auction?.["auction_state"])} · maturity{" "}
+            {num(eod.ind_live.auction?.["maturity"])}
           </div>
           <div>
             ER {num(eod.ind_live.auction?.["er"])} · opening{" "}
@@ -383,6 +384,7 @@ export function Dashboard({
           <SessionCard eod={eod} />
         </div>
         <div className="card network">
+          <AgentsPanel />
           <AgentNetwork rung={eng?.rung ?? "STOPPED"} desks={eng?.desks} />
         </div>
       </div>

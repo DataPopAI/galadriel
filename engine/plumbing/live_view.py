@@ -35,6 +35,10 @@ from engine.plumbing.clock import IST
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
+from engine.strat.guards import candidates, conflicting_triggers
+from engine.strat.inputs import InputAssembler
+from engine.strat.ready import eligibility
+from engine.strat.registry import load_registry
 from shared.config import startup
 
 __all__ = ["LiveView", "live_view_path", "main", "read_live_view"]
@@ -47,6 +51,7 @@ CLOSE_GRACE_MIN = 15
 WAIT_SEC = 5.0
 MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
+STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
 
 
 def live_view_path() -> Path:
@@ -153,6 +158,52 @@ class LiveView:
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
         self.seq = 0
+        # option quotes from the data socket (symbol → ltp / bid / ask / age): PAPER fills and code stops read
+        # these, not the chain, which is seconds older
+        self.quotes: dict[str, dict[str, Any]] = {}
+        # strategy evaluation (Strategies desk code): the same registry, assembler and guards strat_replay runs
+        self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
+        self.asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), self.t_open, self.t_close)
+        self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
+        self.next_eval: int | None = None
+        self.strat: dict[str, Any] = {"eval_ts": None, "evaluations": 0, "eligible": [], "ineligible": {},
+                                      "candidates": [], "conflicts": []}  # fmt: skip
+        self.ob.bar_sinks.append(self._on_bar)
+
+    def _on_bar(self, b: Any) -> None:
+        t = self.ob.tick
+        p = (self.last_ind.get("profile") or {}).get("session") or {}
+        self.asm.on_bar({"open": b.open * t, "high": b.high * t, "low": b.low * t, "close": b.close * t,
+                         "delta": b.delta, "volume": b.volume}, p.get("vah"), p.get("val"))  # fmt: skip
+
+    def _evaluate(self, now_ns: int) -> None:
+        """Every ENTRY_EVAL_SEC inside the session: which strategies are eligible, which fired (numbers only;
+        deciding is the agents' job)."""
+        now = dt.datetime.fromtimestamp(now_ns / 1e9, tz=IST)
+        if not self.t_open <= now.time() <= self.t_close:
+            return
+        x = self.asm.assemble(now, self.last_ob, self.last_ind, self.opt_snap or None)
+        eligible, inelig = [], {}
+        for e in self.reg.entry_capable():
+            why = eligibility(e, x, self.cfg)
+            if why:
+                inelig[e.id] = why[0]
+            else:
+                eligible.append(e)
+        cs, _results = candidates(eligible, x, now.isoformat(timespec="seconds"))
+        res = conflicting_triggers(cs)
+        st = self.strat
+        st["eval_ts"] = now.isoformat(timespec="seconds")
+        st["evaluations"] += 1
+        st["eligible"] = [e.id for e in eligible]
+        st["ineligible"] = inelig
+        st["conflicts"] = (st["conflicts"] + list(res.log))[-20:]
+        for c in res.candidates:
+            st["candidates"].append({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction,
+                                     "relation": c.relation, "price": c.signal_price, "level": c.level_id,
+                                     "level_price": c.level_price, "target": c.target_price,
+                                     "agreeing": list(res.agreeing), "why": list(c.reasons)})  # fmt: skip
+        st["candidates"] = st["candidates"][-STRAT_KEEP:]
 
     # -- feeding ----------------------------------------------------------------------------------
     def poll(self) -> int:
@@ -202,6 +253,12 @@ class LiveView:
                     self.vwap_at[b.bar_ts] = v
                     self.sd_at[b.bar_ts] = sd_
             self.next_pub += self.pub_ns
+            self.asm.observe(self.last_ob)
+            if self.next_eval is None:
+                self.next_eval = ns - ns % self.eval_ns + self.eval_ns
+            if self.next_pub > self.next_eval:
+                self.next_eval += self.eval_ns
+                self._evaluate(self.next_pub - self.pub_ns)
         if stream == "chain":
             obj = rec.json()
             if isinstance(obj, Mapping) and "resp" in obj:
@@ -239,6 +296,12 @@ class LiveView:
                     self.opt.on_fut(float(ltp), ts)
                 elif sym and msg.get("bid_price") is not None:
                     self.opt.on_quote(str(sym), msg.get("bid_price"), msg.get("ask_price"), ts)
+                if sym and sym not in {self.spot_sym, self.ob.ticker}:
+                    q = self.quotes.setdefault(str(sym), {})
+                    for k_in, k_out in (("ltp", "ltp"), ("bid_price", "bid"), ("ask_price", "ask")):
+                        if msg.get(k_in) is not None:
+                            q[k_out] = float(msg[k_in])
+                    q["ns"] = rec.local_ns
             if isinstance(msg, dict) and msg.get("symbol") == self.ob.ticker:
                 self.ind.on_feed(msg.get("avg_trade_price"), msg.get("vol_traded_today"), rec.exch_ns or rec.local_ns)
                 self.ob.on_quote(msg, rec.local_ns, rec.exch_ns)
@@ -494,7 +557,7 @@ class LiveView:
                 "rows": [{"expiry": None if ch.expiry is None else ch.expiry.isoformat(), "strike": g.strike,
                           "type": g.kind, "ltp": g.ltp, "bid": g.bid, "ask": g.ask, "volume": g.volume, "oi": g.oi,
                           "oi_change": g.oich, "iv": g.iv, "delta": g.delta, "gamma": g.gamma, "theta": g.theta,
-                          "vega": g.vega, "ltp_ch": lc.get(g.symbol)}
+                          "vega": g.vega, "ltp_ch": lc.get(g.symbol), "symbol": g.symbol}
                          for g in sorted(ch.legs, key=lambda x: (x.strike, x.kind))],
                 "expiry": None if ch.expiry is None else ch.expiry.isoformat(),
                 "expiries": self._expiry_tables(ch.expiries),
@@ -556,6 +619,9 @@ class LiveView:
             ],
             "history": hist,
             "sr": self.sr,
+            "strategies": self.strat,
+            "quotes": {k: {**{kk: v for kk, v in q.items() if kk != "ns"}, "ts": _iso(int(q["ns"]))}
+                       for k, q in self.quotes.items() if "ns" in q},
             "display": {
                 "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),

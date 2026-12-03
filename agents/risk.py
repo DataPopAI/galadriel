@@ -1,0 +1,247 @@
+"""Step 4: risk code. Checks every agent decision against the owner's limits, sizes it with the AFFORD
+policy (``engine.risk.sizing.size_afford``), fills it on PAPER and places the stop at once; then, every second,
+enforces the stop, the target, the hard-flat time and the daily loss limit — no model involved.
+
+PAPER only: a buy fills at the live ask, a sell at the live bid (the conservative side of the spread).
+State (capital, period P&L, the open position, today's trades) persists in ``paper_book.json``; every fill
+and every decision is appended to ``agents_journal.jsonl``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from agents.settings import Settings
+from engine.opt.economics import CostSchedule, round_trip_cost
+from engine.risk.sizing import Multipliers, Room, size_afford
+
+__all__ = ["PaperBook", "Quote", "RiskGuard", "Verdict", "quote_for"]
+
+
+@dataclass(frozen=True)
+class Quote:
+    symbol: str
+    strike: float
+    side: str
+    bid: float | None
+    ask: float | None
+    ltp: float | None
+    age_sec: float | None
+    delta: float | None = None
+
+
+@dataclass(frozen=True)
+class Verdict:
+    ok: bool
+    reason: str
+    lots: int = 0
+    entry: float | None = None
+    stop: float | None = None
+    target: float | None = None
+    detail: Mapping[str, Any] | None = None
+
+
+def _t(x: str) -> dt.time:
+    return dt.time.fromisoformat(str(x))
+
+
+def quote_for(view: Mapping[str, Any], side: str, strike: float, now: dt.datetime) -> Quote | None:
+    """The trade-expiry leg ``strike``/``side`` with its freshest quote (data socket first, chain second)."""
+    opt = view.get("options") or {}
+    for r in opt.get("rows") or []:
+        if r.get("type") != side or r.get("strike") is None or abs(float(r["strike"]) - strike) > 1e-6:
+            continue
+        sym = str(r.get("symbol") or "")
+        q = (view.get("quotes") or {}).get(sym) or {}
+        src_ts = q.get("ts") if q else opt.get("snapshot_ts")
+        age = None
+        if src_ts:
+            try:
+                age = (now - dt.datetime.fromisoformat(str(src_ts))).total_seconds()
+            except ValueError:
+                age = None
+
+        px = {k: q.get(k) if q.get(k) is not None else r.get(k) for k in ("bid", "ask", "ltp")}
+        bid, ask, ltp = (None if (x := px[k]) is None else float(x) for k in ("bid", "ask", "ltp"))
+        return Quote(sym, float(r["strike"]), side, bid, ask, ltp, age,
+                     None if r.get("delta") is None else float(r["delta"]))  # fmt: skip
+    return None
+
+
+class PaperBook:
+    def __init__(self, path: Path, journal: Path, capital: float):
+        self.path, self.journal = path, journal
+        self.st: dict[str, Any] = {"capital": capital, "peak": capital, "day": "", "week": "", "month": "",
+                                   "pnl_day": 0.0, "pnl_week": 0.0, "pnl_month": 0.0, "open_day": capital,
+                                   "open_week": capital, "open_month": capital, "position": None,
+                                   "trades_today": []}  # fmt: skip
+        with contextlib.suppress(OSError, ValueError):
+            self.st.update(json.loads(path.read_text()))
+
+    def roll(self, now: dt.datetime) -> None:
+        d, w, m = now.date().isoformat(), f"{now.isocalendar()[0]}-W{now.isocalendar()[1]:02d}", now.strftime("%Y-%m")
+        cap = float(self.st["capital"])
+        if self.st["month"] != m:
+            self.st.update(month=m, pnl_month=0.0, open_month=cap)
+        if self.st["week"] != w:
+            self.st.update(week=w, pnl_week=0.0, open_week=cap)
+        if self.st["day"] != d:
+            self.st.update(day=d, pnl_day=0.0, open_day=cap, trades_today=[])
+
+    @property
+    def position(self) -> dict[str, Any] | None:
+        return self.st.get("position")
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.st, default=str))
+        os.replace(tmp, self.path)
+
+    def log(self, row: Mapping[str, Any]) -> None:
+        with self.journal.open("a") as f:
+            f.write(json.dumps(row, default=str) + "\n")
+
+    def open(self, now: dt.datetime, q: Quote, v: Verdict, decision: Mapping[str, Any], lot: int) -> dict[str, Any]:
+        assert v.entry is not None
+        assert v.stop is not None
+        assert v.target is not None
+        pos = {"symbol": q.symbol, "side": q.side, "strike": q.strike, "lots": v.lots, "units": v.lots * lot,
+               "entry": v.entry, "stop": v.stop, "target": v.target, "opened": now.isoformat(timespec="seconds"),
+               "thesis": decision.get("thesis"), "invalidation": decision.get("underlying_invalidation"),
+               "confidence": decision.get("confidence"), "desks": decision.get("desks_agreeing"),
+               "mark": v.entry, "unrealized": 0.0}  # fmt: skip
+        self.st["position"] = pos
+        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
+        self.save()
+        return pos
+
+    def close(self, now: dt.datetime, price: float, reason: str, cost: float) -> dict[str, Any]:
+        pos = self.st["position"]
+        assert pos is not None
+        gross = (price - float(pos["entry"])) * int(pos["units"])
+        pnl = gross - cost
+        for k in ("pnl_day", "pnl_week", "pnl_month"):
+            self.st[k] = float(self.st[k]) + pnl
+        self.st["capital"] = float(self.st["capital"]) + pnl
+        self.st["peak"] = max(float(self.st["peak"]), float(self.st["capital"]))
+        held = (now - dt.datetime.fromisoformat(str(pos["opened"]))).total_seconds() / 60
+        trade = {"side": pos["side"], "strike": pos["strike"], "lots": pos["lots"], "entry": pos["entry"],
+                 "exit": price, "pnl": round(pnl, 2), "costs": round(cost, 2), "reason": reason,
+                 "opened": pos["opened"], "closed": now.isoformat(timespec="seconds"), "held_min": round(held, 1),
+                 "thesis": pos.get("thesis")}  # fmt: skip
+        self.st["trades_today"] = [*self.st["trades_today"], trade]
+        self.st["position"] = None
+        self.log({"ts": trade["closed"], "event": "FILL_SELL", "mode": "PAPER", "symbol": pos["symbol"], **trade})
+        self.save()
+        return trade
+
+
+class RiskGuard:
+    def __init__(self, cfg: Any, s: Settings, lot: int):
+        self.cfg, self.s, self.lot = cfg, s, lot
+        o = cfg.opt
+        self.cost = CostSchedule(*(float(getattr(o, k)) for k in (
+            "COST_BROKERAGE_PER_ORDER", "COST_STT_SELL_FRAC", "COST_EXCH_TXN_FRAC", "COST_CLEARING_FRAC",
+            "COST_SEBI_FRAC", "COST_IPFT_FRAC", "COST_GST_FRAC", "COST_STAMP_BUY_FRAC")))  # fmt: skip
+
+    def costs(self, entry: float, exit_: float, units: int, spread: float) -> float:
+        return round_trip_cost(entry, exit_, units, spread / 2, self.cost)
+
+    def window(self, now: dt.datetime, t_open: dt.time, t_close: dt.time) -> str | None:
+        """Entry window: not in the first OPEN_BLACKOUT_MIN, not in the last CLOSE_BLACKOUT_MIN, before hard flat."""
+        e, r = self.cfg.exe, self.cfg.risk
+        o = dt.datetime.combine(now.date(), t_open, now.tzinfo) + dt.timedelta(minutes=int(e.OPEN_BLACKOUT_MIN))
+        c = dt.datetime.combine(now.date(), t_close, now.tzinfo) - dt.timedelta(minutes=int(r.CLOSE_BLACKOUT_MIN))
+        if now < o:
+            return "OPEN_BLACKOUT"
+        if now >= c or now.time() >= _t(e.HARD_FLAT_TIME):
+            return "CLOSE_BLACKOUT"
+        return None
+
+    def rooms(self, book: PaperBook) -> Room:
+        r, st = self.cfg.risk, book.st
+
+        def room(pct: float, open_: float, pnl: float) -> float:
+            return max(0.0, pct * open_ + min(0.0, pnl))
+
+        dd = float(st["peak"]) - float(st["capital"])
+        return Room(daily=room(float(r.DAILY_LOSS_PCT), float(st["open_day"]), float(st["pnl_day"])),
+                    weekly=room(float(r.WEEKLY_LOSS_PCT), float(st["open_week"]), float(st["pnl_week"])),
+                    monthly=room(float(r.MONTHLY_LOSS_PCT), float(st["open_month"]), float(st["pnl_month"])),
+                    drawdown=max(0.0, float(r.MAX_TOLERABLE_DD) * float(st["peak"]) - dd))  # fmt: skip
+
+    def daily_breached(self, book: PaperBook, unrealized: float = 0.0) -> bool:
+        st = book.st
+        return float(st["pnl_day"]) + unrealized <= -float(self.cfg.risk.DAILY_LOSS_PCT) * float(st["open_day"])
+
+    def check_entry(  # noqa: PLR0917
+        self, d: Mapping[str, Any], q: Quote | None, book: PaperBook, now: dt.datetime, t_open: dt.time,
+        t_close: dt.time, armed: bool,
+    ) -> Verdict:  # fmt: skip
+        if not armed:
+            return Verdict(False, "TRADING_STOPPED")
+        if book.position is not None:
+            return Verdict(False, "POSITION_OPEN")
+        w = self.window(now, t_open, t_close)
+        if w:
+            return Verdict(False, w)
+        if len(book.st["trades_today"]) >= self.s.max_trades_day:
+            return Verdict(False, "MAX_TRADES_DAY")
+        if self.daily_breached(book):
+            return Verdict(False, "DAILY_LOSS_LIMIT")
+        if float(d.get("confidence") or 0) < self.s.min_confidence:
+            return Verdict(False, "LOW_CONFIDENCE")
+        if q is None:
+            return Verdict(False, "STRIKE_NOT_IN_CHAIN")
+        if q.bid is None or q.ask is None or q.ask <= 0 or q.bid <= 0:
+            return Verdict(False, "NO_QUOTE")
+        if q.age_sec is None or q.age_sec > self.s.quote_max_age_sec:
+            return Verdict(False, "STALE_QUOTE")
+        spread = q.ask - q.bid
+        if spread / q.ask > self.s.max_spread_frac:
+            return Verdict(False, "SPREAD_TOO_WIDE")
+        entry, stop, target = q.ask, float(d["stop_premium"]), float(d["target_premium"])
+        if not entry * (1 - self.s.max_stop_frac) <= stop <= entry * (1 - self.s.min_stop_frac):
+            return Verdict(False, "STOP_OUT_OF_RANGE", detail={"entry": entry, "stop": stop})
+        if target <= entry + spread:
+            return Verdict(False, "TARGET_BELOW_ENTRY", detail={"entry": entry, "target": target})
+        units = self.lot
+        req = {"premium_per_lot": entry * units, "risk_per_lot": (entry - stop) * units,
+               "round_trip_cost_per_lot": self.costs(entry, stop, units, spread)}  # fmt: skip
+        cap = float(book.st["capital"])
+        res = size_afford(req, Multipliers(), self.rooms(book), cap, cap, 0, self.lot, self.cfg)
+        lots = res.lots if d.get("lots") is None else min(res.lots, int(d["lots"]))
+        if lots < 1:
+            return Verdict(False, res.reason, detail={"message": res.message, **res.steps})
+        return Verdict(True, "APPROVED", lots, entry, stop, target, detail={"binding": res.binding, **res.steps})
+
+    def check_stop_change(self, new_stop: float, pos: Mapping[str, Any], q: Quote | None) -> Verdict:
+        if new_stop <= float(pos["stop"]):
+            return Verdict(False, "STOP_ONLY_TIGHTENS")
+        if q is not None and q.bid is not None and new_stop >= q.bid:
+            return Verdict(False, "STOP_ABOVE_BID")
+        return Verdict(True, "APPROVED", stop=new_stop)
+
+    def manage(self, book: PaperBook, q: Quote | None, now: dt.datetime) -> tuple[str, float] | None:
+        """The every-second code guard on an open position: returns (reason, exit price) when it must close."""
+        pos = book.position
+        if pos is None or q is None or q.bid is None:
+            return None
+        pos["mark"] = q.bid
+        pos["unrealized"] = round((q.bid - float(pos["entry"])) * int(pos["units"]), 2)
+        if now.time() >= _t(self.cfg.exe.HARD_FLAT_TIME):
+            return "HARD_FLAT", q.bid
+        if q.bid <= float(pos["stop"]):
+            return "STOP", q.bid
+        if q.bid >= float(pos["target"]):
+            return "TARGET", q.bid
+        if self.daily_breached(book, float(pos["unrealized"])):
+            return "DAILY_LOSS_LIMIT", q.bid
+        return None

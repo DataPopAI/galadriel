@@ -17,10 +17,10 @@ install -m 644 "$REPO"/ops/systemd/galadriel-*.service "$REPO"/ops/systemd/galad
 install -m 644 "$REPO"/ops/caddy/Caddyfile /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile >/dev/null
 systemctl daemon-reload
-systemctl enable --now galadriel-gateway.service galadriel-recorder.timer galadriel-postsession.timer galadriel-live.timer galadriel-token.timer
+systemctl enable --now galadriel-gateway.service galadriel-recorder.timer galadriel-postsession.timer galadriel-live.timer galadriel-token.timer galadriel-agents.timer
 systemctl restart galadriel-gateway.service
 # a deploy during a session (FORCE_DEPLOY) restarts the live view on the new code; it catches up from the recording
-if (( now >= 850 && now < 1545 )); then systemctl restart galadriel-live.service; fi
+if (( now >= 850 && now < 1545 )); then systemctl restart galadriel-live.service galadriel-agents.service; fi
 systemctl reload caddy
 echo "deployed $(sudo -u galadriel git -C $REPO log --oneline -1)"
 exit 0

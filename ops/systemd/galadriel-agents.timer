@@ -1,0 +1,11 @@
+# Weekdays 08:56 IST, after the live view (08:55). The service exits 16 minutes after the close.
+[Unit]
+Description=Start the Galadriel AI agents before the open
+
+[Timer]
+OnCalendar=Mon..Fri 08:56 Asia/Kolkata
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

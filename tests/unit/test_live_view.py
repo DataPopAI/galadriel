@@ -73,6 +73,13 @@ def test_live_view_follows_a_growing_recording(tmp_path: Path) -> None:
     assert "imbalance" in ob
     assert "magnets" in ob
     assert second["history"] == []
+    # the Strategies desk's code runs live: every ENTRY_EVAL_SEC inside the session
+    st = second["strategies"]
+    assert st["evaluations"] > 0
+    assert st["eval_ts"] is not None
+    assert isinstance(st["eligible"], list)
+    assert isinstance(st["candidates"], list)
+    assert isinstance(second["quotes"], dict)
     assert isinstance(second["sr"], list)
     rec.close()
 

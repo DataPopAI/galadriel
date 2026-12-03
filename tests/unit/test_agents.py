@@ -1,0 +1,228 @@
+"""The AI agent layer with a fake model: briefs, the Execution decision, the risk code, PAPER fills, stops."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from agents.briefs import validate_brief
+from agents.execution import validate_decision
+from agents.facts import desk_facts, five_min_bars
+from agents.llm import CostMeter, FakeClient, LlmGate, XaiClient, cost_usd
+from agents.risk import PaperBook, quote_for
+from agents.runner import AgentRuntime
+from agents.settings import Settings
+from engine.plumbing.clock import IST
+from shared.config import startup
+
+CFG = startup()
+NOW = dt.datetime(2026, 12, 4, 11, 0, 0, tzinfo=IST)
+SYM = "NSE:NIFTY26D0825500CE"
+
+
+def view(now: dt.datetime = NOW, bid: float = 100.0, ask: float = 101.0) -> dict[str, Any]:
+    bars = []
+    t0 = now.replace(hour=10, minute=30)
+    for i in range(30):
+        t = t0 + dt.timedelta(minutes=i)
+        bars.append({"t": t.isoformat(), "o": 25500 + i, "h": 25503 + i, "l": 25498 + i, "c": 25501 + i,
+                     "v": 1000.0, "delta": 50.0, "forming": i == 29})  # fmt: skip
+    rows = []
+    for k in (25400, 25450, 25500, 25550, 25600):
+        for typ in ("CE", "PE"):
+            sym = SYM if (k, typ) == (25500, "CE") else f"NSE:X{k}{typ}"
+            rows.append({"strike": k, "type": typ, "symbol": sym, "ltp": 100.5, "bid": 99.0, "ask": 102.0,
+                         "oi": 1e6, "oi_change": 1e4, "iv": 14.0, "delta": 0.5 if typ == "CE" else -0.5})  # fmt: skip
+    return {
+        "live": {"ts": now.isoformat(), "price": 25530.0},
+        "bars": bars,
+        "orderbook": {"last_price": 25530.0, "best_bid": 25529.9, "best_ask": 25530.0, "imbalance": {"I5": 0.3},
+                      "cvd": {"session": 1200.0, "slope": 3.0}, "per_row": [], "absorption": [
+                          {"side": "BID", "price": 25525.0, "ts": 1}]},
+        "indicators": {"vwap": 25510.0, "poc": 25505.0},
+        "ind_live": {"vwap": {"value": 25510.0, "band_state": "ABOVE_1SD"}},
+        "options": {"snapshot_ts": now.isoformat(), "spot": 25480.0, "desk": {"atm_strike": 25500, "iv_atm": 14.0},
+                    "rows": rows},
+        "quotes": {SYM: {"ltp": (bid + ask) / 2, "bid": bid, "ask": ask,
+                         "ts": (now - dt.timedelta(seconds=1)).isoformat()}},
+        "strategies": {"eval_ts": now.isoformat(), "eligible": ["sweep_reversal"], "candidates": [
+            {"ts": (now - dt.timedelta(seconds=30)).isoformat(), "strategy": "sweep_reversal", "dir": "LONG",
+             "price": 25528.0, "target": 25560.0, "why": ["swept 25520"]}], "ineligible": {"x": "OPEN_BLACKOUT"}},
+        "previous": [{"session_date": "2026-12-03", "high": 25600.0, "low": 25400.0}],
+    }  # fmt: skip
+
+
+def brief_reply(_m: str, system: str, _u: str) -> dict[str, Any]:
+    if "EXECUTION AGENT" in system:
+        return {"action": "ENTER", "side": "CE", "strike": 25500, "lots": 3, "stop_premium": 80.0,
+                "target_premium": 140.0, "confidence": 0.7, "thesis": "buyers defend 25525",
+                "desks_agreeing": ["orderbook", "strategies"]}  # fmt: skip
+    return {"bias": "LONG", "conviction": 0.7, "key_levels": [{"price": 25525, "kind": "support", "why": "absorbed"}],
+            "changed": "x", "warnings": [], "note": "up"}  # fmt: skip
+
+
+def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0) -> AgentRuntime:
+    s = Settings()
+    gate = LlmGate(FakeClient(responder), CostMeter(tmp_path / "spend.json", budget, 50.0), tmp_path / "calls.jsonl")
+    book = PaperBook(tmp_path / "book.json", tmp_path / "journal.jsonl", float(CFG.risk.PAPER_CAPITAL))
+    rt = AgentRuntime(CFG, s, gate, book)
+    rt.armed = True
+    rt.view = view()
+    return rt
+
+
+def test_facts_are_compact_and_5m_only() -> None:
+    v = view()
+    f = desk_facts("indicators", v, NOW)
+    assert len(f["bars_5m"]) <= 6
+    assert all(b["t"].endswith(("0", "5")) for b in f["bars_5m"])
+    assert len(five_min_bars(v["bars"], 100)) == 6  # 29 closed minutes from 10:30 → 6 five-minute bars
+    s = desk_facts("strategies", v, NOW)
+    assert s["candidates_10m"][0]["strategy"] == "sweep_reversal"
+    o = desk_facts("options", v, NOW)
+    ce = next(r for r in o["near_atm"] if r["symbol"] == SYM)
+    assert ce["bid"] == 100.0  # the data socket's live quote wins over the chain
+    assert len(json.dumps(desk_facts("orderbook", v, NOW))) < 4000
+
+
+def test_brief_validation_clips_and_drops_far_levels() -> None:
+    b = validate_brief(
+        "orderbook",
+        "t",
+        {
+            "bias": "long",
+            "conviction": 3,
+            "key_levels": [{"price": 25525, "kind": "support"}, {"price": 30000, "kind": "magnet"}],
+            "warnings": ["w"],
+        },
+        {"a": 1},
+        25530.0,
+    )
+    assert b["bias"] == "LONG"
+    assert b["conviction"] == 1.0
+    assert [lv["price"] for lv in b["key_levels"]] == [25525.0]
+    assert b["facts"] == {"a": 1}
+    bad = validate_brief("orderbook", "t", {"bias": "UP"}, {}, 25530.0)
+    assert bad["bias"] == "NEUTRAL"
+    assert bad["conviction"] == 0.0
+    assert not bad["valid"]
+
+
+def test_decision_validation_never_enters_on_malformed() -> None:
+    assert validate_decision({"action": "ENTER", "side": "CE"}, False)["action"] == "STAND_ASIDE"
+    assert validate_decision({"action": "BUY"}, False)["action"] == "STAND_ASIDE"
+    assert validate_decision({"action": "ENTER", "side": "CE", "strike": 1, "stop_premium": 1,
+                              "target_premium": 2}, True)["action"] == "HOLD"  # fmt: skip
+    assert validate_decision({"action": "EXIT"}, False)["action"] == "STAND_ASIDE"
+
+
+def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    assert set(rt.desks) == {"orderbook", "indicators", "options", "strategies", "memory"}
+    assert all(a.brief and a.brief["valid"] for a in rt.desks.values())
+    rt.tick(NOW)
+    pos = rt.book.position
+    assert pos is not None, rt.recent
+    assert pos["entry"] == 101.0
+    assert pos["stop"] == 80.0
+    assert pos["side"] == "CE"
+    # AFFORD: 0.9 × 50,000 / (101 × 65) = 6 lots by cash; risk (21 × 65 + costs) ≤ 5,000 → 3; agent asked 3
+    assert pos["lots"] == 3
+    # the code stop: bid falls through 80 → closed at the bid, no model involved
+    rt.view = view(NOW + dt.timedelta(seconds=30), bid=79.0, ask=80.0)
+    rt.tick(NOW + dt.timedelta(seconds=30))
+    assert rt.book.position is None
+    t = rt.book.st["trades_today"][-1]
+    assert t["reason"] == "STOP"
+    assert t["exit"] == 79.0
+    assert t["pnl"] < 0
+    rows = [json.loads(x) for x in (tmp_path / "journal.jsonl").read_text().splitlines()]
+    assert [r["event"] for r in rows if r["event"].startswith("FILL")] == ["FILL_BUY", "FILL_SELL"]
+
+
+def test_risk_refusals(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    g, book = rt.guard, rt.book
+    d = {"action": "ENTER", "side": "CE", "strike": 25500, "stop_premium": 80.0, "target_premium": 140.0,
+         "confidence": 0.7, "lots": None}  # fmt: skip
+    q = quote_for(rt.view or {}, "CE", 25500, NOW)
+    assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, armed=False).reason == "TRADING_STOPPED"
+    early = NOW.replace(hour=9, minute=25)
+    assert g.check_entry(d, q, book, early, rt.t_open, rt.t_close, armed=True).reason == "OPEN_BLACKOUT"
+    late = NOW.replace(hour=15, minute=15)
+    assert g.check_entry(d, q, book, late, rt.t_open, rt.t_close, armed=True).reason == "CLOSE_BLACKOUT"
+    assert g.check_entry({**d, "confidence": 0.3}, q, book, NOW, rt.t_open, rt.t_close, True).reason == "LOW_CONFIDENCE"
+    assert (
+        g.check_entry({**d, "stop_premium": 100.5}, q, book, NOW, rt.t_open, rt.t_close, True).reason
+        == "STOP_OUT_OF_RANGE"
+    )
+    stale = quote_for(view(), "CE", 25500, NOW + dt.timedelta(seconds=60))
+    assert g.check_entry(d, stale, book, NOW, rt.t_open, rt.t_close, True).reason == "STALE_QUOTE"
+    wide = quote_for(view(bid=90.0, ask=101.0), "CE", 25500, NOW)
+    assert g.check_entry(d, wide, book, NOW, rt.t_open, rt.t_close, True).reason == "SPREAD_TOO_WIDE"
+    book.st["pnl_day"] = -0.15 * float(book.st["open_day"])
+    book.st["day"] = NOW.date().isoformat()
+    assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, True).reason == "DAILY_LOSS_LIMIT"
+
+
+def test_hard_flat_and_target(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    rt.tick(NOW)
+    assert rt.book.position is not None
+    t = NOW.replace(hour=15, minute=29, second=1)
+    rt.view = view(t, bid=110.0, ask=111.0)
+    rt.tick(t)
+    assert rt.book.st["trades_today"][-1]["reason"] == "HARD_FLAT"
+
+
+def test_stopped_means_no_model_calls(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.armed = False
+    rt.think(NOW)
+    assert isinstance(rt.gate.client, FakeClient)
+    assert rt.gate.client.calls == []
+
+
+def test_budget_cap_blocks_calls(tmp_path: Path) -> None:
+    rt = runtime(tmp_path, budget=0.0)
+    rt.think(NOW)
+    rt.tick(NOW)
+    assert rt.book.position is None
+    assert all(a.brief and a.brief["bias"] == "NEUTRAL" for a in rt.desks.values())
+    assert rt.gate.last_error == "DAILY_AI_BUDGET"
+
+
+def test_desks_rebrief_only_when_due(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    assert isinstance(rt.gate.client, FakeClient)
+    n = len(rt.gate.client.calls)
+    rt.think(NOW + dt.timedelta(seconds=20))  # inside brief_min_gap_sec and exec_min_gap_sec
+    assert len(rt.gate.client.calls) == n
+
+
+def test_xai_client_request_shape() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(req.content))
+        seen["auth"] = req.headers["Authorization"]
+        return httpx.Response(200, json={"model": "grok-4.3", "choices": [{"message": {"content": '{"bias":"LONG"}'}}],
+                                         "usage": {"prompt_tokens": 1000, "completion_tokens": 50,
+                                                   "prompt_tokens_details": {"cached_tokens": 800}}})  # fmt: skip
+
+    c = XaiClient("k", "https://api.x.ai/v1", 5.0, transport=httpx.MockTransport(handler))
+    r = c.chat("grok-4.3", "sys", "usr", reasoning="none", max_tokens=100)
+    assert r.obj == {"bias": "LONG"}
+    assert r.cached_tokens == 800
+    assert seen["response_format"] == {"type": "json_object"}
+    assert seen["reasoning_effort"] == "none"
+    assert seen["auth"] == "Bearer k"
+    assert cost_usd("grok-4.3", 1000, 800, 50) == pytest.approx((200 * 1.25 + 800 * 0.2 + 50 * 2.5) / 1e6)

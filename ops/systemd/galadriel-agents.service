@@ -1,0 +1,26 @@
+# AI agent layer (owner design 2026-12-03 23:40): five desk agents brief the Execution agent, which decides;
+# risk code checks every decision, fills it on PAPER and enforces stop / target / hard flat every second.
+# Reads the live view; trades only after START (newest START/STOP in engine_commands). PAPER only.
+# Needs XAI_API_KEY in /etc/galadriel/env (without it no model is asked and no entry is made).
+[Unit]
+Description=Galadriel AI agents (PAPER)
+After=network-online.target galadriel-live.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m agents.runner
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel
