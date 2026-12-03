@@ -103,6 +103,7 @@ class OptionsDesk:
             float(o.COST_STAMP_BUY_FRAC),
         )
         self.spot: float | None = None
+        self.smile_unfit: bool | None = None  # §4.12, set on every chain
         self.fut: float | None = None
         self.identity = "PENDING"
         self.identity_expiry: dt.date | None = None
@@ -180,13 +181,14 @@ class OptionsDesk:
         self.iv_atm = self.iv_ewma.update("__ATM_PARITY__", raw, now_ts)  # §5.1: EWMA-smoothed
         if self.spike is not None:
             self.spike.add(now_ts, self.iv_atm)
-        fit, _flags = fit_smile(
+        fit, smile_flags = fit_smile(
             chain.legs,
             None if self.parity is None else self.parity.forward,
             int(o.SMILE_MIN_STRIKES),
             float(o.SMILE_MAX_RMSE),
             float(o.PCP_IV_TOL),
         )
+        self.smile_unfit = fit is None or "SMILE_UNFIT" in smile_flags
         outliers: set[str] = set()
         if fit is not None:
             self.smile.update(fit.z, now_ts)
@@ -355,6 +357,7 @@ class OptionsDesk:
             "parity_forward": None if self.parity is None else self.parity.forward,
             "atm_strike": atm_k,
             "oi_age_min": self._oi_age_min(chain, atm_k, step, now_ts),
+            "smile_unfit": self.smile_unfit,
             "iv_atm": self.iv_atm,
             "filter": None
             if self.filtered is None

@@ -10,8 +10,9 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * entry premium: the live ask;
 * invalidation (index points): the signal's level ∓ ``STOP_BUFFER_PTS`` (beyond the level the thesis is wrong);
   with no level, the signal price ∓ min_target_pts / 2;
-* stop premium ≈ ask − |delta| × points to the invalidation (clamped to 5–50 % below the ask, the risk code's
-  range); target premium ≈ ask + |delta| × max(min_target_pts, points to the thesis target);
+* stop premium ≈ ask − |delta| × points to the invalidation, clamped to 5 % … opt.PREMIUM_STOP_PCT below
+  the ask (the risk code's range); target premium ≈ ask + |delta| × max(min_target_pts, points to target);
+* blocked when the spread is over opt.SPREAD_HARD_MAX or reward/risk is under risk.MIN_RR;
 * reward/risk on premium, and the minimum-target premium that counts as "paid" for the time stop.
 
 Delta-only estimates (gamma helps a long option, theta hurts it): they are starting points the agent may
@@ -33,7 +34,7 @@ __all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "trade_plans"]
 CANDIDATE_MAX_AGE_SEC = 600.0
 STOP_BUFFER_PTS = 5.0
 DELTA_FLOOR = 0.35
-MIN_STOP_FRAC, MAX_STOP_FRAC = 0.05, 0.50
+MIN_STOP_FRAC = 0.05
 
 
 def _f(x: Any) -> float | None:
@@ -125,8 +126,9 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             plans.append(plan)
             continue
         ask, bid, d = float(leg["ask"]), float(leg["bid"]), abs(float(leg["delta"]))
+        max_stop = float(cfg.opt.PREMIUM_STOP_PCT)  # the premium backstop (Options §9.2)
         stop = ask - d * stop_pts
-        stop = min(ask * (1 - MIN_STOP_FRAC), max(ask * (1 - MAX_STOP_FRAC), stop))
+        stop = min(ask * (1 - MIN_STOP_FRAC), max(ask * (1 - max_stop), stop))
         target = ask + d * tgt_pts
         plan.update({
             "strike": leg["strike"], "symbol": leg.get("symbol"), "delta": round(d, 3), "bid": bid, "ask": ask,
@@ -135,5 +137,9 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             "paid_premium": round(ask + d * min_t, 2),
             "reward_risk": round((target - ask) / (ask - stop), 2) if ask > stop else None,
         })  # fmt: skip
+        if (ask - bid) / ask > float(cfg.opt.SPREAD_HARD_MAX):
+            plan["blocked"] = "SPREAD_TOO_WIDE"
+        elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):
+            plan["blocked"] = "REWARD_RISK_BELOW_MIN_RR"
         plans.append(plan)
     return plans

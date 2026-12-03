@@ -16,6 +16,8 @@ in a hard data-quality test the flag is **raised** — a test that cannot be eva
 
 from __future__ import annotations
 
+import collections
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Callable, Mapping
@@ -224,6 +226,8 @@ class OrderbookDesk:
         # §5.2 CVD divergence: (high, low, session CVD at close) per completed 1-minute bar
         self.div_bars: list[tuple[float, float, int]] = []
         self.cvd_div: str | None = None
+        # §8.2 persistence samples per magnet side and row: (ns, scored ≥ PERSIST_MIN_SCORE)
+        self.persist: dict[str, dict[int, collections.deque[tuple[int, bool]]]] = {}
         self.last_detections: BarDetections | None = None
         self.flags_latched: set[str] = set()
         self.last_print: Print | None = None
@@ -767,8 +771,8 @@ class OrderbookDesk:
                 lo = r.bucket * self.tick if book_side == "BID" else r.bucket * self.tick - bw
                 vol = None if p is None else p.row_volume(lo, lo + bw)
                 poc_hvn = None if p is None else p.row_is_poc_or_hvn(lo, lo + bw)
-                # persistence needs PERSIST_MIN_SCORE (SPEC_GAP)
                 cands.append(MagnetCandidate(r.bucket, float(r.sum_qty), vol, poc_hvn, None, f"{book_side}_LIQ"))
+            cands = self._with_persistence(side, cands, w, now_ns)
             scored = [(c, magnet_score(c, cands, w)) for c in cands]
             sel = self.magnets[side].select(
                 scored, last_t, round(float(ob.MAGNET_MIN_DIST) / self.tick), min_score, now_ns
@@ -781,6 +785,38 @@ class OrderbookDesk:
                     "degraded": not prof_ok,
                 }
         return out
+
+    def _with_persistence(
+        self, side: str, cands: list[MagnetCandidate], w: Mapping[str, float], now_ns: int
+    ) -> list[MagnetCandidate]:
+        """§8.2 persistence(L): the share of the last PERSIST_WINDOW_SEC (one sample per publish) in which the
+        row's score without the persistence term, rescaled to 0-1, stayed ≥ PERSIST_MIN_SCORE."""
+        ob = self.cfg.ob
+        thr, win = ob.PERSIST_MIN_SCORE, ob.PERSIST_WINDOW_SEC
+        if thr is None or win is None:
+            return cands
+        base_w = {**w, "w4": 0.0}
+        tot = sum(v for k, v in base_w.items() if k != "w4") or 1.0
+        hist = self.persist.setdefault(side, {})
+        cutoff = now_ns - int(float(win) * 1e9)
+        seen = set()
+        for c in cands:
+            b = magnet_score(c, cands, base_w)
+            q = hist.setdefault(c.price_ticks, collections.deque())
+            q.append((now_ns, b is not None and b / tot >= float(thr)))
+            seen.add(c.price_ticks)
+        for k in list(hist):
+            q = hist[k]
+            if k not in seen:
+                q.append((now_ns, False))
+            while q and q[0][0] < cutoff:
+                q.popleft()
+            if not q:
+                del hist[k]
+        return [
+            dataclasses.replace(c, persistence=sum(v for _, v in hist[c.price_ticks]) / len(hist[c.price_ticks]))
+            for c in cands
+        ]
 
     def _signals(self) -> list[dict[str, Any]]:
         det = self.last_detections

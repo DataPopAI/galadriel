@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from engine.ob.pctile import Dist
+from engine.opt.adx import WilderAdx
 from engine.strat.triggers import NOT_BUILT
 
 __all__ = ["NOT_BUILT_FIELDS", "InputAssembler"]
@@ -46,18 +47,14 @@ NOT_BUILT_FIELDS: dict[str, str] = {
     "stop_distance": "Execution §8.5B.2 stop distance (Phase 10)",
     "writer_walls": "Options §4.11.4 writer_wall_call / writer_wall_put (not published)",
     "expected_move_hold": "Options §4.11.8 EM for the holding period (not published)",
-    "adx": "Options §5.7 ADX (computed, not published)",
     "trend_regime": "Options §5 regime TREND / CHOP (computed, not published)",
-    "smile_unfit": "Options §4.12 SMILE_UNFIT flag (not published)",
     "best_bid_qty": "Orderbook best-queue sizes (IDEA strategy; tick-regime diagnostic first)",
     "best_ask_qty": "Orderbook best-queue sizes (IDEA strategy)",
     "best_queue_p50": "Orderbook tick_regime median_best_queue (IDEA strategy)",
     "volume_0945_pctile": "Indicators: trailing-60 volume to 09:45 (not published)",
-    "macro_event_within_15min": "Event calendar (owner input outstanding)",
     "gamma_regime": "Options opt_gamma_regime (blocked until the sign is validated)",
     "suspended_strategies": "Trade Log scalping-drift monitor (Phase 10)",
     "setup_failures_today": "Trade Log (Phase 10)",
-    "profile_quality_low": "Indicators PROFILE_QUALITY_LOW flag (not published)",
     "vrp_pctile": "Options §5.5 VRP percentile (needs the IV history, run Sat 2026-12-05)",
     "effective_ivp": "Options §5.4 IVP with the VIX cross-check (needs the IV history)",
 }
@@ -95,8 +92,13 @@ class InputAssembler:
     prior_low: float | None = None
     session_high: float | None = None
     session_low: float | None = None
+    # opt.EVENT_CALENDAR ({name: {date, start, end}}) and opt.ADX_PERIOD; None keeps the field null
+    events: Mapping[str, Any] | None = None
+    adx_period: int | None = None
+    adx: WilderAdx | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
+        self.adx = None if self.adx_period is None else WilderAdx(int(self.adx_period))
         self.ofi_abs = Dist("abs_ofi", self.min_n)
         self.depth = Dist("visible_depth", self.min_n)
         self.slope_abs = Dist("abs_cvd_slope", self.min_n)
@@ -108,6 +110,8 @@ class InputAssembler:
         self.session_high = h if self.session_high is None else max(self.session_high, h)
         self.session_low = lo if self.session_low is None else min(self.session_low, lo)
         self.va.on_bar(float(bar["close"]), float(bar["volume"]), vah, val)
+        if self.adx is not None:  # Options §5.7: Wilder ADX on 1-minute bars
+            self.adx.update(h, lo, float(bar["close"]))
         self.last_bar = dict(bar)
 
     def observe(self, ob: Mapping[str, Any] | None) -> None:
@@ -171,6 +175,9 @@ class InputAssembler:
         x["profile_source"] = prof.get("source")
         x["profile_shape"] = auc.get("profile_shape", prof.get("shape"))
         x["poc_weak"] = None if not prof else "POC_WEAK" in ((ind.get("quality") or {}).get("flags") or [])
+        x["profile_quality_low"] = (
+            None if not prof else "PROFILE_QUALITY_LOW" in ((ind.get("quality") or {}).get("flags") or [])
+        )
         x["lvn_zones"] = None if not prof else _lvn_from(prof)
         x["naked_poc_prices"] = (
             None if not ind else [float(n["price"]) for n in (ind.get("profile") or {}).get("naked_pocs") or []]
@@ -197,11 +204,30 @@ class InputAssembler:
         x["max_pain"] = (lv.get("max_pain") or {}).get("price") if lv.get("max_pain") else None
         x["nwb"] = (opt.get("writers") or {}).get("nwb")
         x["oi_age_min"] = opt.get("oi_age_min")
+        x["smile_unfit"] = opt.get("smile_unfit")
+        x["adx"] = None if self.adx is None else self.adx.adx
+        x["macro_event_within_15min"] = _event_near(self.events, now)
         exp = opt.get("expiry")
         x["expiry_day"] = None if exp is None else dt.date.fromisoformat(str(exp)) == now.date()
         if exe:
             x.update({k: v for k, v in exe.items() if k in NOT_BUILT_FIELDS})
         return x
+
+
+def _event_near(events: Mapping[str, Any] | None, now: dt.datetime, pad_min: float = 15.0) -> bool | None:
+    """True from 15 minutes before a scheduled release until 15 minutes after its window ends (opt.EVENT_CALENDAR).
+    None when no calendar is configured."""
+    if events is None:
+        return None
+    for ev in events.values():
+        if not isinstance(ev, Mapping) or str(ev.get("date")) != now.date().isoformat():
+            continue
+        start = dt.datetime.combine(now.date(), dt.time.fromisoformat(str(ev["start"])), now.tzinfo)
+        end = dt.datetime.combine(now.date(), dt.time.fromisoformat(str(ev.get("end") or ev["start"])), now.tzinfo)
+        pad = dt.timedelta(minutes=pad_min)
+        if start - pad <= now <= end + pad:
+            return True
+    return False
 
 
 def _visible_depth(ob: Mapping[str, Any]) -> float | None:

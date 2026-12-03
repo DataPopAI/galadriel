@@ -164,6 +164,11 @@ class RiskGuard:
             "COST_BROKERAGE_PER_ORDER", "COST_STT_SELL_FRAC", "COST_EXCH_TXN_FRAC", "COST_CLEARING_FRAC",
             "COST_SEBI_FRAC", "COST_IPFT_FRAC", "COST_GST_FRAC", "COST_STAMP_BUY_FRAC")))  # fmt: skip
 
+        # the spec's own limits bind when tighter than the agent settings
+        self.spread_max = min(s.max_spread_frac, float(o.SPREAD_HARD_MAX))
+        self.stop_max = min(s.max_stop_frac, float(o.PREMIUM_STOP_PCT))
+        self.min_rr = float(cfg.risk.MIN_RR)
+
     def costs(self, entry: float, exit_: float, units: int, spread: float) -> float:
         return round_trip_cost(entry, exit_, units, spread / 2, self.cost)
 
@@ -228,10 +233,10 @@ class RiskGuard:
         if q.age_sec is None or q.age_sec > self.s.quote_max_age_sec:
             return Verdict(False, "STALE_QUOTE")
         spread = q.ask - q.bid
-        if spread / q.ask > self.s.max_spread_frac:
+        if spread / q.ask > self.spread_max:
             return Verdict(False, "SPREAD_TOO_WIDE")
         entry, stop, target = q.ask, float(d["stop_premium"]), float(d["target_premium"])
-        if not entry * (1 - self.s.max_stop_frac) <= stop <= entry * (1 - self.s.min_stop_frac):
+        if not entry * (1 - self.stop_max) <= stop <= entry * (1 - self.s.min_stop_frac):
             return Verdict(False, "STOP_OUT_OF_RANGE", detail={"entry": entry, "stop": stop})
         if target <= entry + spread:
             return Verdict(False, "TARGET_BELOW_ENTRY", detail={"entry": entry, "target": target})
@@ -240,6 +245,9 @@ class RiskGuard:
             plan_dist = float(plan["entry_premium"]) - float(plan["stop_premium"])
             if entry - stop > plan_dist * 1.02 + 0.05:
                 return Verdict(False, "STOP_WIDER_THAN_PLAN", detail={"stop_dist": entry - stop, "plan": plan_dist})
+        rr = (target - entry) / (entry - stop)
+        if rr < self.min_rr:  # risk.MIN_RR on premium
+            return Verdict(False, "RR_BELOW_MIN", detail={"rr": round(rr, 2), "min": self.min_rr})
         units = self.lot
         req = {"premium_per_lot": entry * units, "risk_per_lot": (entry - stop) * units,
                "round_trip_cost_per_lot": self.costs(entry, stop, units, spread)}  # fmt: skip

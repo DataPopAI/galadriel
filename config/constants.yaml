@@ -522,7 +522,7 @@ ob:
   IMBALANCE_MIN_VOL_PCTILE: {value: 60, unit: pctile, src: "OB §6.3, §14; orderflow_knowledge.yaml imbalance"}
   IMBALANCE_RATIO: {value: 3.0, unit: ratio, src: "OB §6.3, §14; orderflow_knowledge.yaml imbalance.IMBALANCE_RATIO_MID"}
   INDICATORS_STALE_SEC: {value: 30, unit: s, src: "OB §6.7.5, §7.3, §14, §15, §16"}
-  MAGNET_HOLD_SEC: {value: null, unit: s, status: spec_gap, src: "OB §8.3, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session"}
+  MAGNET_HOLD_SEC: {value: 15, unit: s, status: provisional, src: "OB §8.3, §14 (not stated: SPEC_GAP). 2026-12-04 audit: null meant no magnet could ever be held, so magnets were never published (circular: the replay could not measure it either). Provisional 15 s ≈ ABSORB_HOLD_SEC 16 s, i.e. ~30 TBT frames — long enough to ignore single-frame flicker, short against 15-40 min holds. Calibrate after the PAPER month: the hold that minimises magnet switches that reverse within 60 s"}
   MAGNET_HYSTERESIS: {value: 0.15, unit: ratio, src: "OB §8.3, §14"}
   MAGNET_MIN_DIST: {value: 5.0, unit: ratio, src: "OB §8.3, §14"}
   MAGNET_MIN_SCORE: {value: 0.5, unit: ratio, src: "OB §8.2, §8.3, §14, §16"}
@@ -534,7 +534,7 @@ ob:
   MIN_COVERAGE_PTS: {value: 8.8, unit: pts, status: provisional, src: "OB §12.2, §14; measured: p5 of min(depth reach below/above mid) over 25,183 published seconds, 2026-12-02 replay (p50 13.6)"}
   OFI_WINDOW_SEC: {value: 10, unit: s, status: provisional, src: "OB §6.4, §14; measured: best Spearman ρ of summed level-1 OFI vs next-window mid change over {5,10,15,30,60} s, 2026-12-02: 0.101/0.144/0.133/0.113/0.028"}
   OPEN_BLACKOUT_MIN: {ref: exe.OPEN_BLACKOUT_MIN}
-  PERSIST_MIN_SCORE: {value: null, unit: ratio, status: spec_gap, src: "OB §8.2, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session"}
+  PERSIST_MIN_SCORE: {value: 0.5, unit: ratio, status: provisional, src: "OB §8.2, §14 (not stated: SPEC_GAP). 2026-12-04 audit: = MAGNET_MIN_SCORE 0.5 — a level counts as present while it scores as a magnet candidate. Calibrate after the PAPER month with MAGNET_HOLD_SEC"}
   PERSIST_WINDOW_SEC: {value: 300, unit: s, src: "OB §8.2, §14"}
   PUBLISH_MS: {value: 1000, unit: ms, src: "OB §2, §12.1, §14"}
   QUOTE_TRADE_SKEW_MS: {value: 500, unit: ms, src: "OB §5.1, §14"}

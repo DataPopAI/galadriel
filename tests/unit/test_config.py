@@ -129,8 +129,8 @@ def test_secrets_are_not_in_the_file() -> None:
 
 
 def test_spec_gaps_are_reported_not_invented() -> None:
-    gaps = {c.key for c in load().spec_gaps()}
-    assert "ob.MAGNET_HOLD_SEC" in gaps  # ABSORB_MULT and twelve others measured 2026-12-02
+    # MAGNET_HOLD_SEC / PERSIST_MIN_SCORE filled provisionally 2026-12-04 (their null kept magnets from ever
+    # existing); whatever stays a gap must stay null, never an invented value
     for c in load().spec_gaps():
         assert c.value is None
 

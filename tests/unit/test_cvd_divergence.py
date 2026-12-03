@@ -5,8 +5,8 @@ from __future__ import annotations
 from engine.ob.flow import cvd_divergence
 
 
-def _bars(highs: list[float], cvds: list[int]) -> list[tuple[float, float, int]]:
-    return [(h, h - 5.0, c) for h, c in zip(highs, cvds, strict=True)]
+def _bars(highs: list[int], cvds: list[int]) -> list[tuple[float, float, int]]:
+    return [(float(h), h - 5.0, c) for h, c in zip(highs, cvds, strict=True)]
 
 
 def test_needs_enough_bars() -> None:

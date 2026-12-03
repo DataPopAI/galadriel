@@ -523,7 +523,7 @@ class OrderbookConfig(_Desk):
     IMBALANCE_MIN_VOL_PCTILE: int  # set; OB §6.3, §14; orderflow_knowledge.yaml imbalance
     IMBALANCE_RATIO: float  # set; OB §6.3, §14; orderflow_knowledge.yaml imbalance.IMBALANCE_RATIO_MID
     INDICATORS_STALE_SEC: int  # set; OB §6.7.5, §7.3, §14, §15, §16
-    MAGNET_HOLD_SEC: int | None  # spec_gap; OB §8.3, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session
+    MAGNET_HOLD_SEC: int  # provisional; OB §8.3, §14 (not stated: SPEC_GAP). 2026-12-04 audit: null meant no magnet could ever be held, so magnets were never published (circular: the replay could not measure it either). Provisional 15 s ≈ ABSORB_HOLD_SEC 16 s, i.e. ~30 TBT frames — long enough to ignore single-frame flicker, short against 15-40 min holds. Calibrate after the PAPER month: the hold that minimises magnet switches that reverse within 60 s
     MAGNET_HYSTERESIS: float  # set; OB §8.3, §14
     MAGNET_MIN_DIST: float  # set; OB §8.3, §14
     MAGNET_MIN_SCORE: float  # set; OB §8.2, §8.3, §14, §16
@@ -536,7 +536,7 @@ class OrderbookConfig(_Desk):
     MIN_COVERAGE_PTS: float  # provisional; OB §12.2, §14; measured: p5 of min(depth reach below/above mid) over 25,183 published seconds, 2026-12-02 replay (p50 13.6)
     OFI_WINDOW_SEC: int  # provisional; OB §6.4, §14; measured: best Spearman ρ of summed level-1 OFI vs next-window mid change over {5,10,15,30,60} s, 2026-12-02: 0.101/0.144/0.133/0.113/0.028
     OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
-    PERSIST_MIN_SCORE: float | None  # spec_gap; OB §8.2, §14; 2026-12-02: no magnet was ever selected in replay (needs a mature profile and MAGNET_HOLD_SEC itself) — remeasure on the next session
+    PERSIST_MIN_SCORE: float  # provisional; OB §8.2, §14 (not stated: SPEC_GAP). 2026-12-04 audit: = MAGNET_MIN_SCORE 0.5 — a level counts as present while it scores as a magnet candidate. Calibrate after the PAPER month with MAGNET_HOLD_SEC
     PERSIST_WINDOW_SEC: int  # set; OB §8.2, §14
     POC_MIG_BARS: int  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
     POC_MIG_MIN_MONO: float  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration

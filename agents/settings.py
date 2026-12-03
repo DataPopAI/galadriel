@@ -42,9 +42,9 @@ class Settings:
     # risk-code guards on agent decisions
     min_confidence: float = 0.55
     quote_max_age_sec: float = 10.0
-    max_spread_frac: float = 0.03
+    max_spread_frac: float = 0.025  # = opt.SPREAD_HARD_MAX (the code uses the smaller of the two)
     min_stop_frac: float = 0.05  # stop at least 5% below the entry premium
-    max_stop_frac: float = 0.50  # and no more than 50% below it
+    max_stop_frac: float = 0.35  # and no more than opt.PREMIUM_STOP_PCT 35% below it (smaller of the two)
     max_trades_day: int = 6
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)

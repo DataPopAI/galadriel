@@ -163,7 +163,9 @@ class LiveView:
         self.quotes: dict[str, dict[str, Any]] = {}
         # strategy evaluation (Strategies desk code): the same registry, assembler and guards strat_replay runs
         self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
-        self.asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), self.t_open, self.t_close)
+        ev = dict(cfg.opt.EVENT_CALENDAR or {})
+        self.asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), self.t_open, self.t_close, events=ev,
+                                  adx_period=int(cfg.opt.ADX_PERIOD))  # fmt: skip
         self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
         self.next_eval: int | None = None
         self.strat: dict[str, Any] = {"eval_ts": None, "evaluations": 0, "eligible": [], "ineligible": {},

@@ -88,7 +88,8 @@ def run(session: Path, hours: str | None = None) -> dict[str, Any]:
     reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
     meta = _meta(session)
     t_open, t_close = _hours(meta, hours)
-    asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), t_open, t_close)
+    asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), t_open, t_close,
+                         events=dict(cfg.opt.EVENT_CALENDAR or {}), adx_period=int(cfg.opt.ADX_PERIOD))  # fmt: skip
     opt_ts, opt_snaps = options_timeline(session, cfg)
     eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
     state: dict[str, Any] = {"next": None, "tick": 0.05, "ind": {}}
