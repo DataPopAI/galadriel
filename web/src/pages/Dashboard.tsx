@@ -32,7 +32,10 @@ const STATS: readonly [string, string][] = [
 
 function fmt(v: number | string | null | undefined): string {
   if (v === null || v === undefined) return "—";
-  if (typeof v === "number") return Math.abs(v) >= 1000 ? v.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : v.toFixed(2);
+  if (typeof v === "number")
+    return Math.abs(v) >= 1000
+      ? v.toLocaleString("en-IN", { maximumFractionDigits: 2 })
+      : v.toFixed(2);
   return v;
 }
 
@@ -42,14 +45,22 @@ function tone(v: number | string | null | undefined): string {
 }
 
 /** In session the stats strip reads the Orderbook desk's own §12.1 snapshot from the live view (§11). */
-function liveStats(eod: Eod | null): Record<string, number | string | null> | null {
+function liveStats(
+  eod: Eod | null,
+): Record<string, number | string | null> | null {
   const ob = eod?.orderbook;
   if (!ob) return null;
   const im = ob.imbalance;
   const pp = ob.profile_passthrough;
   const last = ob.last_price;
   const va =
-    last === null || pp.vah === null || pp.val === null ? null : last > pp.vah ? "ABOVE_VA" : last < pp.val ? "BELOW_VA" : "INSIDE_VA";
+    last === null || pp.vah === null || pp.val === null
+      ? null
+      : last > pp.vah
+        ? "ABOVE_VA"
+        : last < pp.val
+          ? "BELOW_VA"
+          : "INSIDE_VA";
   const div = ob.cvd?.divergence;
   return {
     I1: im?.I1 ?? null,
@@ -59,14 +70,38 @@ function liveStats(eod: Eod | null): Record<string, number | string | null> | nu
     cvd_session: ob.cvd?.session ?? null,
     cvd_rolling: ob.cvd?.rolling ?? null,
     cvd_slope: ob.cvd?.slope ?? null,
-    divergence: div === null || div === undefined ? null : typeof div === "string" ? div : JSON.stringify(div),
+    divergence:
+      div === null || div === undefined
+        ? null
+        : typeof div === "string"
+          ? div
+          : JSON.stringify(div),
     poc: pp.poc,
     vah: pp.vah,
     val: pp.val,
     price_vs_va: va,
-    buy_magnet: ob.magnets?.buy?.price ?? null,
-    sell_magnet: ob.magnets?.sell?.price ?? null,
+    buy_magnet: ob.magnets?.buy
+      ? `${ob.magnets.buy.price.toLocaleString("en-IN")} · ${ob.magnets.buy.score.toFixed(2)}`
+      : null,
+    sell_magnet: ob.magnets?.sell
+      ? `${ob.magnets.sell.price.toLocaleString("en-IN")} · ${ob.magnets.sell.score.toFixed(2)}`
+      : null,
   };
+}
+
+/** CVD_QUALITY_LOW greys the CVD cells; POC/VAH/VAL are hollow while the profile is still developing (UI_SPEC §1.0). */
+function statClass(eod: Eod | null, key: string): string {
+  const ob = eod?.orderbook;
+  if (!ob) return "";
+  if (key.startsWith("cvd") && ob.cvd?.quality === "LOW") return " dim";
+  if (
+    ["poc", "vah", "val"].includes(key) &&
+    (ob.data_quality_flags ?? []).includes("PROFILE_DEVELOPING")
+  )
+    return " hollow";
+  if (["poc", "vah", "val"].includes(key) && !ob.profile_passthrough.available)
+    return " dim";
+  return "";
 }
 
 /** One thin dashed line from the chart's current-price tag to the ladder's last-price row (Orderbook §10). */
@@ -86,7 +121,12 @@ function LinkLine({ dep }: { dep: unknown }): React.JSX.Element | null {
       const o = box.getBoundingClientRect();
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
-      setSeg([ra.right - o.left, ra.top + ra.height / 2 - o.top, rb.left - o.left, rb.top + rb.height / 2 - o.top]);
+      setSeg([
+        ra.right - o.left,
+        ra.top + ra.height / 2 - o.top,
+        rb.left - o.left,
+        rb.top + rb.height / 2 - o.top,
+      ]);
     };
     const id = window.setInterval(measure, 1000);
     measure();
@@ -107,9 +147,26 @@ function eodStats(eod: Eod | null): Record<string, number | string | null> {
   const last = eod?.bars.at(-1);
   if (!i && !last) return {};
   const vaPos =
-    i?.close === null || i?.close === undefined || i.vah === null || i.val === null ? null : i.close > i.vah ? "ABOVE_VA" : i.close < i.val ? "BELOW_VA" : "INSIDE_VA";
-  const delta = eod?.bars.some((b) => b.delta !== null) ? eod.bars.reduce((s, b) => s + (b.delta ?? 0), 0) : null;
-  return { poc: i?.poc ?? null, vah: i?.vah ?? null, val: i?.val ?? null, price_vs_va: vaPos, cvd_session: delta };
+    i?.close === null ||
+    i?.close === undefined ||
+    i.vah === null ||
+    i.val === null
+      ? null
+      : i.close > i.vah
+        ? "ABOVE_VA"
+        : i.close < i.val
+          ? "BELOW_VA"
+          : "INSIDE_VA";
+  const delta = eod?.bars.some((b) => b.delta !== null)
+    ? eod.bars.reduce((s, b) => s + (b.delta ?? 0), 0)
+    : null;
+  return {
+    poc: i?.poc ?? null,
+    vah: i?.vah ?? null,
+    val: i?.val ?? null,
+    price_vs_va: vaPos,
+    cvd_session: delta,
+  };
 }
 
 /** Session context beside the position: today's levels, previous sessions, naked POCs, major S/R. */
@@ -119,31 +176,56 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
   return (
     <div className="card sess-card">
       <b>
-        Session {eod?.session?.date ?? "—"} {eod?.session?.type ? `· ${eod.session.type}` : ""}
+        Session {eod?.session?.date ?? "—"}{" "}
+        {eod?.session?.type ? `· ${eod.session.type}` : ""}
       </b>
       <div>
-        VWAP {num(i?.vwap)} · POC {num(pp?.poc ?? i?.poc)} · VAH {num(pp?.vah ?? i?.vah)} · VAL {num(pp?.val ?? i?.val)}
+        VWAP {num(i?.vwap)} · POC {num(pp?.poc ?? i?.poc)} · VAH{" "}
+        {num(pp?.vah ?? i?.vah)} · VAL {num(pp?.val ?? i?.val)}
       </div>
       <div>
-        High {num(i?.high)} · Low {num(i?.low)} · shape {pp?.shape ?? i?.shape ?? "—"} · tier {i?.tier ?? "—"}
+        High {num(i?.high)} · Low {num(i?.low)} · shape{" "}
+        {pp?.shape ?? i?.shape ?? "—"} · tier {i?.tier ?? "—"}
       </div>
       {(eod?.previous ?? []).slice(0, 3).map((p) => (
         <div key={p.session_date} className="muted">
-          {p.session_date}: H {num(p.high, 0)} L {num(p.low, 0)} C {num(p.close, 0)} · POC {num(p.poc, 0)} · VA {num(p.val, 0)}–{num(p.vah, 0)}
+          {p.session_date}: H {num(p.high, 0)} L {num(p.low, 0)} C{" "}
+          {num(p.close, 0)} · POC {num(p.poc, 0)} · VA {num(p.val, 0)}–
+          {num(p.vah, 0)}
         </div>
       ))}
       <div>
         Major S/R:{" "}
         {(eod?.sr ?? []).length === 0
           ? "—"
-          : (eod?.sr ?? []).map((z) => `${z.role === "RESISTANCE" ? "R" : "S"} ${num(z.price, 0)} (×${String(z.touches)})`).join(" · ")}
+          : (eod?.sr ?? [])
+              .map(
+                (z) =>
+                  `${z.role === "RESISTANCE" ? "R" : "S"} ${num(z.price, 0)} (×${String(z.touches)})`,
+              )
+              .join(" · ")}
       </div>
-      <div>Naked POCs: {(eod?.naked_pocs ?? []).length === 0 ? "none" : (eod?.naked_pocs ?? []).map((n) => `${num(n.price, 0)} (${n.origin})`).join(" · ")}</div>
+      <div>
+        Naked POCs:{" "}
+        {(eod?.naked_pocs ?? []).length === 0
+          ? "none"
+          : (eod?.naked_pocs ?? [])
+              .map((n) => `${num(n.price, 0)} (${n.origin})`)
+              .join(" · ")}
+      </div>
     </div>
   );
 }
 
-export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: Eod | null; eodError: string | null }): React.JSX.Element {
+export function Dashboard({
+  frame,
+  eod,
+  eodError,
+}: {
+  frame: Frame | null;
+  eod: Eod | null;
+  eodError: string | null;
+}): React.JSX.Element {
   const eng = frame?.engine ?? null;
   const stats = eng?.stats ?? liveStats(eod) ?? eodStats(eod);
   const live = eod?.orderbook !== undefined;
@@ -152,17 +234,39 @@ export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: 
   return (
     <div className="dash">
       <div className="legend">
-        <span><i className="c-buy" /> buyers waiting · bought</span>
-        <span><i className="c-sell" /> sellers waiting · sold</span>
-        <span><i className="c-pull" /> pulled (cancelled)</span>
+        <span>
+          <i className="c-buy" /> buyers waiting · bought
+        </span>
+        <span>
+          <i className="c-sell" /> sellers waiting · sold
+        </span>
+        <span>
+          <i className="c-pull" /> pulled (cancelled)
+        </span>
         <span>♛ probable iceberg</span>
-        <span><i className="c-acc" /> POC · VAH · VAL</span>
-        <span><i className="c-buy" /> buy magnet</span>
-        <span><i className="c-sell" /> sell magnet</span>
+        <span>
+          <i className="c-acc" /> POC · VAH · VAL
+        </span>
+        <span>
+          <i className="c-buy" /> buy magnet
+        </span>
+        <span>
+          <i className="c-sell" /> sell magnet
+        </span>
       </div>
       <div className="stats">
         {STATS.map(([label, key]) => (
-          <div key={key} className="stat" title={eng ? "" : live ? "Orderbook desk, live view" : "engine not running: archived session"}>
+          <div
+            key={key}
+            className={`stat${statClass(eod, key)}`}
+            title={
+              eng
+                ? ""
+                : live
+                  ? "Orderbook desk, live view"
+                  : "engine not running: archived session"
+            }
+          >
             <div className="k">{label}</div>
             <div className={`v ${tone(stats[key])}`}>{fmt(stats[key])}</div>
           </div>
@@ -172,57 +276,88 @@ export function Dashboard({ frame, eod, eodError }: { frame: Frame | null; eod: 
         <LinkLine dep={eod?.live?.ts} />
         <div className="chart card">
           {eng ? (
-            <div className="placeholder">Footprint chart — renders from the engine snapshot</div>
+            <div className="placeholder">
+              Footprint chart — renders from the engine snapshot
+            </div>
           ) : (
             <>
               <EodBanner eod={eod} error={eodError} />
-              {eod?.session ? <EodChart key={eod.session.date} eod={eod} /> : null}
+              {eod?.session ? (
+                <EodChart key={eod.session.date} eod={eod} />
+              ) : null}
             </>
           )}
         </div>
-        <div className="card ladder">
-          {eod?.orderbook ? (
-            <OrderbookLadder eod={eod} />
-          ) : (
-            <div className="eod-side">
-              <b>Session {eod?.session?.date ?? "—"}</b>
-              <div>VWAP {num(eod?.indicators?.vwap)} · σ {num(eod?.indicators?.vwap_stddev)}</div>
-              <div>High {num(eod?.indicators?.high)} · Low {num(eod?.indicators?.low)} · Close {num(eod?.indicators?.close)}</div>
-              <div>Volume {num(eod?.indicators?.total_volume, 0)} · tier {eod?.indicators?.tier ?? "—"}</div>
-              <EodLadder eod={eod} />
-            </div>
-          )}
-        </div>
-        <div className="side">
+        <div className="right-col">
           <div className="card position">
             {pos.length === 0 ? (
-              <div>Flat{eng?.blocking ? ` — ${eng.blocking}` : eng ? "" : " — engine not running"}</div>
+              <div>
+                Flat
+                {eng?.blocking
+                  ? ` — ${eng.blocking}`
+                  : eng
+                    ? ""
+                    : " — engine not running"}
+              </div>
             ) : (
               pos.map((p) => (
                 <div key={p.group_id ?? p.symbol}>
-                  <b>{p.mode}</b> · BUY {p.symbol} ×{p.lots} · entry ₹{fmt(p.entry)} · now ₹{fmt(p.mark)} · {fmt(p.open_r)}R
+                  <b>{p.mode}</b> · BUY {p.symbol} ×{p.lots} · entry ₹
+                  {fmt(p.entry)} · now ₹{fmt(p.mark)} · {fmt(p.open_r)}R
                   <br />
-                  Stop {fmt(p.stop_underlying)} (₹{fmt(p.stop_premium)}) · {p.strategy_id}
+                  Stop {fmt(p.stop_underlying)} (₹{fmt(p.stop_premium)}) ·{" "}
+                  {p.strategy_id}
+                </div>
+              ))
+            )}
+          </div>
+          <div className="card ladder">
+            {eod?.orderbook ? (
+              <OrderbookLadder eod={eod} />
+            ) : (
+              <div className="eod-side">
+                <b>Session {eod?.session?.date ?? "—"}</b>
+                <div>
+                  VWAP {num(eod?.indicators?.vwap)} · σ{" "}
+                  {num(eod?.indicators?.vwap_stddev)}
+                </div>
+                <div>
+                  High {num(eod?.indicators?.high)} · Low{" "}
+                  {num(eod?.indicators?.low)} · Close{" "}
+                  {num(eod?.indicators?.close)}
+                </div>
+                <div>
+                  Volume {num(eod?.indicators?.total_volume, 0)} · tier{" "}
+                  {eod?.indicators?.tier ?? "—"}
+                </div>
+                <EodLadder eod={eod} />
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="bottom-left">
+          <div className="terminal card">
+            {lines.length === 0 ? (
+              <div className="t-line muted">
+                {eng || eod?.live
+                  ? "No events yet — only state changes print (UI_SPEC §1.4)."
+                  : `Engine not running — the terminal fills when it starts. Recorder ${frame?.recorder.active ? "recording" : "idle"}.`}
+              </div>
+            ) : (
+              lines.slice(-200).map((l, i) => (
+                <div
+                  key={`${l.ts}-${String(i)}`}
+                  className={`t-line ${(l.severity ?? "INFO").toLowerCase()}`}
+                >
+                  {new Date(new Date(l.ts).getTime() + 330 * 60_000)
+                    .toISOString()
+                    .slice(11, 19)}{" "}
+                  [{l.mode ?? "—"}] {l.category} {l.message}
                 </div>
               ))
             )}
           </div>
           <SessionCard eod={eod} />
-        </div>
-        <div className="terminal card">
-          {lines.length === 0 ? (
-            <div className="t-line muted">
-              {eng || eod?.live
-                ? "No events yet — only state changes print (UI_SPEC §1.4)."
-                : `Engine not running — the terminal fills when it starts. Recorder ${frame?.recorder.active ? "recording" : "idle"}.`}
-            </div>
-          ) : (
-            lines.slice(-200).map((l, i) => (
-              <div key={`${l.ts}-${String(i)}`} className={`t-line ${(l.severity ?? "INFO").toLowerCase()}`}>
-                {new Date(new Date(l.ts).getTime() + 330 * 60_000).toISOString().slice(11, 19)} [{l.mode ?? "—"}] {l.category} {l.message}
-              </div>
-            ))
-          )}
         </div>
         <div className="card network">
           <AgentNetwork rung={eng?.rung ?? "STOPPED"} desks={eng?.desks} />

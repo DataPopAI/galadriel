@@ -5,7 +5,10 @@ import type { Eod, EodBar } from "./useEod";
 const IST_MS = 330 * 60_000;
 function istParts(t: string): { day: string; min: number } {
   const d = new Date(new Date(t).getTime() + IST_MS);
-  return { day: d.toISOString().slice(0, 10), min: d.getUTCHours() * 60 + d.getUTCMinutes() };
+  return {
+    day: d.toISOString().slice(0, 10),
+    min: d.getUTCHours() * 60 + d.getUTCMinutes(),
+  };
 }
 function hm(min: number): string {
   return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
@@ -21,7 +24,11 @@ interface CBar extends EodBar {
   readonly last1m: number; // index of the bucket's last 1-minute bar in today's eod.bars (−1 for history)
 }
 /** 1-minute bars → tf bars by aggregation only (Orderbook §10), aligned to 09:15 (on every 1/5/15 grid). */
-function aggregate(hist: readonly EodBar[], today: readonly EodBar[], tf: TF): CBar[] {
+function aggregate(
+  hist: readonly EodBar[],
+  today: readonly EodBar[],
+  tf: TF,
+): CBar[] {
   const out: CBar[] = [];
   const push = (b: EodBar, isToday: boolean, k: number): void => {
     const { day, min } = istParts(b.t);
@@ -34,7 +41,10 @@ function aggregate(hist: readonly EodBar[], today: readonly EodBar[], tf: TF): C
         l: Math.min(p.l, b.l),
         c: b.c,
         v: p.v === null && b.v === null ? null : (p.v ?? 0) + (b.v ?? 0),
-        delta: p.delta === null && b.delta === null ? null : (p.delta ?? 0) + (b.delta ?? 0),
+        delta:
+          p.delta === null && b.delta === null
+            ? null
+            : (p.delta ?? 0) + (b.delta ?? 0),
         uncl: b.uncl,
         forming: b.forming ?? false,
         last1m: isToday ? k : -1,
@@ -80,7 +90,17 @@ const PROF_W = 70;
 const GAP = 6;
 const HIT_PX = 6;
 
-type Tool = "cursor" | "trend" | "ray" | "hline" | "vline" | "box" | "range" | "up" | "down" | "text";
+type Tool =
+  | "cursor"
+  | "trend"
+  | "ray"
+  | "hline"
+  | "vline"
+  | "box"
+  | "range"
+  | "up"
+  | "down"
+  | "text";
 type DType = Exclude<Tool, "cursor">;
 interface Pt {
   i: number; // bar index (fractional)
@@ -118,7 +138,12 @@ const TOOLS: readonly { t: Tool; icon: string; title: string }[] = [
   { t: "down", icon: "▼", title: "Marker down" },
   { t: "text", icon: "T", title: "Text note" },
 ];
-const TWO_CLICK: ReadonlySet<Tool> = new Set<Tool>(["trend", "ray", "box", "range"]);
+const TWO_CLICK: ReadonlySet<Tool> = new Set<Tool>([
+  "trend",
+  "ray",
+  "box",
+  "range",
+]);
 
 function niceStep(span: number, target: number): number {
   const raw = span / Math.max(1, target);
@@ -136,11 +161,21 @@ function loadDrawings(key: string): Drawing[] {
   }
 }
 
-function distToSeg(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+function distToSeg(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const L = dx * dx + dy * dy;
-  const t = L === 0 ? 0 : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / L));
+  const t =
+    L === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / L));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
@@ -150,11 +185,21 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [showSr, setShowSr] = useState(true);
   const [showZones, setShowZones] = useState(true);
   const [bubOn, setBubOn] = useState(eod.display?.show_bubbles ?? false);
+  const [fpOn, setFpOn] = useState(true);
+  const [keyOn, setKeyOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
-  const bars = useMemo(() => aggregate(showHist ? hist : [], eod.bars, tf), [hist, eod.bars, tf, showHist]);
+  const bars = useMemo(
+    () => aggregate(showHist ? hist : [], eod.bars, tf),
+    [hist, eod.bars, tf, showHist],
+  );
   const n = bars.length;
   const todayN = bars.filter((b) => b.today).length;
-  const homeView = (): View => ({ i0: Math.max(-0.5, n - Math.max(todayN, 60) - 2), i1: Math.max(1, n) + 4, ylo: null, yhi: null });
+  const homeView = (): View => ({
+    i0: Math.max(-0.5, n - Math.max(todayN, 60) - 2),
+    i1: Math.max(1, n) + 4,
+    ylo: null,
+    yhi: null,
+  });
   const host = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ w: 800, h: 400 });
@@ -172,7 +217,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   useEffect(() => {
     const grew = n - prevN.current;
     if (grew > 0 && grew <= 3) {
-      setView((v) => (v.i1 >= prevN.current - 0.5 ? { ...v, i0: v.i0 + grew, i1: v.i1 + grew } : v));
+      setView((v) =>
+        v.i1 >= prevN.current - 0.5
+          ? { ...v, i0: v.i0 + grew, i1: v.i1 + grew }
+          : v,
+      );
     }
     prevN.current = n;
   }, [n]);
@@ -180,7 +229,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [tool, setTool] = useState<Tool>("cursor");
   const [magnet, setMagnet] = useState(true);
   const storeKey = `galadriel.drawings.${eod.session?.date ?? "none"}`;
-  const [drawings, setDrawings] = useState<Drawing[]>(() => loadDrawings(storeKey));
+  const [drawings, setDrawings] = useState<Drawing[]>(() =>
+    loadDrawings(storeKey),
+  );
   const [draft, setDraft] = useState<Drawing | null>(null);
   const [sel, setSel] = useState<string | null>(null);
   const drag = useRef<DragKind | null>(null);
@@ -228,8 +279,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const ylo = view.ylo ?? autoLo - pad;
   const auto = view.ylo === null;
 
-  const x = useCallback((i: number): number => ((i - view.i0) / span) * plotW, [view.i0, span, plotW]);
-  const y = useCallback((p: number): number => ((yhi - p) / (yhi - ylo)) * priceH, [yhi, ylo, priceH]);
+  const x = useCallback(
+    (i: number): number => ((i - view.i0) / span) * plotW,
+    [view.i0, span, plotW],
+  );
+  const y = useCallback(
+    (p: number): number => ((yhi - p) / (yhi - ylo)) * priceH,
+    [yhi, ylo, priceH],
+  );
   const iAt = (px: number): number => view.i0 + (px / plotW) * span;
   const pAt = (py: number): number => yhi - (py / priceH) * (yhi - ylo);
   const bw = plotW / span;
@@ -241,7 +298,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const k = Math.round(i);
     const b = bars[k];
     if (!b) return { i, p };
-    const best = [b.o, b.h, b.l, b.c].reduce((acc, v) => (Math.abs(y(v) - py) < Math.abs(y(acc) - py) ? v : acc), b.c);
+    const best = [b.o, b.h, b.l, b.c].reduce(
+      (acc, v) => (Math.abs(y(v) - py) < Math.abs(y(acc) - py) ? v : acc),
+      b.c,
+    );
     return Math.abs(y(best) - py) <= 14 ? { i: k, p: best } : { i, p };
   };
 
@@ -257,7 +317,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const k = e.deltaY > 0 ? 1.12 : 1 / 1.12;
     if (e.shiftKey || px > plotW) {
       const at = pAt(Math.min(py, priceH));
-      setView((v) => ({ ...v, yhi: at + (yhi - at) * k, ylo: at - (at - ylo) * k }));
+      setView((v) => ({
+        ...v,
+        yhi: at + (yhi - at) * k,
+        ylo: at - (at - ylo) * k,
+      }));
       return;
     }
     const at = iAt(px);
@@ -284,7 +348,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
 
   useEffect(() => {
     const k = (e: KeyboardEvent): void => {
-      if ((e.key === "Delete" || e.key === "Backspace") && sel && !(e.target instanceof HTMLInputElement)) {
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        sel &&
+        !(e.target instanceof HTMLInputElement)
+      ) {
         setDrawings((d) => d.filter((z) => z.id !== sel));
         setSel(null);
       }
@@ -299,24 +367,39 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     };
   }, [sel]);
 
-  const hitDrawing = (px: number, py: number): { id: string; handle?: "a" | "b" } | null => {
+  const hitDrawing = (
+    px: number,
+    py: number,
+  ): { id: string; handle?: "a" | "b" } | null => {
     for (const d of [...drawings].reverse()) {
       const ax = x(d.a.i);
       const ay = y(d.a.p);
       const bx = d.b ? x(d.b.i) : ax;
       const by = d.b ? y(d.b.p) : ay;
       if (d.id === sel) {
-        if (Math.hypot(px - ax, py - ay) <= HIT_PX + 2) return { id: d.id, handle: "a" };
-        if (d.b && Math.hypot(px - bx, py - by) <= HIT_PX + 2) return { id: d.id, handle: "b" };
+        if (Math.hypot(px - ax, py - ay) <= HIT_PX + 2)
+          return { id: d.id, handle: "a" };
+        if (d.b && Math.hypot(px - bx, py - by) <= HIT_PX + 2)
+          return { id: d.id, handle: "b" };
       }
       let dist: number;
       if (d.type === "hline") dist = Math.abs(py - ay);
       else if (d.type === "vline") dist = Math.abs(px - ax);
       else if (d.type === "trend") dist = distToSeg(px, py, ax, ay, bx, by);
-      else if (d.type === "ray") dist = distToSeg(px, py, ax, ay, bx + (bx - ax) * 50, by + (by - ay) * 50);
+      else if (d.type === "ray")
+        dist = distToSeg(
+          px,
+          py,
+          ax,
+          ay,
+          bx + (bx - ax) * 50,
+          by + (by - ay) * 50,
+        );
       else if (d.type === "box" || d.type === "range") {
-        const inX = px >= Math.min(ax, bx) - HIT_PX && px <= Math.max(ax, bx) + HIT_PX;
-        const inY = py >= Math.min(ay, by) - HIT_PX && py <= Math.max(ay, by) + HIT_PX;
+        const inX =
+          px >= Math.min(ax, bx) - HIT_PX && px <= Math.max(ax, bx) + HIT_PX;
+        const inY =
+          py >= Math.min(ay, by) - HIT_PX && py <= Math.max(ay, by) + HIT_PX;
         dist = inX && inY ? 0 : Infinity;
       } else dist = Math.hypot(px - ax, py - ay) - 4;
       if (dist <= HIT_PX) return { id: d.id };
@@ -324,7 +407,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     return null;
   };
 
-  const region = (px: number, py: number): "plot" | "price" | "time" | "delta" => {
+  const region = (
+    px: number,
+    py: number,
+  ): "plot" | "price" | "time" | "delta" => {
     if (py > deltaTop + DELTA_H) return "time";
     if (px > plotW) return "price";
     if (py > priceH) return "delta";
@@ -364,7 +450,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         if (!t) return;
         text = t;
       }
-      setDrawings((d) => [...d, text === undefined ? { id, type: tool, a: pt } : { id, type: tool, a: pt, text }]);
+      setDrawings((d) => [
+        ...d,
+        text === undefined
+          ? { id, type: tool, a: pt }
+          : { id, type: tool, a: pt, text },
+      ]);
       setSel(id);
       setTool("cursor");
       return;
@@ -377,7 +468,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         if (d) {
           drag.current = hit.handle
             ? { k: "handle", id: d.id, which: hit.handle }
-            : { k: "move", id: d.id, start: { i: iAt(px), p: pAt(py) }, orig: d };
+            : {
+                k: "move",
+                id: d.id,
+                start: { i: iAt(px), p: pAt(py) },
+                orig: d,
+              };
         }
         return;
       }
@@ -399,11 +495,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       const dy = py - d.y;
       const dp = (dy / priceH) * (d.hi - d.lo);
       const keepAuto = d.v.ylo === null && Math.abs(dy) < 4;
-      setView({ i0: d.v.i0 + di, i1: d.v.i1 + di, ylo: keepAuto ? null : d.lo + dp, yhi: keepAuto ? null : d.hi + dp });
+      setView({
+        i0: d.v.i0 + di,
+        i1: d.v.i1 + di,
+        ylo: keepAuto ? null : d.lo + dp,
+        yhi: keepAuto ? null : d.hi + dp,
+      });
     } else if (d.k === "yscale") {
       const k = Math.exp((py - d.y) / 150);
       const mid = (d.lo + d.hi) / 2;
-      setView((v) => ({ ...v, ylo: mid - (mid - d.lo) * k, yhi: mid + (d.hi - mid) * k }));
+      setView((v) => ({
+        ...v,
+        ylo: mid - (mid - d.lo) * k,
+        yhi: mid + (d.hi - mid) * k,
+      }));
     } else if (d.k === "xscale") {
       const k = Math.exp(-(px - d.x) / 200);
       const s = Math.min(Math.max(8, (d.v.i1 - d.v.i0) * k), n + 40);
@@ -414,12 +519,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       const o = d.orig;
       setDrawings((all) =>
         all.map((z) =>
-          z.id === d.id ? { ...z, a: { i: o.a.i + di, p: o.a.p + dp }, ...(o.b ? { b: { i: o.b.i + di, p: o.b.p + dp } } : {}) } : z,
+          z.id === d.id
+            ? {
+                ...z,
+                a: { i: o.a.i + di, p: o.a.p + dp },
+                ...(o.b ? { b: { i: o.b.i + di, p: o.b.p + dp } } : {}),
+              }
+            : z,
         ),
       );
     } else {
       const pt = snap(px, py);
-      setDrawings((all) => all.map((z) => (z.id === d.id ? { ...z, [d.which]: pt } : z)));
+      setDrawings((all) =>
+        all.map((z) => (z.id === d.id ? { ...z, [d.which]: pt } : z)),
+      );
     }
   };
 
@@ -436,7 +549,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const py = e.clientY - r.top;
     const reg = region(px, py);
     if (reg === "price") setView((v) => ({ ...v, ylo: null, yhi: null }));
-    else if (reg === "time") setView((v) => ({ ...v, i0: homeView().i0, i1: Math.max(1, n) + 4 }));
+    else if (reg === "time")
+      setView((v) => ({ ...v, i0: homeView().i0, i1: Math.max(1, n) + 4 }));
     else if (reg === "plot" && !hitDrawing(px, py)) resetAll();
   };
 
@@ -445,7 +559,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const c1 = eod.vwap_curve?.values ?? [];
     return bars.map((b) => (b.last1m >= 0 ? (c1[b.last1m] ?? null) : null));
   }, [bars, eod.vwap_curve]);
-  const zones = useMemo(() => (showZones ? (eod.levels ?? []).slice(0, MAX_ZONES) : []), [eod.levels, showZones]);
+  const sig = useMemo(() => {
+    const s1 = eod.vwap_curve?.sigma ?? [];
+    return bars.map((b) => (b.last1m >= 0 ? (s1[b.last1m] ?? null) : null));
+  }, [bars, eod.vwap_curve]);
+  const zones = useMemo(
+    () => (showZones ? (eod.levels ?? []).slice(0, MAX_ZONES) : []),
+    [eod.levels, showZones],
+  );
   const srZones = showSr ? (eod.sr ?? []) : [];
   const showBubbles = bubOn;
   const tIndex = useMemo(() => {
@@ -475,7 +596,26 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     }
     return out;
   }, [bars]);
-  const cvdVis = cvdLine.slice(i0, i1).filter((v): v is number => v !== null);
+  // rolling CVD over the last 5 minutes of bars (Orderbook §5.2 CVD_WINDOW_SEC 300 s), per session
+  const rollLine = useMemo(() => {
+    const k = Math.max(1, Math.round(5 / tf));
+    return bars.map((b, i) => {
+      let acc = 0;
+      let any = false;
+      for (let j = i; j > i - k && j >= 0; j -= 1) {
+        const bj = bars[j];
+        if (bj?.day !== b.day) break;
+        if (bj.delta !== null) {
+          acc += bj.delta;
+          any = true;
+        }
+      }
+      return any ? acc : null;
+    });
+  }, [bars, tf]);
+  const cvdVis = [...cvdLine.slice(i0, i1), ...rollLine.slice(i0, i1)].filter(
+    (v): v is number => v !== null,
+  );
   const dmax = Math.max(1, ...cvdVis.map((v) => Math.abs(v)));
   const vmaxBar = Math.max(1, ...vis.map((b) => b.v ?? 0));
   const livePrice = eod.live?.price ?? eod.bars.at(-1)?.c ?? null;
@@ -484,34 +624,78 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const pmax = Math.max(1, ...prof.map((p) => p.buy + p.sell + p.uncl));
   const bmax = Math.max(1, ...(eod.bubbles ?? []).map((b) => b.vol));
 
-  if (n === 0) return <div className="placeholder">No archived bars for {eod.session?.date ?? "—"}</div>;
+  if (n === 0)
+    return (
+      <div className="placeholder">
+        No archived bars for {eod.session?.date ?? "—"}
+      </div>
+    );
 
   const pStep = niceStep(yhi - ylo, Math.max(4, Math.round(priceH / 45)));
   const pTicks: number[] = [];
-  for (let p = Math.ceil(ylo / pStep) * pStep; p <= yhi; p += pStep) pTicks.push(p);
-  const tStep = Math.max(1, Math.round(niceStep(span, Math.max(4, Math.round(plotW / 90)))));
+  for (let p = Math.ceil(ylo / pStep) * pStep; p <= yhi; p += pStep)
+    pTicks.push(p);
+  const tStep = Math.max(
+    1,
+    Math.round(niceStep(span, Math.max(4, Math.round(plotW / 90)))),
+  );
   const tTicks: number[] = [];
-  for (let i = Math.ceil(Math.max(0, view.i0) / tStep) * tStep; i < Math.min(n, view.i1); i += tStep) tTicks.push(i);
+  for (
+    let i = Math.ceil(Math.max(0, view.i0) / tStep) * tStep;
+    i < Math.min(n, view.i1);
+    i += tStep
+  )
+    tTicks.push(i);
   const seps: { i: number; day: string }[] = [];
-  for (let i = Math.max(1, i0); i < i1; i += 1) if (bars[i]?.day !== bars[i - 1]?.day) seps.push({ i, day: bars[i]?.day ?? "" });
+  for (let i = Math.max(1, i0); i < i1; i += 1)
+    if (bars[i]?.day !== bars[i - 1]?.day)
+      seps.push({ i, day: bars[i]?.day ?? "" });
   const lastBar = bars.at(-1);
   const formingSec =
     eod.live && lastBar?.forming && dataTs
-      ? Math.max(0, Math.round((istParts(dataTs).min - lastBar.min) * 60 + (new Date(dataTs).getUTCSeconds() % 60)))
+      ? Math.max(
+          0,
+          Math.round(
+            (istParts(dataTs).min - lastBar.min) * 60 +
+              (new Date(dataTs).getUTCSeconds() % 60),
+          ),
+        )
       : null;
 
-  const inChart = mouse !== null && mouse.x >= 0 && mouse.x <= plotW && mouse.y <= deltaTop + DELTA_H;
+  const inChart =
+    mouse !== null &&
+    mouse.x >= 0 &&
+    mouse.x <= plotW &&
+    mouse.y <= deltaTop + DELTA_H;
+  const rollPath = rollLine
+    .map((v, i) =>
+      v === null || i < i0 - 1 || i > i1
+        ? null
+        : `${x(i).toFixed(1)},${(deltaMid - (v / dmax) * (DELTA_H / 2 - 3)).toFixed(1)}`,
+    )
+    .filter((q): q is string => q !== null);
   const cvdPath = cvdLine
-    .map((v, i) => (v === null || i < i0 - 1 || i > i1 ? null : `${x(i).toFixed(1)},${(deltaMid - (v / dmax) * (DELTA_H / 2 - 3)).toFixed(1)}`))
+    .map((v, i) =>
+      v === null || i < i0 - 1 || i > i1
+        ? null
+        : `${x(i).toFixed(1)},${(deltaMid - (v / dmax) * (DELTA_H / 2 - 3)).toFixed(1)}`,
+    )
     .filter((q): q is string => q !== null);
   const hRaw = inChart ? Math.round(iAt(mouse.x)) : n - 1;
   const hIdx = Math.min(n - 1, Math.max(0, hRaw));
   const hb = bars[hIdx];
   const crossOk = inChart && hRaw >= 0 && hRaw < n;
-  const crossP = mouse !== null && mouse.y >= 0 && mouse.y <= priceH && mouse.x <= plotW ? pAt(mouse.y) : null;
+  const crossP =
+    mouse !== null && mouse.y >= 0 && mouse.y <= priceH && mouse.x <= plotW
+      ? pAt(mouse.y)
+      : null;
   const vAt = curve[hIdx];
 
-  const lvl = (v: number | null | undefined, cls: string, label: string): React.JSX.Element | null =>
+  const lvl = (
+    v: number | null | undefined,
+    cls: string,
+    label: string,
+  ): React.JSX.Element | null =>
     v === null || v === undefined || v < ylo || v > yhi ? null : (
       <g key={label}>
         <line x1={0} x2={plotW} y1={y(v)} y2={y(v)} className={cls} />
@@ -521,9 +705,104 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       </g>
     );
   const vwapPath = curve
-    .map((v, i) => (v === null || i < i0 - 1 || i > i1 ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`))
+    .map((v, i) =>
+      v === null || i < i0 - 1 || i > i1
+        ? null
+        : `${x(i).toFixed(1)},${y(v).toFixed(1)}`,
+    )
     .filter((s): s is string => s !== null)
     .join(" ");
+
+  const bandPaths = (eod.vwap_curve?.bands ?? [1, 2]).slice(0, 2).flatMap((k) =>
+    [1, -1].map((sgn) => ({
+      k: k * sgn,
+      d: curve
+        .map((v, i) => {
+          const sd = sig[i];
+          return v === null ||
+            sd === null ||
+            sd === undefined ||
+            i < i0 - 1 ||
+            i > i1
+            ? null
+            : `${x(i).toFixed(1)},${y(v + sgn * k * sd).toFixed(1)}`;
+        })
+        .filter((q): q is string => q !== null)
+        .join(" "),
+    })),
+  );
+  // key levels (UI_SPEC §1.1): yesterday's POC/VAH/VAL dashed, PDH/PDL, nearest 2 naked POCs, nearest 2 open
+  // unfinished auctions, buy/sell magnets labelled with price and score
+  const pd = eod.previous[0];
+  const ref = livePrice ?? lastBar?.c ?? 0;
+  const nearest = (xs: number[], k: number): number[] =>
+    [...xs].sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref)).slice(0, k);
+  const keyLines: { v: number; cls: string; label: string }[] = keyOn
+    ? [
+        ...(pd
+          ? [
+              { v: pd.poc, cls: "lvl pd", label: "pdPOC" },
+              { v: pd.vah, cls: "lvl pd", label: "pdVAH" },
+              { v: pd.val, cls: "lvl pd", label: "pdVAL" },
+              { v: pd.high, cls: "lvl pdhl", label: "PDH" },
+              { v: pd.low, cls: "lvl pdhl", label: "PDL" },
+            ].filter(
+              (q): q is { v: number; cls: string; label: string } =>
+                q.v !== null,
+            )
+          : []),
+        ...nearest(
+          eod.naked_pocs.map((q) => q.price),
+          2,
+        ).map((v) => ({ v, cls: "lvl naked", label: "nPOC" })),
+        ...nearest(
+          (
+            (eod.orderbook?.footprint?.["open_unfinished"] as
+              [string, number][] | undefined) ?? []
+          ).map((u) => u[1]),
+          2,
+        ).map((v) => ({ v, cls: "lvl unf", label: "Unfinished" })),
+        ...(eod.orderbook?.magnets?.buy
+          ? [
+              {
+                v: eod.orderbook.magnets.buy.price,
+                cls: "lvl mag buy",
+                label: `Buy magnet · ${eod.orderbook.magnets.buy.score.toFixed(2)}`,
+              },
+            ]
+          : []),
+        ...(eod.orderbook?.magnets?.sell
+          ? [
+              {
+                v: eod.orderbook.magnets.sell.price,
+                cls: "lvl mag sell",
+                label: `Sell magnet · ${eod.orderbook.magnets.sell.score.toFixed(2)}`,
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const traps = [...(eod.orderbook?.trap_zones ?? [])]
+    .filter((z) => z.state === "CONFIRMED")
+    .sort(
+      (a, b) =>
+        Math.abs((a.low + a.high) / 2 - ref) -
+        Math.abs((b.low + b.high) / 2 - ref),
+    )
+    .slice(0, 4);
+  const fpMode =
+    fpOn &&
+    tf === 1 &&
+    span <= 60 &&
+    vis.some((b) => (b.cells?.length ?? 0) > 0);
+  const cellMax = fpMode
+    ? Math.max(
+        1,
+        ...vis.flatMap((b) =>
+          (b.cells ?? []).map((c) => Math.abs((c[2] ?? 0) - (c[1] ?? 0))),
+        ),
+      )
+    : 1;
 
   const renderDrawing = (d: Drawing, preview: boolean): React.JSX.Element => {
     const ax = x(d.a.i);
@@ -537,13 +816,25 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         body = <line x1={ax} y1={ay} x2={bx} y2={by} />;
         break;
       case "ray":
-        body = <line x1={ax} y1={ay} x2={bx + (bx - ax) * 50} y2={by + (by - ay) * 50} />;
+        body = (
+          <line
+            x1={ax}
+            y1={ay}
+            x2={bx + (bx - ax) * 50}
+            y2={by + (by - ay) * 50}
+          />
+        );
         break;
       case "hline":
         body = (
           <>
             <line x1={0} x2={plotW} y1={ay} y2={ay} />
-            <text x={plotW - 4} y={ay - 3} textAnchor="end" className="drw-label">
+            <text
+              x={plotW - 4}
+              y={ay - 3}
+              textAnchor="end"
+              className="drw-label"
+            >
               {d.a.p.toFixed(1)}
             </text>
           </>
@@ -553,7 +844,15 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         body = <line x1={ax} x2={ax} y1={0} y2={priceH} />;
         break;
       case "box":
-        body = <rect x={Math.min(ax, bx)} y={Math.min(ay, by)} width={Math.abs(bx - ax)} height={Math.abs(by - ay)} className="drw-box" />;
+        body = (
+          <rect
+            x={Math.min(ax, bx)}
+            y={Math.min(ay, by)}
+            width={Math.abs(bx - ax)}
+            height={Math.abs(by - ay)}
+            className="drw-box"
+          />
+        );
         break;
       case "range": {
         const dp = (d.b?.p ?? d.a.p) - d.a.p;
@@ -567,7 +866,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               height={Math.abs(by - ay)}
               className={`drw-range ${dp >= 0 ? "up" : "down"}`}
             />
-            <text x={(ax + bx) / 2} y={Math.min(ay, by) - 4} textAnchor="middle" className="drw-label">
+            <text
+              x={(ax + bx) / 2}
+              y={Math.min(ay, by) - 4}
+              textAnchor="middle"
+              className="drw-label"
+            >
               {`${dp >= 0 ? "+" : ""}${dp.toFixed(1)} pts (${((dp / d.a.p) * 100).toFixed(2)}%) · ${String(nb)} bars`}
             </text>
           </>
@@ -575,10 +879,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         break;
       }
       case "up":
-        body = <path d={`M ${String(ax)} ${String(ay + 2)} l -6 11 h 12 z`} className="drw-mk up" />;
+        body = (
+          <path
+            d={`M ${String(ax)} ${String(ay + 2)} l -6 11 h 12 z`}
+            className="drw-mk up"
+          />
+        );
         break;
       case "down":
-        body = <path d={`M ${String(ax)} ${String(ay - 2)} l -6 -11 h 12 z`} className="drw-mk down" />;
+        body = (
+          <path
+            d={`M ${String(ax)} ${String(ay - 2)} l -6 -11 h 12 z`}
+            className="drw-mk down"
+          />
+        );
         break;
       case "text":
         body = (
@@ -655,7 +969,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         >
           ✕
         </button>
-        <button type="button" title="Reset view (or double-click the chart)" onClick={resetAll}>
+        <button
+          type="button"
+          title="Reset view (or double-click the chart)"
+          onClick={resetAll}
+        >
           ⟲
         </button>
       </div>
@@ -677,10 +995,42 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             <span className="sep" />
             {(
               [
-                ["History", showHist, setShowHist, `previous ${String(new Set(hist.map((b) => b.session)).size)} sessions`],
-                ["S/R", showSr, setShowSr, "major support / resistance from swing pivots over the history (engine/ind/sr.py)"],
-                ["Zones", showZones, setShowZones, "merged level zones (Options §4.10)"],
-                ["Bubbles", bubOn, setBubOn, "trade bubbles (Orderbook §6.6.3)"],
+                [
+                  "History",
+                  showHist,
+                  setShowHist,
+                  `previous ${String(new Set(hist.map((b) => b.session)).size)} sessions`,
+                ],
+                [
+                  "S/R",
+                  showSr,
+                  setShowSr,
+                  "major support / resistance from swing pivots over the history (engine/ind/sr.py)",
+                ],
+                [
+                  "Zones",
+                  showZones,
+                  setShowZones,
+                  "merged level zones (Options §4.10)",
+                ],
+                [
+                  "Bubbles",
+                  bubOn,
+                  setBubOn,
+                  "trade bubbles (Orderbook §6.6.3)",
+                ],
+                [
+                  "Footprint",
+                  fpOn,
+                  setFpOn,
+                  "footprint cells (sold × bought per 5 pts) at 1 m when ≤ 60 bars are visible",
+                ],
+                [
+                  "Key levels",
+                  keyOn,
+                  setKeyOn,
+                  "pdPOC/pdVAH/pdVAL, PDH/PDL, nearest naked POCs and unfinished auctions, magnets",
+                ],
               ] as const
             ).map(([label, on, set, tip]) => (
               <button
@@ -698,15 +1048,26 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           </span>
           <b>
             NIFTY FUT · {tf}m · {eod.session?.date}
-            {formingSec !== null ? <span className="forming"> · forming {formingSec}s</span> : null}
+            {formingSec !== null ? (
+              <span className="forming"> · forming {formingSec}s</span>
+            ) : null}
           </b>
           {hb ? (
             <span>
               {" "}
-              {hm(hb.min)} O <i>{hb.o.toFixed(1)}</i> H <i>{hb.h.toFixed(1)}</i> L <i>{hb.l.toFixed(1)}</i> C{" "}
-              <i className={hb.c >= hb.o ? "up" : "down"}>{hb.c.toFixed(1)}</i> Vol <i>{hb.v === null ? "—" : hb.v.toLocaleString("en-IN")}</i> Δ{" "}
-              <i className={(hb.delta ?? 0) < 0 ? "down" : "up"}>{hb.delta === null ? "—" : `${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")}`}</i> VWAP{" "}
-              <i className="vw">{vAt === null || vAt === undefined ? "—" : vAt.toFixed(1)}</i>
+              {hm(hb.min)} O <i>{hb.o.toFixed(1)}</i> H <i>{hb.h.toFixed(1)}</i>{" "}
+              L <i>{hb.l.toFixed(1)}</i> C{" "}
+              <i className={hb.c >= hb.o ? "up" : "down"}>{hb.c.toFixed(1)}</i>{" "}
+              Vol <i>{hb.v === null ? "—" : hb.v.toLocaleString("en-IN")}</i> Δ{" "}
+              <i className={(hb.delta ?? 0) < 0 ? "down" : "up"}>
+                {hb.delta === null
+                  ? "—"
+                  : `${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")}`}
+              </i>{" "}
+              VWAP{" "}
+              <i className="vw">
+                {vAt === null || vAt === undefined ? "—" : vAt.toFixed(1)}
+              </i>
             </span>
           ) : null}
         </div>
@@ -730,6 +1091,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             }}
           >
             <defs>
+              <pattern id="hatch-amber" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="6" height="6" fill="rgba(245,158,11,0.06)" />
+                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(245,158,11,0.5)" strokeWidth="1.5" />
+              </pattern>
+              <pattern id="hatch-violet" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="6" height="6" fill="rgba(167,139,250,0.06)" />
+                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(167,139,250,0.5)" strokeWidth="1.5" />
+              </pattern>
               <clipPath id="plot-clip">
                 <rect x={0} y={0} width={plotW} height={priceH} />
               </clipPath>
@@ -756,19 +1125,47 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               </g>
             ))}
             {tTicks.map((i) => (
-              <line key={`g${String(i)}`} x1={x(i)} x2={x(i)} y1={0} y2={priceH} className="grid" />
+              <line
+                key={`g${String(i)}`}
+                x1={x(i)}
+                x2={x(i)}
+                y1={0}
+                y2={priceH}
+                className="grid"
+              />
             ))}
             <g clipPath="url(#plot-clip)">
               {zones.map((z) => {
                 const top = y(Math.max(z.high, z.low + 1));
-                const h = Math.max(2, y(z.low - (z.high === z.low ? 1 : 0)) - top);
+                const h = Math.max(
+                  2,
+                  y(z.low - (z.high === z.low ? 1 : 0)) - top,
+                );
                 return (
-                  <g key={`${String(z.low)}-${String(z.high)}`} className={`zone ${z.role === "RESISTANCE" ? "res" : "sup"}`}>
-                    <rect x={0} width={plotW} y={top} height={h} style={{ opacity: 0.08 + 0.22 * z.strength }} />
-                    <text x={plotW - 4} y={top - 2} textAnchor="end" className="zone-label">
+                  <g
+                    key={`${String(z.low)}-${String(z.high)}`}
+                    className={`zone ${z.role === "RESISTANCE" ? "res" : "sup"}`}
+                  >
+                    <rect
+                      x={0}
+                      width={plotW}
+                      y={top}
+                      height={h}
+                      style={{ opacity: 0.08 + 0.22 * z.strength }}
+                    />
+                    <text
+                      x={plotW - 4}
+                      y={top - 2}
+                      textAnchor="end"
+                      className="zone-label"
+                    >
                       {z.low.toFixed(0)}
-                      {z.high !== z.low ? `-${z.high.toFixed(0)}` : ""} {z.role === "RESISTANCE" ? "R" : "S"} ×{z.sources.length} ·{" "}
-                      {z.sources.map((s) => s.replace(/_[\d.]+$/, "")).join(", ")}
+                      {z.high !== z.low ? `-${z.high.toFixed(0)}` : ""}{" "}
+                      {z.role === "RESISTANCE" ? "R" : "S"} ×{z.sources.length}{" "}
+                      ·{" "}
+                      {z.sources
+                        .map((s) => s.replace(/_[\d.]+$/, ""))
+                        .join(", ")}
                     </text>
                   </g>
                 );
@@ -777,35 +1174,152 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 const top = y(z.high + 1);
                 const h = Math.max(3, y(z.low - 1) - top);
                 return (
-                  <g key={`sr${String(z.price)}`} className={`sr ${z.role === "RESISTANCE" ? "res" : "sup"}`}>
-                    <rect x={0} width={plotW} y={top} height={h} style={{ opacity: 0.1 + 0.25 * z.score }} />
+                  <g
+                    key={`sr${String(z.price)}`}
+                    className={`sr ${z.role === "RESISTANCE" ? "res" : "sup"}`}
+                  >
+                    <rect
+                      x={0}
+                      width={plotW}
+                      y={top}
+                      height={h}
+                      style={{ opacity: 0.1 + 0.25 * z.score }}
+                    />
                     <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
                     <text x={6} y={top - 2} className="sr-label">
                       {z.role === "RESISTANCE" ? "R" : "S"}
-                      {String(k + 1)} {z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })} · {z.touches} touches · score {z.score.toFixed(2)}
+                      {String(k + 1)}{" "}
+                      {z.price.toLocaleString("en-IN", {
+                        maximumFractionDigits: 0,
+                      })}{" "}
+                      · {z.touches} touches · score {z.score.toFixed(2)}
                     </text>
                   </g>
                 );
               })}
               {seps.map((sp) => (
                 <g key={`sep${sp.day}`} className="sess-sep">
-                  <line x1={x(sp.i - 0.5)} x2={x(sp.i - 0.5)} y1={0} y2={priceH} />
+                  <line
+                    x1={x(sp.i - 0.5)}
+                    x2={x(sp.i - 0.5)}
+                    y1={0}
+                    y2={priceH}
+                  />
                   <text x={x(sp.i - 0.5) + 4} y={12}>
                     {sp.day}
                   </text>
                 </g>
               ))}
+              {fpMode
+                ? vis.map((b, k) => {
+                    const i = i0 + k;
+                    return (
+                      <g key={`fp${b.day}${String(b.min)}`} className="fp">
+                        {(b.cells ?? []).map((c) => {
+                          const [p0 = 0, sold = 0, bought = 0] = c;
+                          const d = bought - sold;
+                          const top = y(p0 + 5);
+                          const h = Math.max(1, y(p0) - top - 0.5);
+                          return (
+                            <g key={p0}>
+                              <rect
+                                x={x(i) - bw * 0.45}
+                                width={Math.max(1, bw * 0.9)}
+                                y={top}
+                                height={h}
+                                className={d >= 0 ? "fpc up" : "fpc down"}
+                                style={{
+                                  opacity:
+                                    0.15 +
+                                    0.75 * Math.min(1, Math.abs(d) / cellMax),
+                                }}
+                              >
+                                <title>{`${p0.toFixed(0)}–${(p0 + 5).toFixed(0)} · sold ${String(sold)} × bought ${String(bought)} · Δ ${String(d)}`}</title>
+                              </rect>
+                              {bw >= 54 && h >= 9 ? (
+                                <text
+                                  x={x(i)}
+                                  y={top + h / 2 + 3}
+                                  textAnchor="middle"
+                                  className="fpt"
+                                >
+                                  {sold}×{bought}
+                                </text>
+                              ) : null}
+                            </g>
+                          );
+                        })}
+                      </g>
+                    );
+                  })
+                : null}
               {vis.map((b, k) => {
+                if (fpMode) {
+                  const i = i0 + k;
+                  return (
+                    <g
+                      key={`${b.day}${String(b.min)}`}
+                      className={`cdl thin ${b.c >= b.o ? "up" : "down"}`}
+                    >
+                      <line
+                        x1={x(i) + bw * 0.47}
+                        x2={x(i) + bw * 0.47}
+                        y1={y(b.h)}
+                        y2={y(b.l)}
+                      />
+                    </g>
+                  );
+                }
                 const i = i0 + k;
                 const up = b.c >= b.o;
                 return (
-                  <g key={`${b.day}${String(b.min)}`} className={`cdl ${up ? "up" : "down"}${b.today ? "" : " hist"}`}>
+                  <g
+                    key={`${b.day}${String(b.min)}`}
+                    className={`cdl ${up ? "up" : "down"}${b.today ? "" : " hist"}`}
+                  >
                     <line x1={x(i)} x2={x(i)} y1={y(b.h)} y2={y(b.l)} />
-                    <rect x={x(i) - bw * 0.35} width={Math.max(1, bw * 0.7)} y={y(Math.max(b.o, b.c))} height={Math.max(1, Math.abs(y(b.o) - y(b.c)))} />
+                    <rect
+                      x={x(i) - bw * 0.35}
+                      width={Math.max(1, bw * 0.7)}
+                      y={y(Math.max(b.o, b.c))}
+                      height={Math.max(1, Math.abs(y(b.o) - y(b.c)))}
+                    />
                   </g>
                 );
               })}
-              {vwapPath ? <polyline points={vwapPath} className="vwap-curve" /> : null}
+              {traps.map((z) => (
+                <g
+                  key={`trap${String(z.low)}`}
+                  className={`trap ${z.side.toUpperCase().startsWith("B") ? "buyers" : "sellers"}`}
+                >
+                  <rect
+                    x={0}
+                    width={plotW}
+                    y={y(z.high)}
+                    height={Math.max(3, y(z.low) - y(z.high))}
+                  />
+                  <text x={plotW / 2} y={y(z.high) - 2} textAnchor="middle">
+                    Trapped{" "}
+                    {z.side.toUpperCase().startsWith("B")
+                      ? "buyers"
+                      : "sellers"}{" "}
+                    {z.low.toFixed(0)}–{z.high.toFixed(0)}
+                  </text>
+                </g>
+              ))}
+              {bandPaths.map((bp) =>
+                bp.d ? (
+                  <polyline
+                    key={`band${String(bp.k)}`}
+                    points={bp.d}
+                    className={`vwap-band b${String(Math.abs(bp.k))}`}
+                  />
+                ) : null,
+              )}
+              {vwapPath ? (
+                <polyline points={vwapPath} className="vwap-curve" />
+              ) : null}
+              {keyLines.map((kl) => lvl(kl.v, kl.cls, kl.label))}
               {lvl(eod.indicators?.poc, "lvl poc", "POC")}
               {lvl(eod.indicators?.vah, "lvl va", "VAH")}
               {lvl(eod.indicators?.val, "lvl va", "VAL")}
@@ -828,20 +1342,80 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               {draft ? renderDrawing(draft, true) : null}
             </g>
             <g clipPath="url(#prof-clip)">
+              {(eod.profile_prev ?? []).map((p) => {
+                const pm = Math.max(
+                  1,
+                  ...(eod.profile_prev ?? []).map(
+                    (q) => q.buy + q.sell + q.uncl,
+                  ),
+                );
+                const w = ((p.buy + p.sell + p.uncl) / pm) * (PROF_W - 6);
+                return (
+                  <rect
+                    key={`pp${String(p.price)}`}
+                    x={plotW + PROF_W - w}
+                    y={y(p.price + 5)}
+                    width={w}
+                    height={Math.max(1, y(p.price) - y(p.price + 5) - 1)}
+                    className="prof prev"
+                  />
+                );
+              })}
               {prof.map((p) => {
                 const w = ((p.buy + p.sell + p.uncl) / pmax) * (PROF_W - 6);
-                return <rect key={p.price} x={plotW + PROF_W - w} y={y(p.price + 5)} width={w} height={Math.max(1, y(p.price) - y(p.price + 5) - 1)} className="prof" />;
+                return (
+                  <rect
+                    key={p.price}
+                    x={plotW + PROF_W - w}
+                    y={y(p.price + 5)}
+                    width={w}
+                    height={Math.max(1, y(p.price) - y(p.price + 5) - 1)}
+                    className="prof"
+                  />
+                );
               })}
             </g>
-            <line x1={plotW + PROF_W} x2={plotW + PROF_W} y1={0} y2={deltaTop + DELTA_H} className="axis" />
-            <line x1={0} x2={W} y1={deltaTop + DELTA_H} y2={deltaTop + DELTA_H} className="axis" />
-            <line x1={0} x2={plotW} y1={deltaMid} y2={deltaMid} className="axis" />
+            <line
+              x1={plotW + PROF_W}
+              x2={plotW + PROF_W}
+              y1={0}
+              y2={deltaTop + DELTA_H}
+              className="axis"
+            />
+            <line
+              x1={0}
+              x2={W}
+              y1={deltaTop + DELTA_H}
+              y2={deltaTop + DELTA_H}
+              className="axis"
+            />
+            <line
+              x1={0}
+              x2={plotW}
+              y1={deltaMid}
+              y2={deltaMid}
+              className="axis"
+            />
             <g clipPath="url(#vol-clip)">
               {vis.map((b, k) => {
                 const i = i0 + k;
                 const h = ((b.v ?? 0) / vmaxBar) * (VOL_H - 2);
-                const cls = b.delta === null ? "vol na" : b.delta >= 0 ? "vol up" : "vol down";
-                return <rect key={`v${b.day}${String(b.min)}`} x={x(i) - bw * 0.35} width={Math.max(1, bw * 0.7)} y={volTop + VOL_H - h} height={h} className={cls} />;
+                const cls =
+                  b.delta === null
+                    ? "vol na"
+                    : b.delta >= 0
+                      ? "vol up"
+                      : "vol down";
+                return (
+                  <rect
+                    key={`v${b.day}${String(b.min)}`}
+                    x={x(i) - bw * 0.35}
+                    width={Math.max(1, bw * 0.7)}
+                    y={volTop + VOL_H - h}
+                    height={h}
+                    className={cls}
+                  />
+                );
               })}
             </g>
             <text x={4} y={volTop + 10} className="tick">
@@ -869,20 +1443,52 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               })}
             </g>
             <g clipPath="url(#delta-clip)">
-              {cvdPath.length > 1 ? <polyline points={cvdPath.join(" ")} className="cvd-line" /> : null}
+              <line
+                x1={0}
+                x2={plotW}
+                y1={deltaMid}
+                y2={deltaMid}
+                className="zero"
+              />
+              {rollPath.length > 1 ? (
+                <polyline points={rollPath.join(" ")} className="cvd-roll" />
+              ) : null}
+              {cvdPath.length > 1 ? (
+                <polyline points={cvdPath.join(" ")} className="cvd-line" />
+              ) : null}
             </g>
             <text x={4} y={deltaTop + 10} className="tick">
-              CVD (session, from bar delta){vis.every((b) => b.delta === null) ? " — no footprint for these bars" : ""}
+              CVD session (blue) · rolling 5 m (amber) · zero line
+              {vis.every((b) => b.delta === null)
+                ? " — no footprint for these bars"
+                : ""}
             </text>
             {tTicks.map((i) => (
-              <text key={`t${String(i)}`} x={x(i)} y={H - 6} textAnchor="middle" className="tick">
+              <text
+                key={`t${String(i)}`}
+                x={x(i)}
+                y={H - 6}
+                textAnchor="middle"
+                className="tick"
+              >
                 {bars[i] ? hm(bars[i].min) : null}
               </text>
             ))}
             {livePrice !== null && livePrice >= ylo && livePrice <= yhi ? (
               <g pointerEvents="none" className="last-px">
-                <line x1={0} x2={plotW + PROF_W} y1={y(livePrice)} y2={y(livePrice)} />
-                <rect data-link="chart-price" x={plotW + PROF_W + 1} y={y(livePrice) - 8} width={AXIS_W - 2} height={16} />
+                <line
+                  x1={0}
+                  x2={plotW + PROF_W}
+                  y1={y(livePrice)}
+                  y2={y(livePrice)}
+                />
+                <rect
+                  data-link="chart-price"
+                  x={plotW + PROF_W + 1}
+                  y={y(livePrice) - 8}
+                  width={AXIS_W - 2}
+                  height={16}
+                />
                 <text x={plotW + PROF_W + 6} y={y(livePrice) + 4}>
                   {livePrice.toFixed(1)}
                 </text>
@@ -890,13 +1496,34 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             ) : null}
             {crossOk && hb ? (
               <g pointerEvents="none">
-                <line x1={x(hIdx)} x2={x(hIdx)} y1={0} y2={deltaTop + DELTA_H} className="crosshair" />
-                <rect x={x(hIdx) - 22} y={deltaTop + DELTA_H + 2} width={44} height={16} className="axis-tag" />
-                <text x={x(hIdx)} y={deltaTop + DELTA_H + 14} textAnchor="middle" className="axis-tag-t">
+                <line
+                  x1={x(hIdx)}
+                  x2={x(hIdx)}
+                  y1={0}
+                  y2={deltaTop + DELTA_H}
+                  className="crosshair"
+                />
+                <rect
+                  x={x(hIdx) - 22}
+                  y={deltaTop + DELTA_H + 2}
+                  width={44}
+                  height={16}
+                  className="axis-tag"
+                />
+                <text
+                  x={x(hIdx)}
+                  y={deltaTop + DELTA_H + 14}
+                  textAnchor="middle"
+                  className="axis-tag-t"
+                >
                   {hm(hb.min)}
                 </text>
                 {hb.delta !== null && mouse.y >= volTop ? (
-                  <text x={x(hIdx) + 6} y={deltaTop + 22} className={`delta-tag ${hb.delta < 0 ? "down" : "up"}`}>
+                  <text
+                    x={x(hIdx) + 6}
+                    y={deltaTop + 22}
+                    className={`delta-tag ${hb.delta < 0 ? "down" : "up"}`}
+                  >
                     {`Δ ${hb.delta > 0 ? "+" : ""}${hb.delta.toLocaleString("en-IN")} · CVD ${(cvdLine[hIdx] ?? 0).toLocaleString("en-IN")}`}
                   </text>
                 ) : null}
@@ -904,9 +1531,25 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             ) : null}
             {crossP !== null && mouse !== null ? (
               <g pointerEvents="none">
-                <line x1={0} x2={plotW} y1={mouse.y} y2={mouse.y} className="crosshair" />
-                <rect x={plotW + PROF_W + 1} y={mouse.y - 8} width={AXIS_W - 2} height={16} className="axis-tag" />
-                <text x={plotW + PROF_W + 6} y={mouse.y + 4} className="axis-tag-t">
+                <line
+                  x1={0}
+                  x2={plotW}
+                  y1={mouse.y}
+                  y2={mouse.y}
+                  className="crosshair"
+                />
+                <rect
+                  x={plotW + PROF_W + 1}
+                  y={mouse.y - 8}
+                  width={AXIS_W - 2}
+                  height={16}
+                  className="axis-tag"
+                />
+                <text
+                  x={plotW + PROF_W + 6}
+                  y={mouse.y + 4}
+                  className="axis-tag-t"
+                >
                   {crossP.toFixed(1)}
                 </text>
               </g>
@@ -919,7 +1562,13 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               }}
             >
               <title>Auto-scale price</title>
-              <rect x={W - AXIS_W + 4} y={H - TIME_H + 2} width={18} height={16} rx={3} />
+              <rect
+                x={W - AXIS_W + 4}
+                y={H - TIME_H + 2}
+                width={18}
+                height={16}
+                rx={3}
+              />
               <text x={W - AXIS_W + 13} y={H - TIME_H + 14} textAnchor="middle">
                 A
               </text>
@@ -927,9 +1576,16 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           </svg>
         </div>
         <div className="chart-foot">
-          VWAP curve: CANDLE-tier ({eod.vwap_curve?.method ?? "—"}); archived exact session VWAP{" "}
-          {(eod.indicators?.vwap ?? null) === null ? "—" : (eod.indicators?.vwap ?? 0).toFixed(2)}. Zones merged per Options §4.10
-          {eod.options.snapshot_ts ? " incl. the option chain" : " (no option chain stored for this day)"}.
+          VWAP curve: CANDLE-tier ({eod.vwap_curve?.method ?? "—"}); archived
+          exact session VWAP{" "}
+          {(eod.indicators?.vwap ?? null) === null
+            ? "—"
+            : (eod.indicators?.vwap ?? 0).toFixed(2)}
+          . Zones merged per Options §4.10
+          {eod.options.snapshot_ts
+            ? " incl. the option chain"
+            : " (no option chain stored for this day)"}
+          .
         </div>
       </div>
     </div>

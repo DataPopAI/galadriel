@@ -12,6 +12,8 @@ export interface EodBar {
   readonly uncl: number | null;
   readonly src: string;
   readonly forming?: boolean;
+  /** Live only: footprint cells [price low, sold at bid, bought at ask, unclassified] (Orderbook §6.5). */
+  readonly cells?: readonly (readonly number[])[];
   /** History bars only: the session they belong to. */
   readonly session?: string;
 }
@@ -136,6 +138,7 @@ export interface ChainRow {
   readonly gamma: number | null;
   readonly theta: number | null;
   readonly vega: number | null;
+  readonly ltp_ch?: number | null;
 }
 export interface JournalRow {
   readonly trade_id: string;
@@ -171,7 +174,14 @@ export interface Eod {
   readonly journal: readonly JournalRow[];
   readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
   readonly settings?: Readonly<Record<string, readonly { key: string; value: unknown }[]>>;
-  readonly vwap_curve?: { readonly tier: string; readonly method: string; readonly values: readonly (number | null)[] };
+  readonly vwap_curve?: {
+    readonly tier: string;
+    readonly method: string;
+    readonly values: readonly (number | null)[];
+    readonly sigma?: readonly (number | null)[];
+    readonly bands?: readonly number[];
+  };
+  readonly profile_prev?: readonly { price: number; buy: number; sell: number; uncl: number }[];
   readonly levels?: readonly EodZone[];
   readonly bubbles?: readonly { t: string; price: number; side: string; vol: number }[];
   readonly ladder?: readonly { price: number; bought: number; sold: number; uncl: number }[];
