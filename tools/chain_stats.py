@@ -100,6 +100,11 @@ def main() -> int:
             "share": round(reject / max(1, total), 3),
         },
         "median_near_oi_lots": statistics.median(near_oi) if near_oi else None,
+        "india_vix_min_med_max": [
+            min(v := [c.vix for c in chains if c.vix is not None] or [math.nan]),
+            statistics.median(v),
+            max(v),
+        ],
     }
     print(json.dumps(out, indent=1, default=str))
     return 0

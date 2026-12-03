@@ -55,6 +55,8 @@ class OptionsDesk:
         self.stale = StaleQuotes(int(o.STALE_QUOTE_TICKS), float(o.STALE_QUOTE_FP_MOVE))
         self.iv_ewma = IvEwma(float(o.IV_EWMA_SEC))
         self.oi = OiWindow(float(o.OI_WINDOW_MIN) * 60)
+        self.oi_prev: dict[str, float] = {}
+        self.oi_changed: dict[str, float] = {}  # symbol → when its OI last changed (strat OI_STALE_MIN)
         self.writers = WriterBook(float(o.WRITER_SEED_SHARE), float(o.OI_WINDOW_MIN) * 60)
         self.smile = SmileTracker(
             float(o.IV_WALL_HALFLIFE_MIN) * 60, float(o.IV_WALL_PERSIST_MIN) * 60, float(o.IV_WALL_PERSIST_FRAC)
@@ -163,6 +165,10 @@ class OptionsDesk:
         for x in chain.legs:
             self.spreads.add(x.symbol, x.bid, x.ask, now_ts)
             self.oi.add(x.symbol, x.oi, now_ts)
+            if x.oi is not None:
+                if x.symbol in self.oi_prev and self.oi_prev[x.symbol] != x.oi:
+                    self.oi_changed[x.symbol] = now_ts
+                self.oi_prev[x.symbol] = x.oi
             self.iv_ewma.update(x.symbol, x.iv, now_ts)
             self.writers.seed(x.symbol, x.prev_oi, x.ltp, now_ts)
         if self.pcr_open is None:
@@ -347,6 +353,7 @@ class OptionsDesk:
             "basis": basis,
             "parity_forward": None if self.parity is None else self.parity.forward,
             "atm_strike": atm_k,
+            "oi_age_min": self._oi_age_min(chain, atm_k, step, now_ts),
             "iv_atm": self.iv_atm,
             "filter": None
             if self.filtered is None
@@ -384,6 +391,15 @@ class OptionsDesk:
             "straddle_em": straddle_em(legs, atm_k),
             "quality_flags": sorted({*chain.flags, *bflags}),
         }
+
+    def _oi_age_min(self, chain: Chain, atm_k: float | None, step: float, now_ts: float) -> float | None:
+        """Minutes since the OI of any leg within two strikes of ATM last changed (the exchange updates OI
+        in batches; null until a change has been seen this session — strat OI_STALE_MIN fails closed)."""
+        if atm_k is None:
+            return None
+        near = [self.oi_changed[x.symbol] for x in chain.legs
+                if abs(x.strike - atm_k) <= 2 * step + 1e-9 and x.symbol in self.oi_changed]  # fmt: skip
+        return None if not near else round((now_ts - max(near)) / 60.0, 2)
 
     def snapshot(self) -> dict[str, Any]:
         return self.snapshot_last

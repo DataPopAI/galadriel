@@ -49,7 +49,6 @@ NOT_BUILT_FIELDS: dict[str, str] = {
     "adx": "Options §5.7 ADX (computed, not published)",
     "trend_regime": "Options §5 regime TREND / CHOP (computed, not published)",
     "smile_unfit": "Options §4.12 SMILE_UNFIT flag (not published)",
-    "oi_age_min": "Options chain OI timestamp (not published)",
     "best_bid_qty": "Orderbook best-queue sizes (IDEA strategy; tick-regime diagnostic first)",
     "best_ask_qty": "Orderbook best-queue sizes (IDEA strategy)",
     "best_queue_p50": "Orderbook tick_regime median_best_queue (IDEA strategy)",
@@ -197,6 +196,7 @@ class InputAssembler:
         x["oi_walls"] = opt.get("oi_walls") if opt else None
         x["max_pain"] = (lv.get("max_pain") or {}).get("price") if lv.get("max_pain") else None
         x["nwb"] = (opt.get("writers") or {}).get("nwb")
+        x["oi_age_min"] = opt.get("oi_age_min")
         exp = opt.get("expiry")
         x["expiry_day"] = None if exp is None else dt.date.fromisoformat(str(exp)) == now.date()
         if exe:
