@@ -313,3 +313,10 @@ def test_not_config_names_cannot_get_a_value() -> None:
         """,
         "listed under not_config",
     )
+
+
+def test_only_1_and_5_minute_bars() -> None:
+    """Owner rule 2026-12-03: 1-minute bars for signals, 5-minute for context; no other timeframe."""
+    cfg = startup()
+    assert int(cfg.exe.SWING_ATR_TF_MIN) == 5
+    assert int(cfg.ind.SR_TF_MIN) in {1, 5}

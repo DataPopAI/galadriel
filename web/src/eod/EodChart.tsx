@@ -16,7 +16,7 @@ function hm(min: number): string {
 export function istHM(t: string): string {
   return hm(istParts(t).min);
 }
-type TF = 1 | 5 | 15 | 30 | 60;
+type TF = 1 | 5;
 /** Bucket start in IST minutes, aligned to the 09:15 open (as Fyers draws 30 / 60 min bars). */
 const OPEN_MIN = 9 * 60 + 15;
 const bucketMin = (min: number, tf: number): number => OPEN_MIN + Math.floor((min - OPEN_MIN) / tf) * tf;
@@ -989,7 +989,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       <div className="chart-main">
         <div className="chart-legend">
           <span className="tf-btns">
-            {([1, 5, 15, 30, 60] as const).map((k) => (
+            {([1, 5] as const).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -998,7 +998,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   setTf(k);
                 }}
               >
-                {k === 60 ? "1h" : `${String(k)}m`}
+                {`${String(k)}m`}
               </button>
             ))}
             <span className="sep" />

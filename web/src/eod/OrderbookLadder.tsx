@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Eod, ObRow } from "./useEod";
 
 /**
@@ -28,8 +28,6 @@ const fmtL = (v: number | null | undefined, dp = 0): string =>
         maximumFractionDigits: dp,
         minimumFractionDigits: 0,
       });
-
-const STEPS = [0.5, 1, 2.5, 5, 10, 25] as const;
 
 /** Rows at another price step: ≥ B by merging the desk's B-point rows (every metric kept); < B from the
  *  native 50-level book (resting lots and orders only — the §9.1 window metrics exist per B-point row). */
@@ -191,45 +189,15 @@ export function OrderbookLadder({
   const eod = frozen ?? liveEod;
   const ob = eod.orderbook;
   const deskB = ob?.bucket ?? 5;
-  // "AUTO" = the full 50-deep book on screen: the finest step whose rows hold every level, fixed until the
-  // book no longer fits (owner 2026-12-03: "display full 50 tick by tick data, static and anchored")
-  const [mode, setMode] = useState<number | "AUTO">("AUTO");
-  const rowsRef = useRef<HTMLDivElement>(null);
-  const hasOb = ob !== undefined;
-  const [rowsFit, setRowsFit] = useState(61);
-  useEffect(() => {
-    const el = rowsRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setRowsFit(Math.max(23, Math.floor(el.clientHeight / 12)));
-    });
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-    };
-  }, [hasOb]);
-  const N = Math.max(11, Math.floor((rowsFit - 1) / 2));
+  // owner 2026-12-03: fixed 5-point rows (25,450 · 25,455 · …), ROWS_PER_SIDE each side, static and anchored.
+  // Every one of the 50 bid / 50 ask TBT levels is folded into its 5-point row (bid floor, ask ceil — §3).
+  const step = deskB;
+  const N = ob?.rows_per_side ?? 11;
   const lvAll = ob?.per_level ?? [];
   const bidPx = lvAll.filter((q) => q.side === "BID").map((q) => q.price);
   const askPx = lvAll.filter((q) => q.side === "ASK").map((q) => q.price);
   const lastPx =
     ob?.last_price ?? eod.live?.price ?? eod.bars.at(-1)?.c ?? null;
-  const reach =
-    lastPx === null || bidPx.length + askPx.length === 0
-      ? 0
-      : Math.max(
-          lastPx - Math.min(...bidPx, lastPx),
-          Math.max(...askPx, lastPx) - lastPx,
-        );
-  const fits = (st: number): boolean =>
-    Math.ceil(reach / st) + 2 <=
-    Math.floor((1 - (ob?.recenter_edge_pct ?? 0.2)) * N);
-  const [autoStep, setAutoStep] = useState<number | null>(null);
-  if (mode === "AUTO" && reach > 0 && (autoStep === null || !fits(autoStep))) {
-    const st = STEPS.find((x) => fits(x)) ?? 25;
-    if (st !== autoStep) setAutoStep(st);
-  }
-  const step = mode === "AUTO" ? (autoStep ?? deskB) : mode;
   const B = step;
   const edge = ob?.recenter_edge_pct ?? 0.2;
   const last = lastPx;
@@ -245,10 +213,6 @@ export function OrderbookLadder({
     lastRow !== null &&
     (center === null ||
       Math.abs(lastRow - center) > (1 - edge) * N * B ||
-      (mode === "AUTO" &&
-        reach > 0 &&
-        (Math.min(...bidPx) < center - N * B ||
-          Math.max(...askPx) > center + N * B)) ||
       Math.round(center * 1e4) % Math.round(B * 1e4) !== 0)
   ) {
     center = lastRow;
@@ -361,22 +325,6 @@ export function OrderbookLadder({
           {frozen ? " · PAUSED" : ""}
         </b>
         <span className="obl-ctl">
-          <select
-            value={String(mode)}
-            title="Price step (display only). Full 50 = the finest step that keeps every one of the 50 bid and 50 ask levels on screen; it stays fixed until the book outgrows it"
-            onChange={(e) => {
-              setMode(
-                e.target.value === "AUTO" ? "AUTO" : Number(e.target.value),
-              );
-            }}
-          >
-            <option value="AUTO">Full 50</option>
-            {STEPS.map((st) => (
-              <option key={st} value={st}>
-                {st} pt
-              </option>
-            ))}
-          </select>
           {(["SQRT", "LINEAR", "LOG"] as const).map((s) => (
             <button
               key={s}
@@ -419,10 +367,7 @@ export function OrderbookLadder({
         <span>Exec</span>
         <span>Pulled</span>
       </div>
-      <div
-        className={`obl-rows${2 * N + 1 > 41 ? " dense" : ""}`}
-        ref={rowsRef}
-      >
+      <div className="obl-rows">
         {prices.map((p) => {
           const bid = get("BID", p);
           const ask = get("ASK", p);
@@ -520,7 +465,7 @@ export function OrderbookLadder({
                   <div className="obl-px">
                     {isLast ? <span className="arrow">▶</span> : null}
                     {partial ? "≈" : ""}
-                    {fmtL(p, B < 5 ? 1 : 0)}
+                    {fmtL(p, 0)}
                     {absorbed.has(Math.round(p * 100)) ||
                     bid?.absorbed ||
                     ask?.absorbed ? (
