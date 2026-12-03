@@ -301,21 +301,38 @@ class CvdState:
         self.__init__(self.cvd_window_sec, self.flow_window_sec, self.max_unclassified_pct)  # type: ignore[misc]
 
 
-def cvd_divergence(bars: list[tuple[float, float, int]], lookback: int) -> str | None:
-    """OB §5.2 CVD divergence (estimated), on completed 1-minute bars ``(high, low, session CVD at close)``.
+def _pivots(vals: list[float], n: int, high: bool) -> list[int]:
+    """Indices of confirmed swing pivots: strictly beyond the ``n`` bars before, at least as far as the ``n``
+    bars after (so a pivot is confirmed ``n`` bars late and never repaints)."""
+    out = []
+    for i in range(n, len(vals) - n):
+        v, left, right = vals[i], vals[i - n : i], vals[i + 1 : i + n + 1]
+        is_high = v > max(left) and v >= max(right)
+        is_low = v < min(left) and v <= min(right)
+        if is_high if high else is_low:
+            out.append(i)
+    return out
 
-    BEARISH: the newest bar makes a high above every high of the previous ``lookback`` bars while its CVD
-    is below the CVD of the bar that held that prior high. BULLISH: the mirror on lows. NONE otherwise.
-    Null until ``lookback + 1`` bars exist (no prior swing to diverge from).
-    """
-    if lookback < 1 or len(bars) < lookback + 1:
+
+def cvd_divergence(bars: list[tuple[float, float, int]], pivot_bars: int, max_span: int) -> str | None:
+    """OB §5.2 CVD divergence (estimated), pivot-based, on completed 1-minute bars
+    ``(high, low, session CVD at close)``.
+
+    The two most recent confirmed swing highs (``pivot_bars`` each side) no more than ``max_span`` bars
+    apart: BEARISH when the later one is a higher high with a lower CVD. Mirror on swing lows for BULLISH.
+    When both pairs diverge, the more recent pivot wins. NONE when neither does; null until enough bars
+    exist to confirm two pivots."""
+    n = pivot_bars
+    if n < 1 or len(bars) < 2 * n + 2:
         return None
-    h, lo, c = bars[-1]
-    prior = bars[-lookback - 1 : -1]
-    ph = max(range(len(prior)), key=lambda i: prior[i][0])
-    pl = min(range(len(prior)), key=lambda i: prior[i][1])
-    if h > prior[ph][0] and c < prior[ph][2]:
-        return "BEARISH"
-    if lo < prior[pl][1] and c > prior[pl][2]:
-        return "BULLISH"
-    return "NONE"
+    hs, ls, cs = [b[0] for b in bars], [b[1] for b in bars], [b[2] for b in bars]
+    found: list[tuple[int, str]] = []
+    ph = _pivots(hs, n, high=True)
+    if len(ph) >= 2 and ph[-1] - ph[-2] <= max_span and hs[ph[-1]] > hs[ph[-2]] and cs[ph[-1]] < cs[ph[-2]]:
+        found.append((ph[-1], "BEARISH"))
+    pl = _pivots(ls, n, high=False)
+    if len(pl) >= 2 and pl[-1] - pl[-2] <= max_span and ls[pl[-1]] < ls[pl[-2]] and cs[pl[-1]] > cs[pl[-2]]:
+        found.append((pl[-1], "BULLISH"))
+    if not found:
+        return "NONE"
+    return max(found)[1]

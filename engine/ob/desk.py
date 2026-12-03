@@ -359,13 +359,14 @@ class OrderbookDesk:
             self.atr_for_traps = self.atr_1m.value
         for sink in self.bar_sinks:
             sink(b)
-        lb = self.cfg.ob.CVD_DIV_LOOKBACK_BARS
+        pv, span = self.cfg.ob.CVD_DIV_PIVOT_BARS, self.cfg.ob.CVD_DIV_MAX_SPAN_BARS
         self.div_bars.append((b.high * self.tick, b.low * self.tick, self.cvd.session_cvd))
-        if lb is not None:
-            self.div_bars = self.div_bars[-(int(lb) + 1) :]
+        if pv is not None and span is not None:
+            self.div_bars = self.div_bars[-(int(span) + 2 * int(pv) + 2) :]
         tot = self.cvd.session_buy + self.cvd.session_sell + self.cvd.session_uncl
         sess_ok = tot > 0 and self.cvd.session_uncl / tot <= float(self.cfg.ob.MAX_UNCLASSIFIED_PCT)
-        self.cvd_div = cvd_divergence(self.div_bars, int(lb)) if lb is not None and sess_ok else None
+        ready = pv is not None and span is not None and sess_ok
+        self.cvd_div = cvd_divergence(self.div_bars, int(pv), int(span)) if ready else None
         self.bar_index[b.bar_ts] = len(self.bar_index)
         idx = self.bar_index[b.bar_ts]
         # swing ATR on SWING_ATR_TF_MIN bars, from 1-minute bars by summation
@@ -566,7 +567,7 @@ class OrderbookDesk:
                 "session": self.cvd.session_cvd if self.cvd.quality_ok() else None,
                 "rolling": self.cvd.rolling_cvd(),
                 "slope": self.cvd.cvd_slope(now_ns, None if ob.CVD_SLOPE_SEC is None else float(ob.CVD_SLOPE_SEC)),
-                "divergence": self.cvd_div,  # §5.2, CVD_DIV_LOOKBACK_BARS (provisional); null until enough bars
+                "divergence": self.cvd_div,  # §5.2 pivot-based (CVD_DIV_PIVOT_BARS / MAX_SPAN_BARS, provisional)
                 "quality": "OK" if self.cvd.quality_ok() else "LOW",
                 "cq_joint": cq,
                 "unclassified_pct": self.cvd.unclassified_pct(),
