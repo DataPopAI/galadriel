@@ -29,6 +29,24 @@ export interface EodIndicators {
   readonly tier: string | null;
   readonly lot_size: number | null;
 }
+export interface OptionsDeskView {
+  readonly iv_atm: number | null;
+  readonly atm_strike: number | null;
+  readonly expiry: string | null;
+  readonly basis: number | null;
+  readonly pcr_oi: number | null;
+  readonly pcr_vol: number | null;
+  readonly pcr_change: number | null;
+  readonly max_pain: { price: number; flat: boolean; label: string } | null;
+  readonly gamma: { call_wall: number | null; put_wall: number | null; validated: boolean; convention: string } | null;
+  readonly iv_walls: readonly { strike: number; kind: string; strength: number }[] | null;
+  readonly writers: { nwb: unknown; rr25: number | null; bf25: number | null } | null;
+  readonly oi_walls: readonly { strike: number; role: string; state: string; concentration: number | null }[] | null;
+  readonly straddle_em: unknown;
+  readonly filter: { strikes_requested: number; after_liquidity: number; after_sanity: number; removed: readonly { strike: number; type: string; reason: string }[] } | null;
+  readonly quality_flags: readonly string[] | null;
+}
+
 export interface ChainRow {
   readonly expiry: string;
   readonly strike: number;
@@ -65,7 +83,14 @@ export interface Eod {
   readonly previous: readonly EodIndicators[];
   readonly profile: readonly { price: number; buy: number; sell: number; uncl: number }[];
   readonly naked_pocs: readonly { origin: string; price: number }[];
-  readonly options: { readonly snapshot_ts: string | null; readonly rows: readonly ChainRow[] };
+  readonly options: {
+    readonly snapshot_ts: string | null;
+    readonly rows: readonly ChainRow[];
+    readonly spot?: number | null;
+    readonly vix?: number | null;
+    /** Live only: the Options desk's own outputs on the newest chain (Options §4–§5). */
+    readonly desk?: OptionsDeskView;
+  };
   readonly journal: readonly JournalRow[];
   readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
   readonly settings?: Readonly<Record<string, readonly { key: string; value: unknown }[]>>;

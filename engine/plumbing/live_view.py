@@ -29,6 +29,7 @@ from typing import Any
 from engine.ind.desk import IndicatorsDesk
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
+from engine.opt.desk import OptionsDesk
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
@@ -101,6 +102,10 @@ class LiveView:
         self.ind = IndicatorsDesk(cfg, fut["ticker"], float(fut["tick"]), self.day, self.t_open, self.t_close,
                                   prior=(static or {}).get("ind_prior"))  # fmt: skip
         self.ind.attach(self.ob)
+        fut_exp = dt.date.fromisoformat(str(fut["expiry"])) if fut.get("expiry") else None
+        self.opt = OptionsDesk(cfg, self.day, int(fut["lot_size"]), fut_exp)
+        self.opt_snap: dict[str, Any] = {}
+        self.spot_sym = str(meta.get("spot") or "NSE:NIFTY50-INDEX")
         self.static = dict(static or {})
         self.lot = int(fut["lot_size"])
         self.ind_ns = int(cfg.ind.PUBLISH_SEC) * 1_000_000_000
@@ -126,11 +131,10 @@ class LiveView:
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
-        for r in self.tails["chain"].poll():
+        for r in self.tails["chain"].poll(MAX_FRAMES):
             if r.kind is Kind.JSON:
-                obj = r.json()
-                if isinstance(obj, Mapping):
-                    self.chain = {"ns": r.local_ns, **obj}
+                self.seq += 1
+                self.pending.append((r.local_ns, "chain", self.seq, r))
         live = [v for v in self.seen_ns.values() if v]
         if not live:
             return 0
@@ -159,12 +163,26 @@ class LiveView:
                 for b in self.ob.fp.bars[n_before:]:
                     self.vwap_at[b.bar_ts] = v
             self.next_pub += self.pub_ns
-        if stream == "tbt" and rec.kind is Kind.RAW:
+        if stream == "chain":
+            obj = rec.json()
+            if isinstance(obj, Mapping) and "resp" in obj:
+                self.chain = {"ns": rec.local_ns, **obj}
+                self.opt.on_chain(parse_chain(obj["resp"], rec.local_ns, obj.get("expiry_epoch")), rec.local_ns / 1e9)
+                self.opt_snap = self.opt.snapshot() or {}
+        elif stream == "tbt" and rec.kind is Kind.RAW:
             _err, updates = decode_depth(rec.payload)
             for u in updates:
                 self.ob.on_depth(u, rec.local_ns)
         elif stream == "data" and rec.kind is Kind.JSON:
             msg = rec.json()
+            if isinstance(msg, dict):
+                sym, ltp, ts = msg.get("symbol"), msg.get("ltp"), rec.local_ns / 1e9
+                if sym == self.spot_sym and ltp:
+                    self.opt.on_spot(float(ltp), ts)
+                elif sym == self.ob.ticker and ltp:
+                    self.opt.on_fut(float(ltp), ts)
+                elif sym and msg.get("bid_price") is not None:
+                    self.opt.on_quote(str(sym), msg.get("bid_price"), msg.get("ask_price"), ts)
             if isinstance(msg, dict) and msg.get("symbol") == self.ob.ticker:
                 self.ind.on_feed(msg.get("avg_trade_price"), msg.get("vol_traded_today"), rec.exch_ns or rec.local_ns)
                 self.ob.on_quote(msg, rec.local_ns, rec.exch_ns)
@@ -225,6 +243,14 @@ class LiveView:
                 live_lv.append(((c.lo + c.hi) / 2 * tick, "FOOTPRINT", f"CLUSTER_{str(c.side).upper()}"))
         prev = list(self.static.get("previous") or [])
         levels = level_zones(None, self.day, today, prev, prof_rows, cfg, live_lv, last)
+        # the Options desk's own published zones carry the OI / ΔOI / GEX components (Options §4.10)
+        for z in (self.opt_snap.get("levels") or {}).get("published") or []:
+            if isinstance(z, Mapping) and z.get("zone_low") is not None:
+                levels.append({"low": z["zone_low"], "high": z.get("zone_high", z["zone_low"]),
+                               "role": z.get("role"), "strength": z.get("strength", 0.0),
+                               "class": z.get("klass") or z.get("class"), "sources": list(z.get("sources") or []),
+                               "families": list(z.get("families") or [])})  # fmt: skip
+        levels.sort(key=lambda z: -float(z.get("strength") or 0.0))
         # bubbles and the executed ladder from every bar's buckets
         cells = []
         rows: dict[float, list[float]] = {}
@@ -254,7 +280,17 @@ class LiveView:
         options: dict[str, Any] = {"snapshot_ts": None, "rows": []}
         if self.chain is not None:
             ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
+            o = self.opt_snap
+            lvl = o.get("levels") or {}
             options = {
+                "desk": {
+                    "iv_atm": o.get("iv_atm"), "atm_strike": o.get("atm_strike"), "expiry": o.get("expiry"),
+                    "basis": o.get("basis"), "pcr_oi": lvl.get("pcr_oi"), "pcr_vol": lvl.get("pcr_vol"),
+                    "pcr_change": lvl.get("pcr_change"), "max_pain": lvl.get("max_pain"), "gamma": lvl.get("gamma"),
+                    "iv_walls": lvl.get("iv_walls"), "writers": o.get("writers"), "oi_walls": o.get("oi_walls"),
+                    "straddle_em": o.get("straddle_em"), "filter": o.get("filter"),
+                    "quality_flags": o.get("quality_flags"),
+                },
                 "snapshot_ts": _iso(int(self.chain["ns"])), "spot": ch.spot, "vix": ch.vix,
                 "rows": [{"expiry": None if ch.expiry is None else ch.expiry.isoformat(), "strike": g.strike,
                           "type": g.kind, "ltp": g.ltp, "bid": g.bid, "ask": g.ask, "volume": g.volume, "oi": g.oi,

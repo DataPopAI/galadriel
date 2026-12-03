@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ChainRow, Eod } from "../eod/useEod";
 import { num } from "../eod/useEod";
 
@@ -25,47 +26,97 @@ export function EodBanner({ eod, error }: { eod: Eod | null; error: string | nul
   );
 }
 
+function pct(v: number | null | undefined, dp = 1): string {
+  return v === null || v === undefined ? "—" : `${(v * 100).toFixed(dp)}%`;
+}
+
 export function OptionsEod({ eod, error }: { eod: Eod | null; error: string | null }): React.JSX.Element {
   const rows = eod?.options.rows ?? [];
+  const d = eod?.options.desk;
   const strikes = [...new Set(rows.map((r) => r.strike))].sort((a, b) => a - b);
-  const pick = (k: number, t: string): ChainRow | undefined =>
-    rows.find((r) => r.strike === k && r.type === t);
+  const pick = (k: number, t: string): ChainRow | undefined => rows.find((r) => r.strike === k && r.type === t);
+  const removed = new Map((d?.filter?.removed ?? []).map((x) => [`${String(x.strike)}${x.type}`, x.reason]));
+  const [sel, setSel] = useState<number | null>(null);
+  const focus = sel ?? d?.atm_strike ?? null;
+  const fc = focus === null ? undefined : pick(focus, "CE");
+  const fpu = focus === null ? undefined : pick(focus, "PE");
+  const box = (label: string, v: string): React.JSX.Element => (
+    <div className="gbox" key={label}><div className="muted">{label}</div><div>{v}</div></div>
+  );
+  const em = d?.straddle_em;
   return (
     <div className="card padded">
       <h2>Options</h2>
       <EodBanner eod={eod} error={error} />
       {eod?.options.snapshot_ts ? (
         <>
-          <p className="muted">Last stored chain snapshot: {eod.options.snapshot_ts}</p>
+          <p className="muted">
+            Chain {eod.options.snapshot_ts.slice(0, 19).replace("T", " ")}
+            {d?.expiry ? ` · expiry ${d.expiry}` : ""} · spot {num(eod.options.spot)} · VIX {num(eod.options.vix)} · refreshed
+            every chain poll (6 s); greeks as the feed reports them
+          </p>
+          <div className="gboxes">
+            {box(`Strike ${focus === null ? "—" : num(focus, 0)}`, "CE | PE")}
+            {box("Delta", `${num(fc?.delta)} | ${num(fpu?.delta)}`)}
+            {box("Gamma", `${num(fc?.gamma, 4)} | ${num(fpu?.gamma, 4)}`)}
+            {box("Theta ₹/day", `${num(fc?.theta)} | ${num(fpu?.theta)}`)}
+            {box("Vega", `${num(fc?.vega)} | ${num(fpu?.vega)}`)}
+            {box("IV", `${pct(fc?.iv)} | ${pct(fpu?.iv)}`)}
+            {d ? (
+              <>
+                {box("ATM IV", pct(d.iv_atm))}
+                {box("PCR (OI · vol)", `${num(d.pcr_oi)} · ${num(d.pcr_vol)}`)}
+                {box("Max pain", d.max_pain ? `${num(d.max_pain.price, 0)}${d.max_pain.flat ? " (flat)" : ""}` : "—")}
+                {box("Expected move", typeof em === "number" ? `±${num(em, 0)}` : em && typeof em === "object" ? JSON.stringify(em) : "—")}
+                {box("Gamma regime", d.gamma ? `${d.gamma.validated ? "" : "UNVALIDATED · "}call wall ${num(d.gamma.call_wall, 0)} · put wall ${num(d.gamma.put_wall, 0)}` : "—")}
+                {box("RR25 · BF25 (estimated)", `${pct(d.writers?.rr25 ?? null, 2)} · ${pct(d.writers?.bf25 ?? null, 2)}`)}
+              </>
+            ) : null}
+          </div>
+          {d?.filter ? (
+            <p className="muted">
+              Strikes {d.filter.strikes_requested} requested · {d.filter.after_liquidity} after liquidity · {d.filter.after_sanity} after
+              sanity. Removed strikes stay visible, greyed, with the reason on hover.
+            </p>
+          ) : null}
           <div className="table-wrap">
-            <table className="tbl">
+            <table className="tbl chain">
               <thead>
                 <tr>
-                  <th>CE OI</th><th>CE ΔOI</th><th>CE IV</th><th>CE δ</th><th>CE LTP</th>
+                  <th>OI</th><th>ΔOI</th><th>Vol</th><th>IV</th><th>δ</th><th>Θ</th><th>Bid</th><th>Ask</th><th>LTP</th>
                   <th className="strike">Strike</th>
-                  <th>PE LTP</th><th>PE δ</th><th>PE IV</th><th>PE ΔOI</th><th>PE OI</th>
+                  <th>LTP</th><th>Bid</th><th>Ask</th><th>Θ</th><th>δ</th><th>IV</th><th>Vol</th><th>ΔOI</th><th>OI</th>
                 </tr>
+                <tr className="side-head"><th colSpan={9}>CALLS</th><th /><th colSpan={9}>PUTS</th></tr>
               </thead>
               <tbody>
                 {strikes.map((k) => {
                   const c = pick(k, "CE");
                   const p = pick(k, "PE");
+                  const rc = removed.get(`${String(k)}CE`);
+                  const rp = removed.get(`${String(k)}PE`);
+                  const wall = d?.oi_walls?.find((w) => w.strike === k);
                   return (
-                    <tr key={k}>
-                      <td>{num(c?.oi, 0)}</td><td>{num(c?.oi_change, 0)}</td><td>{num(c?.iv)}</td><td>{num(c?.delta)}</td><td>{num(c?.ltp)}</td>
-                      <td className="strike">{num(k, 0)}</td>
-                      <td>{num(p?.ltp)}</td><td>{num(p?.delta)}</td><td>{num(p?.iv)}</td><td>{num(p?.oi_change, 0)}</td><td>{num(p?.oi, 0)}</td>
+                    <tr key={k} className={`${k === d?.atm_strike ? "atm" : ""} ${k === sel ? "sel" : ""}`} onClick={() => { setSel(k); }}>
+                      <td className={rc ? "removed" : ""} title={rc}>{num(c?.oi, 0)}</td><td>{num(c?.oi_change, 0)}</td><td>{num(c?.volume, 0)}</td>
+                      <td>{pct(c?.iv)}</td><td>{num(c?.delta)}</td><td>{num(c?.theta)}</td><td>{num(c?.bid)}</td><td>{num(c?.ask)}</td><td>{num(c?.ltp)}</td>
+                      <td className="strike" title={wall ? `${wall.role} OI wall (${wall.state})` : undefined}>
+                        {num(k, 0)}{wall ? (wall.role === "RESISTANCE" ? " ▲" : " ▼") : ""}
+                      </td>
+                      <td>{num(p?.ltp)}</td><td>{num(p?.bid)}</td><td>{num(p?.ask)}</td><td>{num(p?.theta)}</td><td>{num(p?.delta)}</td>
+                      <td>{pct(p?.iv)}</td><td>{num(p?.volume, 0)}</td><td>{num(p?.oi_change, 0)}</td><td className={rp ? "removed" : ""} title={rp}>{num(p?.oi, 0)}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          {d?.quality_flags?.length ? <p className="muted">Flags: {d.quality_flags.join(", ")}</p> : null}
         </>
       ) : (
         <p>
-          No option-chain snapshot is stored for this session. The chain recorder polls every 6 s during market hours; the
-          Phase 8 check verifies it on the next recorded session.
+          No option chain yet for this session. The chain is polled every 6 s from your Fyers sign-in to 15:30 and appears
+          here live.
         </p>
       )}
     </div>

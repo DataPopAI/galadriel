@@ -205,3 +205,13 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .confirm-bar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #422006; border: 1px solid #f59e0b; border-radius: 6px; margin-bottom: 8px; }
 .settings details { margin: 4px 0; } .settings summary { cursor: pointer; color: #cbd5e1; }
 .settings .search { margin: 4px 0; width: 220px; }
+
+/* Options page (UI_SPEC §2) */
+.gboxes { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.gbox { border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 12px; min-width: 110px; }
+.tbl.chain td, .tbl.chain th { padding: 2px 5px; text-align: right; font-family: ui-monospace, monospace; font-size: 11px; }
+.tbl.chain tr.atm td { background: rgba(56,189,248,0.10); }
+.tbl.chain tr.sel td { outline: 1px solid #38bdf8; }
+.tbl.chain td.removed { color: #475569; text-decoration: line-through; }
+.tbl.chain .side-head th { text-align: center; color: #64748b; font-size: 10px; }
+.tbl.chain td.strike { text-align: center; color: #e2e8f0; font-weight: 600; }

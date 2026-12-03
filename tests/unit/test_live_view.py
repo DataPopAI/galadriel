@@ -90,3 +90,30 @@ def test_drain_feeds_the_holdback(tmp_path: Path) -> None:
     assert lv.records == 61  # the META and all 60 quotes
     assert fed < 61
     rec.close()
+
+
+def test_live_view_runs_the_options_desk_on_the_chain(tmp_path: Path) -> None:
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), {**META, "spot": "NSE:NIFTY50-INDEX"})
+    quotes(rec, at(9, 15), 30, 0)
+    legs = []
+    for k in (25850, 25900, 25950):
+        for kind, ltp in (("CE", 120.0 - (k - 25900) / 2), ("PE", 110.0 + (k - 25900) / 2)):
+            legs.append({"symbol": f"NSE:NIFTY{k}{kind}", "option_type": kind, "strike_price": k, "ltp": ltp,
+                         "bid": ltp - 0.5, "ask": ltp + 0.5, "oi": 100000, "oich": 500, "prev_oi": 99500,
+                         "volume": 5000, "greeks": {"iv": 12.0, "delta": 0.5, "gamma": 0.001, "theta": -9.0,
+                                                    "vega": 12.0}})  # fmt: skip
+    resp = {"s": "ok", "data": {"expiryData": [{"date": "09-12-2026", "expiry": "1796800000"}],
+                                "optionsChain": [{"symbol": "NSE:NIFTY50-INDEX", "option_type": "", "strike_price": -1,
+                                                  "ltp": 25905.0, "fp": 25920.0}, *legs],
+                                "callOi": 300000, "putOi": 300000}}  # fmt: skip
+    rec.json("chain", at(9, 15, 20), 0, {"expiry_epoch": None, "resp": resp})
+    rec.flush()
+    lv = LiveView(startup(), tmp_path / DAY, {**META, "spot": "NSE:NIFTY50-INDEX"}, {"session_type": "NORMAL"})
+    lv.poll()
+    lv.drain()
+    out = lv.payload(dt.datetime(2026, 12, 3, 9, 16, tzinfo=IST), 1.0)
+    assert len(out["options"]["rows"]) == 6
+    assert out["options"]["rows"][0]["iv"] == 0.12
+    assert "desk" in out["options"]
+    rec.close()
