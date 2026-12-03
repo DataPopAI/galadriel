@@ -423,7 +423,7 @@ class OptionsConfig(_Desk):
     MIN_PREMIUM: float  # set; OPT §3.2, §11
     MIN_ROOM_PTS: float  # set; OPT §7, §11
     MIN_RR: float  # ref risk.MIN_RR; RISK §4.4, §11
-    MIN_STRIKE_OI: int  # set; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS)
+    MIN_STRIKE_OI: int  # provisional; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS). Spec default 50,000 rejected 62 % of near-ATM (±10 strikes) legs on 2026-12-03 (median 38,637 lots; p05 912, p10 2,582, p25 8,774); set ≈ p25 (rejects ~25 %), recheck over 20 sessions
     MIN_STRIKE_SCORE: float  # set; OPT §6.5, §7, §11
     MIN_STRIKE_VOLUME: int  # set; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS)
     NWB_BAND_EM: float  # provisional; OPT §4.11.5, §11
@@ -669,7 +669,7 @@ class StrategiesConfig(_Desk):
     MIN_GAIN_COST_MULT: float  # ref exe.MIN_GAIN_COST_MULT; EXE §3.A.1c, §6.3, §14
     MIN_TARGET_PTS: float  # ref exe.MIN_TARGET_PTS; EXE §6.3, §8.5B.3, §14, §15.6
     MIN_TIME_STOP_MIN: int  # ref exe.MIN_TIME_STOP_MIN; EXE §3.A.1a, §6.2A.3, §6.2B.6a, §6.3, §7.1E.3, §8.4A.4, §8.7, §14
-    OI_STALE_MIN: int | None  # spec_gap; REGISTRY opt_oi_wall_break, opt_writer_squeeze regime_filter; EXE §15 (named, no value)
+    OI_STALE_MIN: int  # provisional; REGISTRY opt_oi_wall_break, opt_writer_squeeze regime_filter. 2026-12-03 chain recording (2,456 trade-expiry polls, tools/chain_stats): near-ATM (5 strikes) OI changes every 60.8 s median, p90 66.9 s, p99 213 s (n 3,399) -> ceil(p99) = 4 min; recheck over 20 sessions
     PAPER_MIN_OOS: int  # set; STRAT §14
     PAPER_MIN_TRADES: int  # set; STRAT §3, §14
     PARTITION_SPLIT: Mapping[str, float]  # set; STRAT §14
