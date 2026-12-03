@@ -316,3 +316,8 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .ag-brief.short { border-left-color: #f87171; }
 .ag-brief.neutral { border-left-color: #9ca3af; }
 .ag-decision, .ag-pos { margin-top: 4px; }
+.mode-switch button { font: 600 10px/1 system-ui, sans-serif; padding: 3px 7px; margin-left: 3px; border: 1px solid var(--line); background: transparent; color: #9ca3af; cursor: pointer; }
+.mode-switch button.on { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.mode-switch button.on.live { background: #b91c1c; border-color: #b91c1c; }
+.mode-switch button.locked { opacity: 0.6; }
+.mode-msg { margin-top: 3px; }

@@ -29,7 +29,11 @@ const EDGES: readonly [string, string][] = [
 
 /** Owner request 2026-12-02: green blinks while the session is live and the desks are working
  * (rung ACCUMULATING / ARMED / TRADING); otherwise the green stays lit, steady. Faults keep red/amber. */
-const WORKING: ReadonlySet<Rung> = new Set<Rung>(["ACCUMULATING", "ARMED", "TRADING"]);
+const WORKING: ReadonlySet<Rung> = new Set<Rung>([
+  "ACCUMULATING",
+  "ARMED",
+  "TRADING",
+]);
 function ring(h: DeskHealth | undefined, working: boolean): string {
   if (h?.status === "FAULT") return "red blink";
   if (h?.status === "DEGRADED") return "amber";
@@ -55,18 +59,32 @@ export function AgentNetwork({
   useEffect(() => {
     ctl.current?.setRung(rung);
   }, [rung]);
-  const pos = (id: string): { x: number; y: number } => NODES.find((n) => n.id === id) ?? { x: 0, y: 0 };
+  const pos = (id: string): { x: number; y: number } =>
+    NODES.find((n) => n.id === id) ?? { x: 0, y: 0 };
   return (
     <div className="agents">
       <h3 className="agents-title">AI Agents</h3>
       <canvas ref={canvas} className="mesh" />
       <svg className="graph" viewBox="0 0 100 100" preserveAspectRatio="none">
         {EDGES.map(([a, b]) => (
-          <line key={`${a}-${b}`} x1={pos(a).x * 100} y1={pos(a).y * 100} x2={pos(b).x * 100} y2={pos(b).y * 100} />
+          <line
+            key={`${a}-${b}`}
+            x1={pos(a).x * 100}
+            y1={pos(a).y * 100}
+            x2={pos(b).x * 100}
+            y2={pos(b).y * 100}
+          />
         ))}
       </svg>
       {NODES.map((n) => (
-        <div key={n.id} className={`node ${ring(desks?.[n.id], WORKING.has(rung))}`} style={{ left: `${String(n.x * 100)}%`, top: `${String(n.y * 100)}%` }}>
+        <div
+          key={n.id}
+          className={`node ${ring(desks?.[n.id], WORKING.has(rung))}`}
+          style={{
+            left: `${String(n.x * 100)}%`,
+            top: `${String(n.y * 100)}%`,
+          }}
+        >
           <span>{n.id}</span>
         </div>
       ))}

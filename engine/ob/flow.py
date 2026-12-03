@@ -32,6 +32,7 @@ __all__ = [
     "Side",
     "TradeDeriver",
     "cq_joint",
+    "cvd_divergence",
 ]
 
 
@@ -298,3 +299,23 @@ class CvdState:
 
     def reset(self) -> None:
         self.__init__(self.cvd_window_sec, self.flow_window_sec, self.max_unclassified_pct)  # type: ignore[misc]
+
+
+def cvd_divergence(bars: list[tuple[float, float, int]], lookback: int) -> str | None:
+    """OB §5.2 CVD divergence (estimated), on completed 1-minute bars ``(high, low, session CVD at close)``.
+
+    BEARISH: the newest bar makes a high above every high of the previous ``lookback`` bars while its CVD
+    is below the CVD of the bar that held that prior high. BULLISH: the mirror on lows. NONE otherwise.
+    Null until ``lookback + 1`` bars exist (no prior swing to diverge from).
+    """
+    if lookback < 1 or len(bars) < lookback + 1:
+        return None
+    h, lo, c = bars[-1]
+    prior = bars[-lookback - 1 : -1]
+    ph = max(range(len(prior)), key=lambda i: prior[i][0])
+    pl = min(range(len(prior)), key=lambda i: prior[i][1])
+    if h > prior[ph][0] and c < prior[ph][2]:
+        return "BEARISH"
+    if lo < prior[pl][1] and c > prior[pl][2]:
+        return "BULLISH"
+    return "NONE"

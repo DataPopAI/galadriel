@@ -15,7 +15,11 @@ const DEADLINES: readonly [string, string][] = [
 ];
 
 function nextDeadline(now: Date): string {
-  const hm = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+  const hm = now.toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const d = DEADLINES.find(([t]) => t > hm);
   return d ? `${d[1]} ${d[0]}` : "session over";
 }
@@ -28,10 +32,18 @@ async function send(command: "START" | "STOP"): Promise<string> {
     body: JSON.stringify({ command, confirm: command === "STOP" }),
   });
   const body = (await r.json()) as { id?: number; error?: string };
-  return r.ok ? `${command} queued #${String(body.id ?? "?")}` : `${command} failed: ${body.error ?? String(r.status)}`;
+  return r.ok
+    ? `${command} queued #${String(body.id ?? "?")}`
+    : `${command} failed: ${body.error ?? String(r.status)}`;
 }
 
-export function TopBar({ frame, connected }: { frame: Frame | null; connected: boolean }): React.JSX.Element {
+export function TopBar({
+  frame,
+  connected,
+}: {
+  frame: Frame | null;
+  connected: boolean;
+}): React.JSX.Element {
   const [now, setNow] = useState(new Date());
   const [confirmStop, setConfirmStop] = useState(false);
   const [note, setNote] = useState("");
@@ -89,16 +101,30 @@ export function TopBar({ frame, connected }: { frame: Frame | null; connected: b
           </button>
         )}
       </div>
-      <div className={`mode ${mode.toLowerCase()}`} title="PAPER/LIVE switch (changes are made with confirmation, Phase 10)">
+      <div
+        className={`mode ${mode.toLowerCase()}`}
+        title="PAPER/LIVE switch (changes are made with confirmation, Phase 10)"
+      >
         {mode}
         {eff !== mode ? <span className="eff"> · effective {eff}</span> : null}
       </div>
-      <div className="rung">{eng ? (eng.rung ?? "—") : "ENGINE NOT RUNNING"}</div>
-      <div className="clock">
-        {now.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata" })} IST · next: {nextDeadline(now)}
+      <div className="rung">
+        {eng ? (eng.rung ?? "—") : "ENGINE NOT RUNNING"}
       </div>
-      <div className="fyers" title={frame?.fyers.valid_until ? `valid until ${frame.fyers.valid_until}` : "no token"}>
-        <span className={`dot ${frame?.fyers.connected ? "green" : "red"}`} /> Fyers
+      <div className="clock">
+        {now.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata" })} IST ·
+        next: {nextDeadline(now)}
+      </div>
+      <div
+        className="fyers"
+        title={
+          frame?.fyers.valid_until
+            ? `valid until ${frame.fyers.valid_until}`
+            : "no token"
+        }
+      >
+        <span className={`dot ${frame?.fyers.connected ? "green" : "red"}`} />{" "}
+        Fyers
       </div>
       <div className="link" title="gateway stream">
         <span className={`dot ${connected ? "green" : "amber"}`} />

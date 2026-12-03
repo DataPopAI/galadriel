@@ -25,7 +25,7 @@ from typing import Any
 from engine.exe.swing import ZigZag
 from engine.ob.book import Book, bucket_ask, bucket_bid
 from engine.ob.bubbles import Bubble, ClusterBook, bubble_radius, select_bubbles
-from engine.ob.flow import Classifier, CvdState, Print, TradeDeriver
+from engine.ob.flow import Classifier, CvdState, Print, TradeDeriver, cvd_divergence
 from engine.ob.footprint import Bar, BarDetections, FootprintEngine, FootprintParams, rollup
 from engine.ob.levels import (
     Development,
@@ -221,6 +221,9 @@ class OrderbookDesk:
         self.print_sinks: list[Callable[[Print, int], None]] = []
         self.bar_sinks: list[Callable[[Bar], None]] = []
         self.bar_index: dict[int, int] = {}
+        # §5.2 CVD divergence: (high, low, session CVD at close) per completed 1-minute bar
+        self.div_bars: list[tuple[float, float, int]] = []
+        self.cvd_div: str | None = None
         self.last_detections: BarDetections | None = None
         self.flags_latched: set[str] = set()
         self.last_print: Print | None = None
@@ -356,6 +359,13 @@ class OrderbookDesk:
             self.atr_for_traps = self.atr_1m.value
         for sink in self.bar_sinks:
             sink(b)
+        lb = self.cfg.ob.CVD_DIV_LOOKBACK_BARS
+        self.div_bars.append((b.high * self.tick, b.low * self.tick, self.cvd.session_cvd))
+        if lb is not None:
+            self.div_bars = self.div_bars[-(int(lb) + 1) :]
+        tot = self.cvd.session_buy + self.cvd.session_sell + self.cvd.session_uncl
+        sess_ok = tot > 0 and self.cvd.session_uncl / tot <= float(self.cfg.ob.MAX_UNCLASSIFIED_PCT)
+        self.cvd_div = cvd_divergence(self.div_bars, int(lb)) if lb is not None and sess_ok else None
         self.bar_index[b.bar_ts] = len(self.bar_index)
         idx = self.bar_index[b.bar_ts]
         # swing ATR on SWING_ATR_TF_MIN bars, from 1-minute bars by summation
@@ -556,7 +566,7 @@ class OrderbookDesk:
                 "session": self.cvd.session_cvd if self.cvd.quality_ok() else None,
                 "rolling": self.cvd.rolling_cvd(),
                 "slope": self.cvd.cvd_slope(now_ns, None if ob.CVD_SLOPE_SEC is None else float(ob.CVD_SLOPE_SEC)),
-                "divergence": None,  # §5.2 lookback is not stated: SPEC_GAP, published null
+                "divergence": self.cvd_div,  # §5.2, CVD_DIV_LOOKBACK_BARS (provisional); null until enough bars
                 "quality": "OK" if self.cvd.quality_ok() else "LOW",
                 "cq_joint": cq,
                 "unclassified_pct": self.cvd.unclassified_pct(),

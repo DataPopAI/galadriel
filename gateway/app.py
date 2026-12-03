@@ -327,6 +327,78 @@ def api_agents(request: Request) -> Response:
     return JSONResponse({"agents": body, "stale": stale}, headers={"Cache-Control": "no-store"})
 
 
+PAPER_TRIAL_START = dt.date(2026, 12, 4)  # owner 2026-12-04 00:24: paper trade for 1 month first
+PAPER_TRIAL_SESSIONS = 22  # ≈ one month of NSE sessions
+
+
+def _paper_progress() -> dict[str, Any]:
+    """PAPER sessions the agents have run (days with a decision or a fill in their journal)."""
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+
+    days: set[str] = set()
+    trades = 0
+    try:
+        with (state_dir() / "agents" / "agents_journal.jsonl").open() as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("event") in {"DECISION", "FILL_BUY", "FILL_SELL"} and row.get("ts"):
+                    days.add(str(row["ts"])[:10])
+                trades += row.get("event") == "FILL_SELL"
+    except OSError:
+        pass
+    return {"since": PAPER_TRIAL_START.isoformat(), "sessions": len(days), "target_sessions": PAPER_TRIAL_SESSIONS,
+            "closed_trades": trades,
+            "earliest_live": (PAPER_TRIAL_START + dt.timedelta(days=31)).isoformat()}  # fmt: skip
+
+
+def _live_blockers(cfg: Any, prog: dict[str, Any]) -> list[str]:
+    out = []
+    if prog["sessions"] < PAPER_TRIAL_SESSIONS:
+        out.append(f"1-month PAPER trial: {prog['sessions']} of {PAPER_TRIAL_SESSIONS} sessions done")
+    out.append("LIVE order path for the AI agents is not built in this release (PAPER only)")
+    if not bool(cfg.exe.LIVE_TRADING_ENABLED):
+        out.append("LIVE_TRADING_ENABLED is false (refused in this PAPER-only build)")
+    if os.environ.get("FYERS_APP_PROFILE", "").upper() != "PROD":
+        out.append("FYERS_APP_PROFILE is not PROD")
+    return out
+
+
+@app.get("/api/mode")
+def api_mode(request: Request) -> Response:
+    """The dashboard's PAPER / LIVE switch: the mode in force, and why LIVE is locked."""
+    if not _authed(request):
+        return _unauth()
+    from shared.config import startup  # noqa: PLC0415
+
+    prog = _paper_progress()
+    blockers = _live_blockers(startup(), prog)
+    return JSONResponse({"mode": "PAPER", "live_locked": bool(blockers), "blockers": blockers, "paper": prog},
+                        headers={"Cache-Control": "no-store"})  # fmt: skip
+
+
+@app.post("/api/mode")
+async def api_mode_set(request: Request) -> Response:
+    """PAPER is always allowed. LIVE is refused while any blocker stands (in this build: always)."""
+    if not _authed(request):
+        return _unauth()
+    from shared.config import startup  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    want = str((body or {}).get("mode", "")).upper()
+    if want == "PAPER":
+        return JSONResponse({"ok": True, "mode": "PAPER"})
+    if want != "LIVE":
+        return JSONResponse({"error": "mode must be PAPER or LIVE"}, status_code=400)
+    blockers = _live_blockers(startup(), _paper_progress())
+    return JSONResponse({"error": "LIVE is locked", "blockers": blockers, "mode": "PAPER"}, status_code=403)
+
+
 @app.get("/api/journal")
 def api_journal(request: Request) -> Response:
     """UI_SPEC §3: trades with event timelines, filters, per-mode cards (never summed), the goal line."""

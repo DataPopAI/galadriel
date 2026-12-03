@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
+import { ModeSwitch } from "./ModeSwitch";
 
 /**
  * The AI agent layer (owner design 2026-12-03): the five desk briefs, the Execution agent's decision with
  * the risk code's verdict, the PAPER position, today's trades and the AI spend. Polls /api/agents.
  */
 
-interface Level { price: number; kind: string; why?: string }
+interface Level {
+  price: number;
+  kind: string;
+  why?: string;
+}
 interface Brief {
   desk: string;
   ts: string;
@@ -127,7 +132,8 @@ export function AgentsPanel(): React.JSX.Element {
   if (!a) {
     return (
       <div className="agents muted">
-        AI agents: not running yet today (starts 08:56 IST).
+        <b>AI agents</b> <ModeSwitch /> · not running yet today (starts 08:56
+        IST).
       </div>
     );
   }
@@ -136,7 +142,7 @@ export function AgentsPanel(): React.JSX.Element {
   return (
     <div className="agents">
       <div className="ag-head">
-        <b>AI agents</b> · PAPER ·{" "}
+        <b>AI agents</b> <ModeSwitch /> ·{" "}
         {a.armed ? (
           <span className="pos">ARMED (START)</span>
         ) : (
@@ -164,7 +170,9 @@ export function AgentsPanel(): React.JSX.Element {
             >
               <div>
                 <b>{k}</b>{" "}
-                {b ? `${b.bias} ${String(Math.round(b.conviction * 100))}%` : "—"}{" "}
+                {b
+                  ? `${b.bias} ${String(Math.round(b.conviction * 100))}%`
+                  : "—"}{" "}
                 <span className="muted">{t(b?.ts)}</span>
               </div>
               {b?.note ? <div>{b.note}</div> : null}

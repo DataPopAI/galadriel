@@ -499,6 +499,7 @@ class OrderbookConfig(_Desk):
     CLUSTER_WINDOW_BARS: int  # set; OB §6.6.5, §6.6.8
     CQ_W_LOW: float  # ref exe.CQ_W_LOW; EXE §4.2B.1, §4.2B.4, §14
     CQ_W_MED: float  # ref exe.CQ_W_MED; EXE §4.2B.1, §4.2B.4, §14
+    CVD_DIV_LOOKBACK_BARS: int  # provisional; OB §5.2 CVD divergence 'over the same lookback' (not stated: SPEC_GAP). Provisional 2026-12-04: 20 one-minute bars = the registry's typical hold (time stops 15-40 min). Calibrate after the 1-month PAPER run: the lookback (10/15/20/30/45 bars) whose divergences best precede a reversal of >= MIN_TARGET_PTS within 30 min
     CVD_SLOPE_N: int  # provisional; OB §5.2, §14; measured: median prints per 60 s window over 385 windows, 2026-12-02 (p10 11)
     CVD_SLOPE_SEC: int  # provisional; OB §5.2, §14; measured: = FLOW_WINDOW_SEC (the spec flow horizon); 2026-12-02 calibration
     CVD_WINDOW_SEC: int  # set; OB §5.2, §14

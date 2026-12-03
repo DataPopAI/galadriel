@@ -507,6 +507,7 @@ ob:
   CVD_SLOPE_N: {value: 21, unit: count, status: provisional, src: "OB §5.2, §14; measured: median prints per 60 s window over 385 windows, 2026-12-02 (p10 11)"}
   CVD_SLOPE_SEC: {value: 60, unit: s, status: provisional, src: "OB §5.2, §14; measured: = FLOW_WINDOW_SEC (the spec flow horizon); 2026-12-02 calibration"}
   CVD_WINDOW_SEC: {value: 300, unit: s, src: "OB §5.2, §14"}
+  CVD_DIV_LOOKBACK_BARS: {value: 20, unit: bars, status: provisional, src: "OB §5.2 CVD divergence 'over the same lookback' (not stated: SPEC_GAP). Provisional 2026-12-04: 20 one-minute bars = the registry's typical hold (time stops 15-40 min). Calibrate after the 1-month PAPER run: the lookback (10/15/20/30/45 bars) whose divergences best precede a reversal of >= MIN_TARGET_PTS within 30 min"}
   DEFAULT_ON_LAYERS: {value: [CANDLES_OR_FOOTPRINT, VWAP, PROFILES, POC_VAH_VAL, MAGNETS, KEY_LEVELS, TRAP_ZONES, CURRENT_PRICE, CVD_PANE], unit: list, src: "UI_SPEC §1.1 default-on layers"}
   DEGRADED_SCORE_BUMP: {value: 0.1, unit: ratio, src: "OB §8.2, §14, §16"}
   FLOW_MIN_VOL: {value: 28, unit: count, status: provisional, src: "OB §6.2, §14; measured: p10 classified lots per 60 s window over 385 windows, 2026-12-02 (p50 67) — FI withheld in the quietest 10 %"}
