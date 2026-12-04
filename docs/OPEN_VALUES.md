@@ -22,6 +22,18 @@ Full design and as-built record: `claude/AI_AGENTS_SPEC.md` §7. Settings live i
 | PAPER / LIVE switch | Dashboard (AI agents panel) + `/api/mode`. PAPER always; LIVE locked while: PAPER trial < 22 sessions (from 2026-12-04, LIVE not before 2027-01-04), the agents' LIVE order path is not built, LIVE_TRADING_ENABLED false, FYERS_APP_PROFILE not PROD | Owner 2026-12-04 00:24: "paper trade for 1 month to collect missing data and values" |
 | Brief format | JSON: bias, conviction 0–1, ≤ 5 key levels, changed, ≤ 5 warnings, note + the code's numbers verbatim in `facts` | Owner question 2026-12-03 23:40, answered |
 
+## Live data health and self-healing (owner 2026-12-04 15:57 / 16:14) — values in force
+Owner: data must be live and in sync on every trading day; after any restart each desk checks its data and shows DATA UPDATE FAILED; charts follow market hours; a REFRESH button continues fetching and fetches what was missed; an automatic check keeps everything live with no button (4fefdab). Root cause fixed: each live-view crash restart replayed the day from 09:15 as if live (2026-12-04 15:55 showed 09:38 data, 22,586 s behind).
+| Value | Set to | Basis |
+|---|---|---|
+| Market window for charts / desks | 09:15–15:30 (opt.CHAIN_POLL_WINDOW); records after 15:30:02 never reach the desks; bars only 09:15–15:30 | The symbol master's futures session can read later than the F&O close |
+| CATCHUP_LAG_SEC | 10 s of recording not yet processed = CATCHING_UP: the full view is withheld (last view shown frozen, marked), 2,000 frames a poll instead of 40 (provisional) | 2026-12-04: replay-as-live was the "random data" |
+| Desk input limits (DATA UPDATE FAILED) | Orderbook depth 15 s; Indicators futures quotes 15 s; Options chain 60 s (polled every 6 s); Strategies evaluation 30 s (every 2 s) and its inputs ok; Memory: archive of earlier sessions loaded; the recording itself not written 15 s = STALLED (all provisional; tune from a week of status files) | `engine/plumbing/live_view.py` |
+| Watchdog | root timer every 15 s Mon–Fri 08:00–15:59; services started in their windows (recorder 08:50–15:30, live 08:55–15:45, agents 08:56–15:45); live view restarted when its status file is > 45 s old (cooldown 120 s); feeds refreshed after 2 consecutive failed checks (≈ 30 s) of Orderbook / Indicators / Options or STALLED (cooldown 60 s) (provisional) | `engine/plumbing/watchdog.py`; results in `refresh_watchdog.json` (IT desk) |
+| Refresh (button / watchdog) | recorder: reconnect a silent / closed depth or data socket, restart a dead chain / candle poller with the current token, poll the chain now, re-fetch today's 1-minute futures candles and option legs' 1-minute OI from the open; root unit: same service checks as the watchdog. Logged as command REFRESH (migration 0019; never arms trading) | Chain snapshots of missed minutes cannot be fetched — Fyers has no chain history |
+| Agents on failed data | the desk makes no model call, brief = DATA UPDATE FAILED (invalid); no new entry while Orderbook / Indicators / Options / Strategies data failed; an open position stays under its code stop | Owner 2026-12-04 |
+| Unfinished auctions | no longer drawn on the charts (key lines and zone sources); still computed and archived for the desks | Owner 2026-12-04 |
+
 ## Resolved
 | Value | Set to | Basis |
 |---|---|---|
