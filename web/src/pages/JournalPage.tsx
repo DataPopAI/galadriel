@@ -51,16 +51,40 @@ interface Card {
 interface Journal {
   trades: Trade[];
   summary: Record<"LIVE" | "PAPER", Card>;
-  goal: { month: string; label: string | null; target: number; realised: number; progress: number | null } | null;
+  goal: {
+    month: string;
+    label: string | null;
+    target: number;
+    realised: number;
+    progress: number | null;
+  } | null;
 }
 
-const FILTERS = ["from", "to", "strategy", "type", "trigger", "outcome", "session_type", "fill_model", "late_start"] as const;
+const FILTERS = [
+  "from",
+  "to",
+  "strategy",
+  "type",
+  "trigger",
+  "outcome",
+  "session_type",
+  "fill_model",
+  "late_start",
+] as const;
 
 function inr(v: number | null): string {
-  return v === null ? "—" : `${v < 0 ? "−" : ""}₹${Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  return v === null
+    ? "—"
+    : `${v < 0 ? "−" : ""}₹${Math.abs(v).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
-function SummaryCard({ mode, c }: { mode: string; c: Card | undefined }): React.JSX.Element {
+function SummaryCard({
+  mode,
+  c,
+}: {
+  mode: string;
+  c: Card | undefined;
+}): React.JSX.Element {
   return (
     <div className={`sum-card ${mode.toLowerCase()}`}>
       <div className={`mode-badge ${mode.toLowerCase()}`}>{mode}</div>
@@ -69,18 +93,43 @@ function SummaryCard({ mode, c }: { mode: string; c: Card | undefined }): React.
       ) : (
         <table className="tbl kv">
           <tbody>
-            <tr><td>Closed trades</td><td>{c.trades}</td></tr>
-            <tr><td>Win rate</td><td>{c.win_rate === null ? "—" : `${(c.win_rate * 100).toFixed(0)}%`}</td></tr>
+            <tr>
+              <td>Closed trades</td>
+              <td>{c.trades}</td>
+            </tr>
+            <tr>
+              <td>Win rate</td>
+              <td>
+                {c.win_rate === null
+                  ? "—"
+                  : `${(c.win_rate * 100).toFixed(0)}%`}
+              </td>
+            </tr>
             <tr>
               <td>Expectancy</td>
               <td>
-                {c.expectancy_r === null ? "—" : `${c.expectancy_r >= 0 ? "+" : ""}${c.expectancy_r.toFixed(2)}R`}
-                {c.expectancy_r_ci95 ? ` (95%: ${c.expectancy_r_ci95[0].toFixed(2)} to ${c.expectancy_r_ci95[1].toFixed(2)})` : ""}
+                {c.expectancy_r === null
+                  ? "—"
+                  : `${c.expectancy_r >= 0 ? "+" : ""}${c.expectancy_r.toFixed(2)}R`}
+                {c.expectancy_r_ci95
+                  ? ` (95%: ${c.expectancy_r_ci95[0].toFixed(2)} to ${c.expectancy_r_ci95[1].toFixed(2)})`
+                  : ""}
               </td>
             </tr>
-            <tr><td>Net P&amp;L</td><td className={c.net_pnl >= 0 ? "up" : "down"}>{inr(c.net_pnl)}</td></tr>
-            <tr><td>Max drawdown</td><td>{inr(c.max_drawdown)}</td></tr>
-            <tr><td>Refusals</td><td>{c.refusals}</td></tr>
+            <tr>
+              <td>Net P&amp;L</td>
+              <td className={c.net_pnl >= 0 ? "up" : "down"}>
+                {inr(c.net_pnl)}
+              </td>
+            </tr>
+            <tr>
+              <td>Max drawdown</td>
+              <td>{inr(c.max_drawdown)}</td>
+            </tr>
+            <tr>
+              <td>Refusals</td>
+              <td>{c.refusals}</td>
+            </tr>
           </tbody>
         </table>
       )}
@@ -95,9 +144,15 @@ export function JournalPage(): React.JSX.Element {
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
-    const qs = new URLSearchParams({ mode: tab, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)) });
+    const qs = new URLSearchParams({
+      mode: tab,
+      ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)),
+    });
     let dead = false;
-    void fetch(`/api/journal?${qs.toString()}`, { credentials: "same-origin", cache: "no-store" })
+    void fetch(`/api/journal?${qs.toString()}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    })
       .then(async (r) => {
         const b = (await r.json()) as Journal & { error?: string };
         if (dead) return;
@@ -120,7 +175,13 @@ export function JournalPage(): React.JSX.Element {
       <h2>Trading Journal</h2>
       <div className="tabs">
         {(["LIVE", "PAPER", "ALL"] as const).map((t) => (
-          <button key={t} className={`tab ${tab === t ? "on" : ""}`} onClick={() => { setTab(t); }}>
+          <button
+            key={t}
+            className={`tab ${tab === t ? "on" : ""}`}
+            onClick={() => {
+              setTab(t);
+            }}
+          >
             {t === "ALL" ? "All" : t === "LIVE" ? "Live" : "Paper"}
           </button>
         ))}
@@ -139,8 +200,18 @@ export function JournalPage(): React.JSX.Element {
             <input
               type={k === "from" || k === "to" ? "date" : "text"}
               value={f[k] ?? ""}
-              placeholder={k === "outcome" ? "WIN|LOSS|OPEN" : k === "type" ? "CE|PE" : k === "late_start" ? "true|false" : ""}
-              onChange={(e) => { setF({ ...f, [k]: e.target.value }); }}
+              placeholder={
+                k === "outcome"
+                  ? "WIN|LOSS|OPEN"
+                  : k === "type"
+                    ? "CE|PE"
+                    : k === "late_start"
+                      ? "true|false"
+                      : ""
+              }
+              onChange={(e) => {
+                setF({ ...f, [k]: e.target.value });
+              }}
             />
           </label>
         ))}
@@ -151,41 +222,102 @@ export function JournalPage(): React.JSX.Element {
           <SummaryCard key={m} mode={m} c={data?.summary[m]} />
         ))}
       </div>
-      {tab === "ALL" ? <p className="muted">PAPER and LIVE are shown side by side and never summed.</p> : null}
+      {tab === "ALL" ? (
+        <p className="muted">
+          PAPER and LIVE are shown side by side and never summed.
+        </p>
+      ) : null}
       {!data || data.trades.length === 0 ? (
-        <p className="muted">No trades for this filter. Paper trades appear here once trading is STARTed in PAPER mode.</p>
+        <p className="muted">
+          No trades for this filter. Paper trades appear here once trading is
+          STARTed in PAPER mode.
+        </p>
       ) : (
         <table className="tbl journal">
           <thead>
-            <tr><th>Mode</th><th>Date</th><th>Strategy</th><th>Option</th><th>Lots</th><th>Entry</th><th>Exit</th><th>Trigger</th><th>Net</th><th>R</th></tr>
+            <tr>
+              <th>Mode</th>
+              <th>Date</th>
+              <th>Strategy</th>
+              <th>Option</th>
+              <th>Lots</th>
+              <th>Entry</th>
+              <th>Exit</th>
+              <th>Trigger</th>
+              <th>Net</th>
+              <th>R</th>
+            </tr>
           </thead>
           <tbody>
             {data.trades.map((t) => {
               const k = `${t.mode}-${t.trade_id}`;
               return [
-                <tr key={k} className="row" onClick={() => { setOpen(open === k ? null : k); }}>
-                  <td><span className={`mode-badge ${t.mode.toLowerCase()}`}>{t.mode}</span>{t.fill_model ? <span className="muted"> {t.fill_model}</span> : null}</td>
-                  <td>{t.session_date}{t.late_start ? " ⏱" : ""}</td>
+                <tr
+                  key={k}
+                  className="row"
+                  onClick={() => {
+                    setOpen(open === k ? null : k);
+                  }}
+                >
+                  <td>
+                    <span className={`mode-badge ${t.mode.toLowerCase()}`}>
+                      {t.mode}
+                    </span>
+                    {t.fill_model ? (
+                      <span className="muted"> {t.fill_model}</span>
+                    ) : null}
+                  </td>
+                  <td>
+                    {t.session_date}
+                    {t.late_start ? " ⏱" : ""}
+                  </td>
                   <td>{t.strategy_id}</td>
-                  <td>{num(t.strike, 0)} {t.type}</td>
+                  <td>
+                    {num(t.strike, 0)} {t.type}
+                  </td>
                   <td>{t.lots}</td>
-                  <td>{t.entry_ts.slice(11, 16)} @ {num(t.entry_price)}</td>
-                  <td>{t.exit_ts ? `${t.exit_ts.slice(11, 16)} @ ${num(t.exit_price)}` : "open"}</td>
+                  <td>
+                    {t.entry_ts.slice(11, 16)} @ {num(t.entry_price)}
+                  </td>
+                  <td>
+                    {t.exit_ts
+                      ? `${t.exit_ts.slice(11, 16)} @ ${num(t.exit_price)}`
+                      : "open"}
+                  </td>
                   <td>{t.exit_trigger ?? "—"}</td>
-                  <td className={(t.net_pnl ?? 0) >= 0 ? "up" : "down"}>{inr(t.net_pnl)}</td>
-                  <td>{t.r === null ? "—" : `${t.r >= 0 ? "+" : ""}${t.r.toFixed(2)}`}</td>
+                  <td className={(t.net_pnl ?? 0) >= 0 ? "up" : "down"}>
+                    {inr(t.net_pnl)}
+                  </td>
+                  <td>
+                    {t.r === null
+                      ? "—"
+                      : `${t.r >= 0 ? "+" : ""}${t.r.toFixed(2)}`}
+                  </td>
                 </tr>,
                 open === k ? (
                   <tr key={`${k}-x`} className="detail">
                     <td colSpan={10}>
                       <div className="timeline">
                         {t.events.map((e) => (
-                          <div key={e.seq}><b>{e.ts.slice(11, 19)} {e.event}</b> — {e.description}</div>
+                          <div key={e.seq}>
+                            <b>
+                              {e.ts.slice(11, 19)} {e.event}
+                            </b>{" "}
+                            — {e.description}
+                          </div>
                         ))}
                       </div>
                       <div className="muted">
-                        Switch at entry: {t.switch_position ?? "—"} · Reason: {t.entry_reason ?? "—"} · Scores:{" "}
-                        {t.scores ? Object.entries(t.scores).map(([a, b]) => `${a} ${typeof b === "number" ? b.toFixed(2) : JSON.stringify(b)}`).join(" · ") : "—"}
+                        Switch at entry: {t.switch_position ?? "—"} · Reason:{" "}
+                        {t.entry_reason ?? "—"} · Scores:{" "}
+                        {t.scores
+                          ? Object.entries(t.scores)
+                              .map(
+                                ([a, b]) =>
+                                  `${a} ${typeof b === "number" ? b.toFixed(2) : JSON.stringify(b)}`,
+                              )
+                              .join(" · ")
+                          : "—"}
                       </div>
                     </td>
                   </tr>

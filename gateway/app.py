@@ -132,7 +132,30 @@ def frame(now: dt.datetime) -> dict[str, Any]:
         "engine": read_latest(LATEST_MAX_AGE_SEC, now),
         "recorder": recorder_status(now),
         "fyers": _token_today(now),
+        "agents": agents_status(now),
     }
+
+
+def agents_status(now: dt.datetime) -> dict[str, Any] | None:
+    """The trading engine is the AI agent service (galadriel-agents): its newest state, null when it has not
+    written for 30 s (not running)."""
+    try:
+        v = json.loads((state_dir() / "agents" / "agents_view.json").read_text())
+        age = (now - dt.datetime.fromisoformat(str(v["ts"]))).total_seconds()
+    except (OSError, ValueError, KeyError):
+        return None
+    if age > 30:
+        return None
+    d = v.get("decision") or {}
+    p = v.get("position")
+    return {
+        "ts": v["ts"], "rung": v.get("rung") or ("ARMED" if v.get("armed") else "STOPPED"),
+        "armed": bool(v.get("armed")), "mode": v.get("mode", "PAPER"), "configured": v.get("configured"),
+        "view_ok": v.get("view_ok"), "last_error": v.get("last_error"), "models": v.get("models"),
+        "decision": d.get("action"), "decision_ts": d.get("ts"),
+        "position": None if not p else f"{p['lots']}×{int(p['strike'])}{p['side']} @ {p['entry']}",
+        "trades_today": len(v.get("trades_today") or []), "exec_calls_today": v.get("exec_calls_today"),
+    }  # fmt: skip
 
 
 @app.get("/health")

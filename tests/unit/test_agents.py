@@ -332,3 +332,18 @@ def test_failed_refresh_keeps_the_last_good_brief(tmp_path: Path) -> None:
     assert "brief from 11:00 kept" in b["warnings"][-1]
     b2 = rt.desks["orderbook"].run(NOW + dt.timedelta(minutes=20), {}, 25530.0, "timer")
     assert b2["bias"] == "NEUTRAL"  # older than keep_brief_min (15 min): no longer trusted
+
+
+def test_stop_flattens_and_rung_follows_start_stop(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.armed = False
+    assert rt.rung() == "STOPPED"
+    rt.set_armed(True, NOW)
+    assert rt.rung() == "ARMED"
+    rt.think(NOW)
+    rt.tick(NOW)
+    assert rt.rung() == "TRADING"
+    rt.set_armed(False, NOW + dt.timedelta(seconds=5))  # STOP: "Flatten everything?"
+    assert rt.book.position is None
+    assert rt.book.st["trades_today"][-1]["reason"] == "STOPPED_BY_OWNER"
+    assert rt.rung() == "STOPPED"

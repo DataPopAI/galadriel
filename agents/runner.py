@@ -226,6 +226,27 @@ class AgentRuntime:
         log.info("%s %s", kind, msg)
         self.alerts = [*self.alerts, {"ts": now.isoformat(timespec="seconds"), "kind": kind, "message": msg}][-50:]
 
+    def set_armed(self, armed: bool, now: dt.datetime) -> None:
+        """START arms; STOP disarms and flattens (the dashboard's STOP asks "Flatten everything?"): an open
+        PAPER position is sold at the live bid at once."""
+        was, self.armed = self.armed, armed
+        if was == armed:
+            return
+        self.alert(now, "START" if armed else "STOP", "trading armed by START" if armed else "trading stopped by STOP")
+        pos = self.book.position
+        if not armed and pos is not None and self.view is not None:
+            q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
+            if q is not None and q.bid is not None:
+                self.close(now, q.bid, "STOPPED_BY_OWNER", q)
+
+    def rung(self) -> str:
+        """The readiness rung the dashboard shows for the trading engine (the AI agents)."""
+        if self.view is None:
+            return "PREPARING"
+        if not self.armed:
+            return "STOPPED"
+        return "TRADING" if self.book.position is not None else "ARMED"
+
     def tick(self, now: dt.datetime) -> None:
         self.book.roll(now)
         pos = self.book.position
@@ -247,7 +268,7 @@ class AgentRuntime:
             if a.brief is not None:
                 briefs[d] = {k: v for k, v in a.brief.items() if k != "facts"}
         return {
-            "ts": now.isoformat(timespec="seconds"), "mode": "PAPER", "armed": self.armed,
+            "ts": now.isoformat(timespec="seconds"), "mode": "PAPER", "armed": self.armed, "rung": self.rung(),
             "configured": self.gate.configured, "last_error": self.gate.last_error,
             "models": {"desks": self.s.desk_model, "execution": self.s.exec_model},
             "view_ok": self.view is not None, "briefs": briefs, "decision": self.exe.decision,
@@ -295,7 +316,7 @@ def run(stop_at: dt.datetime | None = None) -> int:
     log.info("agents up: desks %s, execution %s, PAPER", s.desk_model, s.exec_model)
     while (now := dt.datetime.now(IST)) < stop_at:
         if time.monotonic() - last_arm >= 5.0:
-            rt.armed = read_armed()
+            rt.set_armed(read_armed(), now)
             last_arm = time.monotonic()
         rt.view = read_live_view(now)
         try:

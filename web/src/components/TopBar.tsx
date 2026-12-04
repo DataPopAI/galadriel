@@ -56,6 +56,7 @@ export function TopBar({
     };
   }, []);
   const eng = frame?.engine ?? null;
+  const ag = frame?.agents ?? null;
   const mode = eng?.mode ?? "PAPER";
   const eff = eng?.effective_mode ?? mode;
   return (
@@ -108,8 +109,19 @@ export function TopBar({
         {mode}
         {eff !== mode ? <span className="eff"> · effective {eff}</span> : null}
       </div>
-      <div className="rung">
-        {eng ? (eng.rung ?? "—") : "ENGINE NOT RUNNING"}
+      <div
+        className={`rung ${ag?.armed ? "armed" : ""}`}
+        title={
+          ag
+            ? `AI agents (${ag.models?.desks ?? "?"} / ${ag.models?.execution ?? "?"}) · last decision ${ag.decision ?? "—"}${ag.position ? ` · ${ag.position}` : ""}${ag.last_error ? ` · ${ag.last_error}` : ""}`
+            : "the AI agent service is not running (starts 08:56 on trading days)"
+        }
+      >
+        {eng
+          ? (eng.rung ?? "—")
+          : ag
+            ? `AI ENGINE ${ag.rung}${ag.position ? ` · ${ag.position}` : ""}`
+            : "ENGINE NOT RUNNING"}
       </div>
       <div className="clock">
         {now.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata" })} IST ·

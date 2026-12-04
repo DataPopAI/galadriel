@@ -384,7 +384,10 @@ export function Dashboard({
           <SessionCard eod={eod} />
         </div>
         <div className="card network">
-          <AgentNetwork rung={eng?.rung ?? "STOPPED"} desks={eng?.desks} />
+          <AgentNetwork
+            rung={eng?.rung ?? frame?.agents?.rung ?? "STOPPED"}
+            desks={eng?.desks}
+          />
         </div>
         <div className="card ag-card">
           <AgentsPanel />

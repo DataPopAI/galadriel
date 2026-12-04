@@ -347,3 +347,4 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .fd-spread { text-align: center; font: 10px system-ui, sans-serif; color: #fbbf24; padding: 3px 0; border-top: 1px solid #fbbf24; border-bottom: 1px solid #fbbf24; margin: 1px 0; }
 .obl-head b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .obl-ctl button { white-space: nowrap; }
+.rung.armed { color: #22c55e; }

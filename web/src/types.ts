@@ -76,7 +76,13 @@ export interface EngineSnapshot {
 export interface Frame {
   readonly ts: string;
   readonly engine: EngineSnapshot | null;
-  readonly recorder: { readonly active: boolean; readonly last_write: string | null; readonly token_today: boolean };
+  /** The trading engine as it runs now: the AI agent service (galadriel-agents); null = not running. */
+  readonly agents?: AgentsStatus | null;
+  readonly recorder: {
+    readonly active: boolean;
+    readonly last_write: string | null;
+    readonly token_today: boolean;
+  };
   readonly fyers: {
     readonly connected: boolean;
     readonly issued?: string;
@@ -91,4 +97,23 @@ export interface Frame {
     readonly auto_renew?: boolean;
     readonly pin_configured?: boolean;
   };
+}
+
+export interface AgentsStatus {
+  readonly ts: string;
+  readonly rung: "PREPARING" | "STOPPED" | "ARMED" | "TRADING";
+  readonly armed: boolean;
+  readonly mode: string;
+  readonly configured: boolean | null;
+  readonly view_ok: boolean | null;
+  readonly last_error: string | null;
+  readonly models: {
+    readonly desks: string;
+    readonly execution: string;
+  } | null;
+  readonly decision: string | null;
+  readonly decision_ts: string | null;
+  readonly position: string | null;
+  readonly trades_today: number;
+  readonly exec_calls_today: number | null;
 }
