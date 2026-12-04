@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { FullDepth } from "./FullDepth";
 import type { Eod, ObRow } from "./useEod";
 
 /**
@@ -186,6 +187,24 @@ export function OrderbookLadder({
   eod: Eod;
 }): React.JSX.Element {
   const [frozen, setFrozen] = useState<Eod | null>(null);
+  // owner 2026-12-04: "display the full orderbook" — every one of the 50 + 50 native levels, one row each;
+  // the 5-pt rows view (owner 2026-12-03) stays one click away. The choice is remembered per browser.
+  const [view, setViewState] = useState<"LEVELS" | "ROWS">(() => {
+    try {
+      return localStorage.getItem("obl-view") === "ROWS" ? "ROWS" : "LEVELS";
+    } catch {
+      return "LEVELS";
+    }
+  });
+  const setView = (v: "LEVELS" | "ROWS"): void => {
+    setViewState(v);
+    try {
+      localStorage.setItem("obl-view", v);
+    } catch {
+      /* per-browser convenience only */
+    }
+  };
+  const [centerTick, setCenterTick] = useState(0);
   const eod = frozen ?? liveEod;
   const ob = eod.orderbook;
   const deskB = ob?.bucket ?? 5;
@@ -320,11 +339,32 @@ export function OrderbookLadder({
     <div className="obl">
       <div className="obl-head">
         <b>
-          TBT depth {shownBid}/{bidPx.length} bids · {shownAsk}/{askPx.length}{" "}
-          asks · {B} pt rows · W {fmtL(ob.row_window_sec)} s
+          {view === "LEVELS"
+            ? `TBT ${String(bidPx.length)} bids · ${String(askPx.length)} asks`
+            : `TBT ${String(shownBid)}/${String(bidPx.length)} · ${String(shownAsk)}/${String(askPx.length)} · ${String(B)} pt`}
           {frozen ? " · PAUSED" : ""}
         </b>
         <span className="obl-ctl">
+          <button
+            type="button"
+            className={view === "LEVELS" ? "on" : ""}
+            title="Every native TBT level (50 bids + 50 asks), one row per price"
+            onClick={() => {
+              setView("LEVELS");
+            }}
+          >
+            All 50
+          </button>
+          <button
+            type="button"
+            className={view === "ROWS" ? "on" : ""}
+            title="The 50 levels folded into fixed 5-point rows"
+            onClick={() => {
+              setView("ROWS");
+            }}
+          >
+            5-pt rows
+          </button>
           {(["SQRT", "LINEAR", "LOG"] as const).map((s) => (
             <button
               key={s}
@@ -343,6 +383,7 @@ export function OrderbookLadder({
             title="Center the ladder on the last price"
             onClick={() => {
               setAnchor(lastRow);
+              setCenterTick((t) => t + 1);
             }}
           >
             ⌖ Center
@@ -359,144 +400,150 @@ export function OrderbookLadder({
           </button>
         </span>
       </div>
-      <div className="obl-cols">
-        <span>Bids · resting / pulled</span>
-        <span>Price</span>
-        <span>Asks · resting / pulled</span>
-        <span>Big</span>
-        <span>Exec</span>
-        <span>Pulled</span>
-      </div>
-      <div className="obl-rows">
-        {prices.map((p) => {
-          const bid = get("BID", p);
-          const ask = get("ASK", p);
-          const noData =
-            cov.depth_low === null ||
-            cov.depth_high === null ||
-            p + B <= cov.depth_low ||
-            p > cov.depth_high;
-          const partial =
-            !noData &&
-            cov.depth_low !== null &&
-            cov.depth_high !== null &&
-            (p < cov.depth_low || p + B > cov.depth_high);
-          const isLast = p === lastRow;
-          const inVA =
-            prof.vah !== null &&
-            prof.val !== null &&
-            p + B > prof.val &&
-            p <= prof.vah;
-          const isPoc = inRow(prof.poc, p);
-          const above = lastRow !== null && p > lastRow;
-          const main =
-            bid && ask
-              ? bid.resting_lots >= ask.resting_lots
-                ? bid
-                : ask
-              : (bid ?? ask);
-          const big = [
-            bid?.big_tag ? "Big Buyers" : "",
-            ask?.big_tag ? "Big Sellers" : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const exec = [
-            bid && bid.executed > 0
-              ? `${fmtL(bid.executed, bid.executed < 10 ? 1 : 0)} sold`
-              : "",
-            ask && ask.executed > 0
-              ? `${fmtL(ask.executed, ask.executed < 10 ? 1 : 0)} bought`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const pulled = (bid?.pulled_est ?? 0) + (ask?.pulled_est ?? 0);
-          const marks = [
-            inRow(prof.poc, p) ? (
-              <i
-                key="poc"
-                className="mk acc"
-                title={`POC ${fmtL(prof.poc, 2)}`}
-              />
-            ) : null,
-            inRow(prof.vah, p) ? (
-              <i
-                key="vah"
-                className="mk acc ring"
-                title={`VAH ${fmtL(prof.vah, 2)}`}
-              />
-            ) : null,
-            inRow(prof.val, p) ? (
-              <i
-                key="val"
-                className="mk acc ring"
-                title={`VAL ${fmtL(prof.val, 2)}`}
-              />
-            ) : null,
-            inRow(buyMag, p) ? (
-              <i
-                key="bm"
-                className="mk buy"
-                title={`buy magnet ${fmtL(buyMag, 2)}`}
-              />
-            ) : null,
-            inRow(sellMag, p) ? (
-              <i
-                key="sm"
-                className="mk sell"
-                title={`sell magnet ${fmtL(sellMag, 2)}`}
-              />
-            ) : null,
-          ];
-          return (
-            <div
-              key={p}
-              className={`obl-row${isLast ? " last" : ""}${inVA ? " va" : ""}${isPoc ? " poc" : ""}${above ? " above" : " below"}${noData ? " nodata" : ""}${partial ? " partial" : ""}${
-                main?.stacking ? " stacked" : ""
-              }`}
-              data-link={isLast ? "ladder-price" : undefined}
-            >
-              {noData ? (
-                <div className="obl-nodata">no depth data</div>
-              ) : (
-                <>
-                  {bar(bid, "BID")}
-                  <div className="obl-px">
-                    {isLast ? <span className="arrow">▶</span> : null}
-                    {partial ? "≈" : ""}
-                    {fmtL(p, 0)}
-                    {absorbed.has(Math.round(p * 100)) ||
-                    bid?.absorbed ||
-                    ask?.absorbed ? (
-                      <span
-                        className="absorb"
-                        title={`ABSORBED_AT_${String(p)}`}
-                      >
-                        ⛨
-                      </span>
-                    ) : null}
-                    <span className="mks">{marks}</span>
+      {view === "LEVELS" ? (
+        <FullDepth ob={ob} last={lastPx} centerTick={centerTick} />
+      ) : (
+        <>
+          <div className="obl-cols">
+            <span>Bids · resting / pulled</span>
+            <span>Price</span>
+            <span>Asks · resting / pulled</span>
+            <span>Big</span>
+            <span>Exec</span>
+            <span>Pulled</span>
+          </div>
+          <div className="obl-rows">
+            {prices.map((p) => {
+              const bid = get("BID", p);
+              const ask = get("ASK", p);
+              const noData =
+                cov.depth_low === null ||
+                cov.depth_high === null ||
+                p + B <= cov.depth_low ||
+                p > cov.depth_high;
+              const partial =
+                !noData &&
+                cov.depth_low !== null &&
+                cov.depth_high !== null &&
+                (p < cov.depth_low || p + B > cov.depth_high);
+              const isLast = p === lastRow;
+              const inVA =
+                prof.vah !== null &&
+                prof.val !== null &&
+                p + B > prof.val &&
+                p <= prof.vah;
+              const isPoc = inRow(prof.poc, p);
+              const above = lastRow !== null && p > lastRow;
+              const main =
+                bid && ask
+                  ? bid.resting_lots >= ask.resting_lots
+                    ? bid
+                    : ask
+                  : (bid ?? ask);
+              const big = [
+                bid?.big_tag ? "Big Buyers" : "",
+                ask?.big_tag ? "Big Sellers" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const exec = [
+                bid && bid.executed > 0
+                  ? `${fmtL(bid.executed, bid.executed < 10 ? 1 : 0)} sold`
+                  : "",
+                ask && ask.executed > 0
+                  ? `${fmtL(ask.executed, ask.executed < 10 ? 1 : 0)} bought`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const pulled = (bid?.pulled_est ?? 0) + (ask?.pulled_est ?? 0);
+              const marks = [
+                inRow(prof.poc, p) ? (
+                  <i
+                    key="poc"
+                    className="mk acc"
+                    title={`POC ${fmtL(prof.poc, 2)}`}
+                  />
+                ) : null,
+                inRow(prof.vah, p) ? (
+                  <i
+                    key="vah"
+                    className="mk acc ring"
+                    title={`VAH ${fmtL(prof.vah, 2)}`}
+                  />
+                ) : null,
+                inRow(prof.val, p) ? (
+                  <i
+                    key="val"
+                    className="mk acc ring"
+                    title={`VAL ${fmtL(prof.val, 2)}`}
+                  />
+                ) : null,
+                inRow(buyMag, p) ? (
+                  <i
+                    key="bm"
+                    className="mk buy"
+                    title={`buy magnet ${fmtL(buyMag, 2)}`}
+                  />
+                ) : null,
+                inRow(sellMag, p) ? (
+                  <i
+                    key="sm"
+                    className="mk sell"
+                    title={`sell magnet ${fmtL(sellMag, 2)}`}
+                  />
+                ) : null,
+              ];
+              return (
+                <div
+                  key={p}
+                  className={`obl-row${isLast ? " last" : ""}${inVA ? " va" : ""}${isPoc ? " poc" : ""}${above ? " above" : " below"}${noData ? " nodata" : ""}${partial ? " partial" : ""}${
+                    main?.stacking ? " stacked" : ""
+                  }`}
+                  data-link={isLast ? "ladder-price" : undefined}
+                >
+                  {noData ? (
+                    <div className="obl-nodata">no depth data</div>
+                  ) : (
+                    <>
+                      {bar(bid, "BID")}
+                      <div className="obl-px">
+                        {isLast ? <span className="arrow">▶</span> : null}
+                        {partial ? "≈" : ""}
+                        {fmtL(p, 0)}
+                        {absorbed.has(Math.round(p * 100)) ||
+                        bid?.absorbed ||
+                        ask?.absorbed ? (
+                          <span
+                            className="absorb"
+                            title={`ABSORBED_AT_${String(p)}`}
+                          >
+                            ⛨
+                          </span>
+                        ) : null}
+                        <span className="mks">{marks}</span>
+                      </div>
+                      {bar(ask, "ASK")}
+                    </>
+                  )}
+                  <div
+                    className={`obl-tag big ${bid?.big_tag ? "buy" : ask?.big_tag ? "sell" : ""}`}
+                  >
+                    {big}
                   </div>
-                  {bar(ask, "ASK")}
-                </>
-              )}
-              <div
-                className={`obl-tag big ${bid?.big_tag ? "buy" : ask?.big_tag ? "sell" : ""}`}
-              >
-                {big}
-              </div>
-              <div className="obl-tag exec">{exec}</div>
-              <div
-                className="obl-tag pulled"
-                title="estimated from the feed's order count; display only, never a signal"
-              >
-                {pulled > 0 ? `${fmtL(pulled)} pulled` : ""}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+                  <div className="obl-tag exec">{exec}</div>
+                  <div
+                    className="obl-tag pulled"
+                    title="estimated from the feed's order count; display only, never a signal"
+                  >
+                    {pulled > 0 ? `${fmtL(pulled)} pulled` : ""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
       <div className="obl-foot">
         <span>
           Bid {fmtL(ob.best_bid, 2)} · Ask {fmtL(ob.best_ask, 2)} · spread{" "}

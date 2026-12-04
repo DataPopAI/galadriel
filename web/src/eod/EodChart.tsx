@@ -19,7 +19,8 @@ export function istHM(t: string): string {
 type TF = 1 | 5;
 /** Bucket start in IST minutes, aligned to the 09:15 open (as Fyers draws 30 / 60 min bars). */
 const OPEN_MIN = 9 * 60 + 15;
-const bucketMin = (min: number, tf: number): number => OPEN_MIN + Math.floor((min - OPEN_MIN) / tf) * tf;
+const bucketMin = (min: number, tf: number): number =>
+  OPEN_MIN + Math.floor((min - OPEN_MIN) / tf) * tf;
 interface CBar extends EodBar {
   readonly day: string;
   readonly min: number; // bucket start, IST minutes

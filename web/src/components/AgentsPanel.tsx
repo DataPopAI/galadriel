@@ -131,7 +131,7 @@ export function AgentsPanel(): React.JSX.Element {
   }, []);
   if (!a) {
     return (
-      <div className="agents muted">
+      <div className="ag-panel muted">
         <b>AI agents</b> <ModeSwitch /> · not running yet today (starts 08:56
         IST).
       </div>
@@ -140,7 +140,7 @@ export function AgentsPanel(): React.JSX.Element {
   const d = a.decision;
   const p = a.position;
   return (
-    <div className="agents">
+    <div className="ag-panel">
       <div className="ag-head">
         <b>AI agents</b> <ModeSwitch /> ·{" "}
         {a.armed ? (
