@@ -51,6 +51,7 @@ CLOSE_GRACE_MIN = 15
 WAIT_SEC = 5.0
 MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
+STATE_HOLD_SEC = 30  # a data-state change is printed once it has held this long (no flicker)
 STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
 
 
@@ -400,14 +401,42 @@ class LiveView:
                 term.emit(ts, "LEVELS", "level", f"Level zone removed {z.split(':')[1]}")
         self.ev_prev["zones"] = zset
         st = snap.get("data_state")
-        if st is not None and st != self.ev_prev.get("state"):
-            if st == "NO_TRADE":
-                fl = ", ".join(snap.get("data_quality_flags") or [])
-                term.emit(ts, "ERROR", "error", f"Orderbook data NO_TRADE ({fl}): live view keeps displaying, flagged")
-            elif self.ev_prev.get("state") is None:
-                term.emit(ts, "SYSTEM", "info", f"Feeds connected: depth and quotes live, data {st}")
-            self.ev_prev["state"] = st
+        if st is not None:
+            self._data_state_event(ts, st, snap)
         _ = (tick, last)
+
+    def _data_state_event(self, ts: int, st: str, snap: dict[str, Any]) -> None:
+        """The data-state line in the terminal, debounced (owner 2026-12-04): a new state is reported once it
+        has held STATE_HOLD_SEC; flicker shorter than that is not printed. Before 09:15 (pre-open call
+        auction) NO_TRADE is a notice, not an error. Recovery to OK is reported too."""
+        term = self.ob.terminal
+        prev = self.ev_prev.get("state")
+        if prev is None:
+            term.emit(ts, "SYSTEM", "info", f"Feeds connected: depth and quotes live, data {st}")
+            self.ev_prev.update(state=st, pending=None)
+            return
+        if st == prev:
+            self.ev_prev["pending"] = None
+            return
+        pend = self.ev_prev.get("pending")
+        if pend is None or pend[0] != st:
+            self.ev_prev["pending"] = (st, ts)
+            return
+        if ts - pend[1] < STATE_HOLD_SEC * 1_000_000_000:
+            return
+        fl = ", ".join(f for f in snap.get("data_quality_flags") or [] if f != "TRADE_SIZE_DERIVED") or "none"
+        now_t = dt.datetime.fromtimestamp(ts / 1e9, tz=IST).time()
+        if st == "NO_TRADE" and now_t < self.t_open:
+            term.emit(
+                ts, "SYSTEM", "info", f"Pre-open call auction: order book frozen until {self.t_open:%H:%M} ({fl})"
+            )
+        elif st == "NO_TRADE":
+            term.emit(ts, "ERROR", "error", f"Orderbook data NO_TRADE ({fl}): live view keeps displaying, flagged")
+        elif st == "DEGRADED":
+            term.emit(ts, "WARN", "warn", f"Orderbook data DEGRADED ({fl}): trading continues, flagged")
+        else:
+            term.emit(ts, "SYSTEM", "info", f"Orderbook data back to {st}")
+        self.ev_prev.update(state=st, pending=None)
 
     def _expiry_tables(self, listed: list[tuple[dt.date, str, str]]) -> list[dict[str, Any]]:
         """Every recorded expiry's newest chain, labelled: the month's last listed expiry is its monthly."""

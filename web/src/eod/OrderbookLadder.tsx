@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FullDepth } from "./FullDepth";
+import { DEPTH_STEPS, FullDepth, type DepthStep } from "./FullDepth";
 import type { Eod, ObRow } from "./useEod";
 
 /**
@@ -205,6 +205,25 @@ export function OrderbookLadder({
     }
   };
   const [centerTick, setCenterTick] = useState(0);
+  // Nifty futures: tick 0.10, so 50 levels span ~6-30 pts; 1-pt rows read best (owner 2026-12-04)
+  const [dstep, setDstepState] = useState<DepthStep>(() => {
+    try {
+      const v = Number(localStorage.getItem("obl-step"));
+      return (DEPTH_STEPS as readonly number[]).includes(v)
+        ? (v as DepthStep)
+        : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const setDstep = (v: DepthStep): void => {
+    setDstepState(v);
+    try {
+      localStorage.setItem("obl-step", String(v));
+    } catch {
+      /* per-browser convenience only */
+    }
+  };
   const eod = frozen ?? liveEod;
   const ob = eod.orderbook;
   const deskB = ob?.bucket ?? 5;
@@ -340,30 +359,38 @@ export function OrderbookLadder({
       <div className="obl-head">
         <b>
           {view === "LEVELS"
-            ? `TBT ${String(bidPx.length)} bids · ${String(askPx.length)} asks`
+            ? `TBT ${String(bidPx.length)}+${String(askPx.length)} · ${String(dstep)} pt`
             : `TBT ${String(shownBid)}/${String(bidPx.length)} · ${String(shownAsk)}/${String(askPx.length)} · ${String(B)} pt`}
           {frozen ? " · PAUSED" : ""}
         </b>
         <span className="obl-ctl">
-          <button
-            type="button"
-            className={view === "LEVELS" ? "on" : ""}
-            title="Every native TBT level (50 bids + 50 asks), one row per price"
-            onClick={() => {
-              setView("LEVELS");
-            }}
-          >
-            All 50
-          </button>
+          {DEPTH_STEPS.map((st) => (
+            <button
+              key={st}
+              type="button"
+              className={view === "LEVELS" && dstep === st ? "on" : ""}
+              title={
+                st === 0.1
+                  ? "Every native TBT level (tick 0.10)"
+                  : `All 50 + 50 levels summed into ${String(st)}-point rows`
+              }
+              onClick={() => {
+                setView("LEVELS");
+                setDstep(st);
+              }}
+            >
+              {st}
+            </button>
+          ))}
           <button
             type="button"
             className={view === "ROWS" ? "on" : ""}
-            title="The 50 levels folded into fixed 5-point rows"
+            title="5-point rows with the desk's window metrics (big, executed, pulled, magnets, profile marks)"
             onClick={() => {
               setView("ROWS");
             }}
           >
-            5-pt rows
+            Detail
           </button>
           {(["SQRT", "LINEAR", "LOG"] as const).map((s) => (
             <button
@@ -401,7 +428,7 @@ export function OrderbookLadder({
         </span>
       </div>
       {view === "LEVELS" ? (
-        <FullDepth ob={ob} last={lastPx} centerTick={centerTick} />
+        <FullDepth ob={ob} last={lastPx} centerTick={centerTick} step={dstep} />
       ) : (
         <>
           <div className="obl-cols">

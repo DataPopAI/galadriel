@@ -329,7 +329,9 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 /* full TBT depth: every native level, one row each (FullDepth.tsx) */
 .fd { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 .fd-body { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 0 4px; }
-.fd-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 76px minmax(0, 1fr) 34px 46px 46px; align-items: center; column-gap: 3px; height: 15px; border-bottom: 1px solid rgba(31,42,68,0.45); }
+.fd-row { display: grid; grid-template-columns: 38px 26px minmax(0, 1fr) 70px minmax(0, 1fr) 26px 38px 34px 36px; align-items: center; column-gap: 3px; height: 16px; border-bottom: 1px solid rgba(31,42,68,0.45); }
+.fd-c { text-align: right; color: #64748b; font-size: 10px; }
+.fd-bar.wall i { outline: 1px solid #f8fafc; }
 .fd-head { height: auto; padding: 3px 4px; color: var(--muted); font: 10px system-ui, sans-serif; border-bottom: 1px solid var(--line); }
 .fd-head span { text-align: center; }
 .fd-row.ask .fd-px { color: #fca5a5; } .fd-row.bid .fd-px { color: #86efac; }

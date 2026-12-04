@@ -518,6 +518,11 @@ class OrderbookDesk:
                 self.best_queue_samples.append(ba.qty)
         flags = self.hard_dq_flags(now_ns)
         soft = []
+        # owner 2026-12-04 09:35: thin visible depth on one side (Nifty's 50 levels can sit inside ~6 pts when
+        # a side is packed tick by tick) is a warning, not a reason to stop trading — DEGRADED, not NO_TRADE
+        if "COVERAGE_INSUFFICIENT" in flags:
+            flags = [f for f in flags if f != "COVERAGE_INSUFFICIENT"]
+            soft.append("COVERAGE_INSUFFICIENT")
         prof_ok = self.profile is not None and (now_ns - self.profile.ts_ns) / 1e9 <= float(ob.INDICATORS_STALE_SEC)
         if not prof_ok:
             soft.append("PROFILE_UNAVAILABLE")
