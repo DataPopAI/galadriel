@@ -299,7 +299,7 @@ def run(stop_at: dt.datetime | None = None) -> int:
     today = dt.datetime.now(IST).date()
     stop_at = stop_at or dt.datetime.combine(today, rt.t_close, IST) + dt.timedelta(minutes=CLOSE_GRACE_MIN)
     if not gate.configured:
-        log.warning("no AI API key (ANTHROPIC_API_KEY / XAI_API_KEY) in /etc/galadriel/env: agents cannot be asked; code guards still run")
+        log.warning("no AI API key in /etc/galadriel/env: agents cannot be asked; code guards still run")
     stop = threading.Event()
 
     def brain() -> None:
