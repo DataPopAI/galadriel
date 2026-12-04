@@ -234,6 +234,86 @@ class LlmGate:
             f.write(json.dumps(row, default=str) + "\n")
 
 
-def client_from_env(base_url: str, timeout: float, retries: int = 1) -> XaiClient | None:
-    key = os.environ.get("XAI_API_KEY", "").strip()
-    return XaiClient(key, base_url, timeout, retries=retries) if key else None
+class AnthropicClient:
+    """Claude Messages API (``POST https://api.anthropic.com/v1/messages``). Claude 5.5 models think
+    adaptively (always on for Opus); ``reasoning`` is sent as ``output_config.effort`` (low … max). No
+    sampling parameters (temperature / top_p are to be omitted on these models). The answer is the text
+    blocks joined (thinking blocks come first and are skipped); the system prompt is marked for caching."""
+
+    URL = "https://api.anthropic.com/v1"
+
+    def __init__(self, api_key: str, timeout: float, transport: httpx.BaseTransport | None = None, retries: int = 1):
+        self.retries = retries
+        self._http = httpx.Client(
+            base_url=self.URL,
+            timeout=httpx.Timeout(timeout, connect=10.0),
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            transport=transport,
+        )
+
+    def chat(self, model: str, system: str, user: str, *, reasoning: str | None, max_tokens: int) -> CallResult:
+        body: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": user}],
+        }
+        if reasoning and reasoning not in {"default", "none"}:
+            body["output_config"] = {"effort": reasoning}
+        t0 = time.monotonic()
+        r = None
+        for attempt in range(self.retries + 1):
+            try:
+                r = self._http.post("/messages", json=body)
+                break
+            except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                if attempt >= self.retries:
+                    raise LlmError(f"Claude unreachable: {type(exc).__name__} after {attempt + 1} tries") from exc
+                log.warning("Claude %s on %s, retrying", type(exc).__name__, model)
+            except httpx.HTTPError as exc:
+                raise LlmError(f"Claude unreachable: {type(exc).__name__}") from exc
+        assert r is not None
+        if r.status_code != 200:
+            raise LlmError(f"Claude HTTP {r.status_code}: {r.text[:200]}")
+        data = r.json()
+        text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
+        if data.get("stop_reason") == "max_tokens" and "}" not in text:
+            raise LlmError("Claude reply cut at max_tokens")
+        u = data.get("usage") or {}
+        cached = int(u.get("cache_read_input_tokens") or 0)
+        prompt = int(u.get("input_tokens") or 0) + cached + int(u.get("cache_creation_input_tokens") or 0)
+        return CallResult(
+            obj=_parse_json(text),
+            prompt_tokens=prompt,
+            cached_tokens=cached,
+            completion_tokens=int(u.get("output_tokens") or 0),
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            model=str(data.get("model") or model),
+        )
+
+
+class RouterClient:
+    """One client for every agent: ``claude-*`` models go to Anthropic, ``grok-*`` to xAI."""
+
+    def __init__(self, xai: XaiClient | None, anthropic: AnthropicClient | None):
+        self.xai, self.anthropic = xai, anthropic
+
+    def chat(self, model: str, system: str, user: str, *, reasoning: str | None, max_tokens: int) -> CallResult:
+        c: ChatClient | None = self.anthropic if model.startswith("claude-") else self.xai
+        if c is None:
+            raise LlmError(
+                f"no API key for {model} ({'ANTHROPIC_API_KEY' if model.startswith('claude-') else 'XAI_API_KEY'})"
+            )
+        return c.chat(model, system, user, reasoning=reasoning, max_tokens=max_tokens)
+
+
+def client_from_env(base_url: str, timeout: float, retries: int = 1) -> RouterClient | None:
+    """Keys from /etc/galadriel/env only (never logged): XAI_API_KEY and/or ANTHROPIC_API_KEY."""
+    xk = os.environ.get("XAI_API_KEY", "").strip()
+    ak = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not xk and not ak:
+        return None
+    return RouterClient(
+        XaiClient(xk, base_url, timeout, retries=retries) if xk else None,
+        AnthropicClient(ak, timeout, retries=retries) if ak else None,
+    )

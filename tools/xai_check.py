@@ -16,7 +16,7 @@ def main() -> int:
     s = Settings.from_env()
     c = client_from_env(s.base_url, s.timeout_sec)
     if c is None:
-        print("XAI_API_KEY is not set")
+        print("neither XAI_API_KEY nor ANTHROPIC_API_KEY is set")
         return 2
     bad = 0
     for model, effort in ((s.desk_model, s.desk_reasoning), (s.exec_model, s.exec_reasoning)):

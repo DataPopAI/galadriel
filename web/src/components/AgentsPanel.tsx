@@ -150,7 +150,7 @@ export function AgentsPanel(): React.JSX.Element {
         )}
         {stale ? <span className="neg"> · stale</span> : null}
         {!a.configured ? (
-          <span className="neg"> · XAI_API_KEY missing</span>
+          <span className="neg"> · AI API key missing</span>
         ) : null}
         <span className="muted">
           {" "}

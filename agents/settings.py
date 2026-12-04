@@ -11,6 +11,11 @@ __all__ = ["PRICES_USD_PER_M", "Settings"]
 # xAI prices, USD per million tokens: (input, cached input, output). Read from the account's own
 # /v1/language-models on 2026-12-04 00:05 IST — the account has grok-4.6 and grok-4.7 only (no grok-4.3).
 PRICES_USD_PER_M: dict[str, tuple[float, float, float]] = {
+    # Claude: platform.claude.com/docs/en/about-claude/pricing, 2026-12-04 (Haiku: prompts ≤ 100K tokens)
+    "claude-haiku-5-5": (0.10, 0.01, 0.50),
+    "claude-opus-5-5": (4.00, 0.20, 20.00),
+    "claude-sonnet-5-5": (2.00, 0.10, 10.00),
+    "claude-fable-5-2": (8.00, 0.20, 40.00),
     "grok-4.6": (2.00, 0.50, 6.00),
     "grok-4.7": (2.00, 0.50, 6.00),
     "grok-4.3": (1.25, 0.20, 2.50),
@@ -20,17 +25,20 @@ PRICES_USD_PER_M: dict[str, tuple[float, float, float]] = {
 @dataclass(frozen=True)
 class Settings:
     base_url: str = "https://api.x.ai/v1"
-    desk_model: str = "grok-4.7"  # the five desk agents: reasoning off (grok-4.3 is not on this account)
-    desk_reasoning: str = "low"  # grok-4.7 refuses "none"
-    exec_model: str = "grok-4.7"  # the Execution agent: flagship
-    exec_reasoning: str = "low"
+    # owner 2026-12-04 10:25: Claude Haiku 5.5 for the five desks, Claude Opus 5.5 for Execution
+    # (ANTHROPIC_API_KEY). Effort is Claude's thinking depth: low keeps the desks fast; medium is Opus's
+    # default. grok-4.7 stays available by setting AGENTS_DESK_MODEL / AGENTS_EXEC_MODEL.
+    desk_model: str = "claude-haiku-5-5"
+    desk_reasoning: str = "low"
+    exec_model: str = "claude-opus-5-5"
+    exec_reasoning: str = "medium"
     # 2026-12-04 live: grok-4.7 desk answers p50 10.5 s, p90 16.7 s, max 19.8 s; 6/122 hit the old 20 s
     # read timeout. 60 s + one retry on a timeout; a slow answer never delays a stop (agent thread).
     timeout_sec: float = 60.0
     retries_on_timeout: int = 1
     keep_brief_min: float = 15.0  # a failed refresh keeps the last valid brief this long (marked)
-    desk_max_tokens: int = 300  # a brief is ~150-230 tokens; a lower cap ends the answer sooner
-    exec_max_tokens: int = 700
+    desk_max_tokens: int = 1500  # includes Claude's adaptive thinking; a brief itself is ~150-230 tokens
+    exec_max_tokens: int = 6000  # includes Opus's thinking at medium effort
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second
     brief_every_sec: float = 600.0  # each desk re-briefs at least this often while trading is armed

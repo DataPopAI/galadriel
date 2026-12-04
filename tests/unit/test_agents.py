@@ -347,3 +347,33 @@ def test_stop_flattens_and_rung_follows_start_stop(tmp_path: Path) -> None:
     assert rt.book.position is None
     assert rt.book.st["trades_today"][-1]["reason"] == "STOPPED_BY_OWNER"
     assert rt.rung() == "STOPPED"
+
+
+def test_claude_request_shape_and_routing() -> None:
+    from agents.llm import AnthropicClient, RouterClient
+
+    seen: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(req.content))
+        seen["key"] = req.headers["x-api-key"]
+        seen["ver"] = req.headers["anthropic-version"]
+        return httpx.Response(200, json={
+            "model": "claude-haiku-5-5", "stop_reason": "end_turn",
+            "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": '{"bias": "SHORT"}'}],
+            "usage": {"input_tokens": 900, "cache_read_input_tokens": 600, "output_tokens": 120}})  # fmt: skip
+
+    a = AnthropicClient("ak", 5.0, transport=httpx.MockTransport(handler))
+    r = RouterClient(None, a).chat("claude-haiku-5-5", "sys", "usr", reasoning="low", max_tokens=1500)
+    assert r.obj == {"bias": "SHORT"}
+    assert r.prompt_tokens == 1500
+    assert r.cached_tokens == 600
+    assert seen["output_config"] == {"effort": "low"}
+    assert "temperature" not in seen
+    assert seen["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert seen["key"] == "ak"
+    assert seen["ver"] == "2023-06-01"
+    with pytest.raises(Exception, match="XAI_API_KEY"):
+        RouterClient(None, a).chat("grok-4.7", "s", "u", reasoning="low", max_tokens=10)
+    assert Settings().desk_model == "claude-haiku-5-5"
+    assert Settings().exec_model == "claude-opus-5-5"
