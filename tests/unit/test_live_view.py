@@ -179,3 +179,49 @@ def test_data_state_lines_never_crash_and_are_debounced(tmp_path: Path) -> None:
     assert sum("DEGRADED" in m for m in msgs) == 1  # the 10 s blip at 1000 s is not printed
     assert any("NO_TRADE" in m for m in msgs)
     assert any("back to OK" in m for m in msgs)
+
+
+def test_each_desk_checks_its_own_data_and_the_close_cuts_the_charts(tmp_path: Path) -> None:
+    """Owner 2026-12-04: Orderbook / Indicators / Options / Strategies / Memory each check their own input;
+    a backlog after a restart is CATCHING_UP (every desk DATA UPDATE FAILED); nothing after 15:30 reaches
+    the desks or the charts."""
+    from engine.plumbing.live_view import CATCHUP_LAG_SEC
+
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    vol = quotes(rec, at(15, 25), 150, 0)  # 15:25:00 - 15:29:58
+    quotes(rec, at(15, 31), 60, vol)  # after the close: must be ignored
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL", "previous": [{"poc": 1.0}]})
+    lv.drain()
+    p = lv.payload(dt.datetime(2026, 12, 3, 15, 40, tzinfo=IST), None)
+    assert p["bars"]
+    assert max(b["t"] for b in p["bars"]) < "2026-12-03T15:30"
+    assert lv.last_ns <= at(15, 30) + 2 * S
+
+    # in session: futures quotes fresh, no depth, no chain → Orderbook and Options fail, Indicators ok
+    now = dt.datetime.fromtimestamp((at(15, 29, 58) + S) / S, tz=IST)
+    h = lv.health(now, rec_ns=at(15, 29, 58))
+    assert h["status"] == "LIVE"
+    assert h["desks"]["indicators"]["ok"]
+    assert not h["desks"]["orderbook"]["ok"]
+    assert "no order-book depth" in h["desks"]["orderbook"]["reason"]
+    assert not h["desks"]["options"]["ok"]
+    assert not h["desks"]["strategies"]["ok"]  # its inputs failed
+    assert h["desks"]["memory"]["ok"]
+
+    # the recording is far ahead of what was processed: catching up, every desk failed, view withheld
+    h2 = lv.health(now, rec_ns=lv.last_ns + int((CATCHUP_LAG_SEC + 50) * S))
+    assert h2["status"] == "CATCHING_UP"
+    assert all(not d["ok"] and "catching up" in d["reason"] for d in h2["desks"].values())
+
+    # the recorder stopped writing 60 s ago: STALLED
+    h3 = lv.health(now, rec_ns=lv.last_ns - 60 * S)
+    assert h3["status"] == "STALLED"
+
+    # after the close: CLOSED, nothing flagged
+    h4 = lv.health(dt.datetime(2026, 12, 3, 15, 40, tzinfo=IST), rec_ns=lv.last_ns)
+    assert h4["status"] == "CLOSED"
+    assert all(d["ok"] for d in h4["desks"].values())
+    pv = lv.payload(now, 3.0, h)
+    assert pv["live"]["status"] == "LIVE"
+    assert pv["live"]["desks"]["options"]["ok"] is False

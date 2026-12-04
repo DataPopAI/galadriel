@@ -183,6 +183,9 @@ export interface Eod {
     readonly expiry?: string | null;
     /** Live only: every recorded expiry's newest chain (weekly, this month, next month). */
     readonly expiries?: readonly ExpiryTable[];
+    /** The Options desk's input check failed (chain older than its limit, or the live view not updating). */
+    readonly stalled?: boolean;
+    readonly stalled_reason?: string | null;
   };
   readonly journal: readonly JournalRow[];
   readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
@@ -217,6 +220,11 @@ export interface Eod {
     readonly data_state: string | null;
     readonly flags: readonly string[];
     readonly price: number | null;
+    readonly status?: "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
+    readonly phase?: "PRE_OPEN" | "OPEN" | "CLOSED";
+    readonly desks?: Readonly<Record<string, { ok: boolean; age_sec: number | null; reason: string }>>;
+    /** Set by the gateway when the view stopped updating: the view is shown frozen from this time. */
+    readonly frozen_since?: string;
   };
   readonly orderbook?: ObSnap;
   /** Live view terminal (UI_SPEC §1.4 FLOW / LEVELS / SYSTEM / ERROR lines; templated). */

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import functools
 import html
 import json
 import os
@@ -34,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from engine.plumbing.fyers_auth import AuthError, LoginState, TokenStore, exchange_auth_code, login_url
 from engine.plumbing.latest import read_latest
-from engine.plumbing.paths import state_dir, token_path
+from engine.plumbing.paths import refresh_path, state_dir, token_path
 from gateway import auth
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
@@ -133,7 +134,90 @@ def frame(now: dt.datetime) -> dict[str, Any]:
         "recorder": recorder_status(now),
         "fyers": _token_today(now),
         "agents": agents_status(now),
+        "data": data_status(now),
     }
+
+
+@functools.lru_cache(maxsize=1)
+def _market_hours() -> tuple[dt.time, dt.time]:
+    """09:15-15:30: the F&O session the charts follow (CHAIN_POLL_WINDOW)."""
+    from shared.config import startup  # noqa: PLC0415
+
+    a, b = startup().opt.CHAIN_POLL_WINDOW
+    return dt.time.fromisoformat(str(a)), dt.time.fromisoformat(str(b))
+
+
+def _trading_day(d: dt.date) -> bool:
+    return d.weekday() < 5
+
+
+def data_status(now: dt.datetime) -> dict[str, Any]:
+    """Market-data health for the top bar, the IT desk and every desk panel (owner 2026-12-04): the live
+    view's status file when it is running; when it is not, in market hours, every desk is DATA UPDATE FAILED.
+    ``lagging`` is the IT desk's data-lag error. ``refresh`` is the newest Refresh request and its result."""
+    from engine.plumbing.live_view import DESKS, failed_desks, market_phase, read_live_status  # noqa: PLC0415
+
+    t_open, t_close = _market_hours()
+    phase = market_phase(now.time(), t_open, t_close) if _trading_day(now.date()) else "CLOSED"
+    st = read_live_status(now)
+    if st is not None:
+        out: dict[str, Any] = {k: st.get(k) for k in ("status", "phase", "lag_sec", "backlog_sec",
+                                                      "recording_age_sec", "data_ts", "desks")}  # fmt: skip
+    elif phase == "OPEN":
+        out = {"status": "STALLED", "phase": phase, "lag_sec": None, "backlog_sec": None, "recording_age_sec": None,
+               "data_ts": None, "desks": failed_desks("live market view is not running")}  # fmt: skip
+    else:
+        why = "market closed" if phase == "CLOSED" else f"pre-open: market opens {t_open:%H:%M}"
+        out = {"status": phase, "phase": phase, "lag_sec": None, "backlog_sec": None, "recording_age_sec": None,
+               "data_ts": None, "desks": {d: {"ok": True, "age_sec": None, "reason": why} for d in DESKS}}  # fmt: skip
+    out["lagging"] = out.get("phase") == "OPEN" and out.get("status") != "LIVE"
+    out["failed"] = sorted(d for d, v in (out.get("desks") or {}).items() if not v.get("ok", True))
+    out["refresh"] = {k: _read_json(refresh_path(k)) for k in ("request", "recorder", "services", "watchdog")}
+    return out
+
+
+def _read_json(p: Path) -> dict[str, Any] | None:
+    try:
+        v = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _archived(conn: psycopg.Connection[Any], day: dt.date) -> bool:
+    from gateway.eod import latest_session  # noqa: PLC0415
+
+    try:
+        return latest_session(conn) == day
+    except psycopg.Error:
+        return False
+
+
+def live_body(now: dt.datetime) -> tuple[dict[str, Any] | None, str]:
+    """Today's live view for /api/eod and its status. A view that stopped updating in market hours (the
+    live service restarting / catching up, or not running) is served FROZEN and marked, never swapped for
+    yesterday's archive and never replayed as live (owner 2026-12-04). After the close today's final view
+    stays until the post-session archive of today exists (the caller decides). None: nothing today."""
+    from engine.plumbing.live_view import failed_desks, read_live_view  # noqa: PLC0415
+
+    v = read_live_view(now, max_age_sec=None)
+    if v is None:
+        return None, "NONE"
+    ds = data_status(now)
+    status = str(ds.get("status") or "STALLED")
+    live = dict(v.get("live") or {})
+    age = (now - dt.datetime.fromisoformat(str(live["ts"]))).total_seconds()
+    if status in {"CATCHING_UP", "STALLED"} or (age > 30 and ds.get("phase") == "OPEN"):
+        if status == "LIVE":
+            status = "STALLED"
+        live.update(status=status, desks=ds.get("desks") or failed_desks("live market view is not updating"),
+                    frozen_since=live.get("ts"))  # fmt: skip
+        opts = dict(v.get("options") or {})
+        opts["stalled"] = True
+        opts["stalled_reason"] = ((ds.get("desks") or {}).get("options") or {}).get("reason") or status
+        v["options"] = opts
+    v["live"] = live
+    return v, status
 
 
 def agents_status(now: dt.datetime) -> dict[str, Any] | None:
@@ -276,13 +360,14 @@ def api_eod(request: Request, date: str = Query(default="")) -> Response:
         day = dt.date.fromisoformat(date) if date else None
     except ValueError:
         return JSONResponse({"error": "date must be YYYY-MM-DD"}, status_code=400)
-    from engine.plumbing.live_view import read_live_view  # noqa: PLC0415
     from shared.config import startup  # noqa: PLC0415
 
     now = dt.datetime.now(IST)
     cfg = startup()
-    live = None if day else read_live_view(now)
+    live, _status = (None, "NONE") if day else live_body(now)
     with psycopg.connect(_dsn(), autocommit=True) as conn:
+        if live is not None and live["live"].get("status") in {"CLOSED", None} and _archived(conn, now.date()):
+            live = None  # after the close, once today's archive exists, the archive is the record
         if live is not None:
             # in session: the live view (automatic, no START needed) + today's journal and research from the DB
             side = eod(conn, now.date(), None)
@@ -332,6 +417,37 @@ async def api_command(request: Request) -> Response:
             (cmd, "MANUAL" if cmd == "STOP" else None),
         ).fetchone()
     return JSONResponse({"ok": True, "id": int(row[0]) if row else None})
+
+
+@app.post("/api/refresh")
+async def api_refresh(request: Request) -> Response:
+    """The dashboard's Refresh (owner 2026-12-04): continue data fetching and fetch what was missed. Logged
+    in the command queue; the request file wakes the recorder (reconnects silent sockets, restarts a dead
+    chain or candle poller, polls the chain now, re-fetches today's 1-minute futures candles and the option
+    legs' 1-minute OI history from the open) and the root refresh unit (restarts the live view when it is not
+    updating, starts the recorder / agents when they should be running and are not)."""
+    if not _authed(request):
+        return _unauth()
+    now = dt.datetime.now(IST)
+    prev = _read_json(refresh_path()) or {}
+    try:
+        if (now - dt.datetime.fromisoformat(str(prev["ts"]))).total_seconds() < 20:
+            return JSONResponse({"ok": True, "id": prev.get("id"), "note": "a refresh is already running"})
+    except (KeyError, ValueError, TypeError):
+        pass
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        row = conn.execute(
+            "INSERT INTO galadriel.engine_commands (command, source, reason) VALUES ('REFRESH', 'DASHBOARD', %s) "
+            "RETURNING id",
+            ("data refresh",),
+        ).fetchone()
+    rid = int(row[0]) if row else None
+    p = refresh_path()
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"id": rid, "ts": now.isoformat(timespec="seconds")}))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+    return JSONResponse({"ok": True, "id": rid})
 
 
 @app.get("/api/agents")

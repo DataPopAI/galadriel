@@ -1,0 +1,13 @@
+# Data watchdog (owner 2026-12-04): engine/plumbing/watchdog.py --once, as root (it starts / restarts the
+# Galadriel data services and writes the recorder's refresh request). Never touches trading state, orders
+# or secrets.
+[Unit]
+Description=Galadriel data watchdog (is market data live everywhere?)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/galadriel/galadriel
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m engine.plumbing.watchdog --once
+TimeoutStartSec=30

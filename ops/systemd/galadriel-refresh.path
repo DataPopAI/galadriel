@@ -1,0 +1,11 @@
+# The dashboard's Refresh (owner 2026-12-04): the gateway writes refresh_request.json; this starts the root
+# refresh unit, which (re)starts the recorder / live view / agents when they should be running and are not.
+[Unit]
+Description=Watch for the dashboard's Refresh request
+
+[Path]
+PathChanged=/var/lib/galadriel/engine/refresh_request.json
+Unit=galadriel-refresh.service
+
+[Install]
+WantedBy=multi-user.target

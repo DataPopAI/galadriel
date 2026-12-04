@@ -37,7 +37,7 @@ from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.feeds import DataFeed, OrderFeed, TbtFeed
 from engine.plumbing.fyers_auth import AuthError, TokenRecord, TokenStore, auth_check, refresh_access
 from engine.plumbing.monitors import ClockSync
-from engine.plumbing.paths import recordings_dir, sdk_log_dir, state_dir, token_path
+from engine.plumbing.paths import recordings_dir, refresh_path, sdk_log_dir, state_dir, token_path
 from engine.plumbing.recorder import Recorder
 from engine.plumbing.supervisor import Backoff, GapTracker, MarketHours
 from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master
@@ -75,6 +75,8 @@ class RecorderService:
         self.budget = data_budget(self.cfg, state_dir() / "api_ledger")
         self.poller: ChainPoller | None = None
         self.candles: CandlePoller | None = None
+        self.poll_lock = threading.Lock()  # the chain poller's thread and a Refresh never poll at once
+        self.backfill_options: Any = None  # set by the candle poller: option legs' 1-minute OI from the open
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -223,8 +225,16 @@ class RecorderService:
 
         end = dt_combine(today, hours.close) + POST_CLOSE_MIN * 60
         last_health = 0.0
+        req = refresh_path("request")
+        seen_req = _mtime(req)  # a Refresh asked before this process started is not repeated
         try:
             while not self.stop_flag.is_set() and time.time() < end:
+                m = _mtime(req)
+                if m and m != seen_req:
+                    seen_req = m
+                    data, chain_thread, candle_thread = self._refresh(
+                        rec, recorder, today, hours, tbt, data, data_symbols, event, chain_thread, candle_thread
+                    )
                 now_m = time.monotonic()
                 market_open = hours.is_open(ist_now().time())
                 for name, feed in (("tbt", tbt), ("data", data)):
@@ -261,6 +271,63 @@ class RecorderService:
             (recorder.dir / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str))
             log.info("recording closed: %s", json.dumps(summary))
         return 0
+
+    def _refresh(  # noqa: PLR0917
+        self, rec: TokenRecord, recorder: Recorder, today: dt.date, hours: Any, tbt: TbtFeed, data: DataFeed,
+        data_symbols: list[str], event: Any, chain_thread: threading.Thread, candle_thread: threading.Thread,
+    ) -> tuple[DataFeed, threading.Thread, threading.Thread]:  # fmt: skip
+        """The dashboard's Refresh (owner 2026-12-04): continue fetching and fetch what was missed.
+        Here (fast): reconnect a silent or closed depth / data socket; restart a chain or candle poller whose
+        thread ended early (auth error, crash) with the current token. In a background thread (API calls):
+        poll the chain now, re-fetch today's 1-minute futures candles (every missed minute) and the option legs'
+        1-minute OI history from the open. Option-chain snapshots themselves cannot be fetched for past
+        minutes (Fyers has no chain history): those gaps stay, reported."""
+        stale = float(self.cfg.ob.STALE_MS) / 1000.0
+        now_m = time.monotonic()
+        actions: list[str] = []
+        a, b = (dt.time.fromisoformat(x) for x in self.cfg.opt.CHAIN_POLL_WINDOW)
+        in_window = a <= ist_now().time() < b
+        silent = None if tbt.stats.last_msg_mono is None else now_m - tbt.stats.last_msg_mono
+        if hours.is_open(ist_now().time()) and (not tbt.stats.connected or silent is None or silent > stale):
+            tbt.restart()
+            actions.append("depth socket reconnected")
+        silent = None if data.stats.last_msg_mono is None else now_m - data.stats.last_msg_mono
+        if hours.is_open(ist_now().time()) and (not data.stats.connected or silent is None or silent > stale):
+            _bounded_stop(data, STOP_TIMEOUT_SEC)
+            data = DataFeed(rec.socket_token, data_symbols, lambda x, y, msg: recorder.json("data", x, y, msg),
+                            event("data"), self.log_dir)  # fmt: skip
+            data.start()
+            actions.append("data socket reconnected")
+        cur = TokenStore(token_path(), self.secret).load() or rec
+        if in_window and not chain_thread.is_alive():
+            chain_thread = self._start_chain_poller(cur, recorder, today)
+            actions.append("chain poller restarted")
+        if ist_now().time() < hours.close and not candle_thread.is_alive():
+            candle_thread = self._start_candle_poller(cur, recorder, today, recorder_ticker(data_symbols), hours)
+            actions.append("candle poller restarted")
+
+        def fetch_missed() -> None:
+            done = list(actions)
+            try:
+                if in_window and self.poller is not None and not self.poller.stopped:
+                    with self.poll_lock:
+                        self.poller.step(today, time.monotonic())
+                    done.append("option chain polled now")
+                if self.candles is not None and not self.candles.stopped:
+                    self.candles.step(today, time.monotonic())
+                    done.append("today's 1-minute futures candles re-fetched (fills missed minutes)")
+                if self.backfill_options is not None:
+                    n = self.backfill_options()
+                    done.append(f"option OI history from the open re-fetched for {n} legs")
+            except Exception as exc:  # a refresh never breaks the recorder
+                done.append(f"error: {exc!r}"[:200])
+            done.append("chain snapshots of missed minutes cannot be fetched (no chain history at Fyers)")
+            recorder.meta("data", time.time_ns(), {"event": "REFRESH", "detail": "; ".join(done)})
+            _write_json(refresh_path("recorder"), {"ts": ist_now().isoformat(timespec="seconds"), "actions": done})
+            log.info("refresh: %s", "; ".join(done))
+
+        threading.Thread(target=fetch_missed, name="refresh", daemon=True).start()
+        return data, chain_thread, candle_thread
 
     def _health(self, tbt: TbtFeed, data: DataFeed, order: OrderFeed, gaps: dict[str, GapTracker]) -> dict[str, Any]:
         return {
@@ -326,7 +393,8 @@ class RecorderService:
                     return
                 if t >= a:
                     try:
-                        self.poller.step(today, time.monotonic())
+                        with self.poll_lock:
+                            self.poller.step(today, time.monotonic())
                     except Exception as exc:  # a failed poll is skipped and counted, never fatal to the recorder
                         self.poller.stats["errors"] += 1
                         log.warning("chain poll: %r", exc)
@@ -356,15 +424,17 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
     late = time.time() > t_open + 60  # started after the open (sign-in after 09:15): back-fill option OI
     backfilled = False
 
-    def backfill_options() -> None:
-        """Late start only: one 1-minute history request (with OI) per leg of the first trade-expiry
-        chain, recorded in ``option_candles`` — the ΔOI window and OI age then reach back to the open."""
+    def backfill_options() -> int:
+        """Late start (and the dashboard's Refresh): one 1-minute history request (with OI) per leg of the
+        first trade-expiry chain, recorded in ``option_candles`` — the ΔOI window and OI age then reach back to
+        the open. Returns the legs fetched."""
         syms = list(svc.poller.primary_symbols) if svc.poller is not None else []
+        n = 0
         for sym in syms:
             waited = 0.0
             while not svc.budget.try_acquire(Category.DATA, Priority.HISTORY, time.monotonic()):
                 if svc.stop_flag.wait(0.5) or waited > 60:
-                    return
+                    return n
                 waited += 0.5
             try:
                 resp = model.history({"symbol": sym, "resolution": "1", "date_format": "1", "oi_flag": "1",
@@ -373,7 +443,11 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
                 log.warning("option OI backfill %s: %r", sym, exc)
                 continue
             recorder.json("option_candles", time.time_ns(), 0, {"symbol": sym, "resp": resp})
-        log.info("option OI back-filled for %d legs from the open", len(syms))
+            n += 1
+        log.info("option OI back-filled for %d legs from the open", n)
+        return n
+
+    svc.backfill_options = backfill_options
 
     def loop() -> None:
         nonlocal backfilled
@@ -428,6 +502,25 @@ def _bounded_stop(feed: Any, timeout: float) -> bool:
         log.warning("stop %s: still blocked after %.0f s; abandoned so the manifest is written", name, timeout)
         return False
     return True
+
+
+def _mtime(p: Path) -> int:
+    try:
+        return p.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _write_json(p: Path, obj: Any) -> None:
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, default=str))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+
+
+def recorder_ticker(data_symbols: list[str]) -> str:
+    """The futures ticker: the first data-socket symbol (run() subscribes fut, spot, VIX, options in order)."""
+    return data_symbols[0]
 
 
 def dt_combine(day: dt.date, t: dt.time) -> float:

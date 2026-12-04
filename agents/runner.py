@@ -34,7 +34,7 @@ from agents.prompts import strategy_cards
 from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.settings import Settings
 from engine.plumbing.clock import IST
-from engine.plumbing.live_view import read_live_view
+from engine.plumbing.live_view import failed_desks, read_live_view
 from engine.plumbing.paths import state_dir
 from engine.strat.registry import load_registry
 
@@ -138,16 +138,31 @@ class AgentRuntime:
         }  # fmt: skip
 
     # -- the agent thread ----------------------------------------------------------------------------
+    def data_health(self) -> dict[str, dict[str, Any]]:
+        """Each desk's own input check, from the live view (owner 2026-12-04); every desk fails when there is
+        no fresh view at all."""
+        if self.view is None:
+            return failed_desks("live market view is not updating")
+        return dict((self.view.get("live") or {}).get("desks") or {})
+
     def think(self, now: dt.datetime) -> None:
         v = self.view
-        if v is None or not (self.armed or self.s.briefs_when_stopped):
+        if not (self.armed or self.s.briefs_when_stopped):
             return
         if not self.t_open <= now.time() <= self.t_close:
+            return
+        health = self.data_health()
+        failed = {d for d, h in health.items() if not h.get("ok", True)}
+        for d in failed & set(self.desks):
+            self.desks[d].data_failed(now, str(health[d].get("reason") or "input not updating"))
+        if v is None:
             return
         price = self.price()
         mem = self.memory_facts()
         jobs = {}
         for d, agent in self.desks.items():
+            if d in failed:
+                continue
             facts = desk_facts(d, v, now, mem)
             why = agent.due(now, facts, price)
             if why:
@@ -160,6 +175,8 @@ class AgentRuntime:
         if len(briefs) < len(DESKS):
             return
         has_pos = self.book.position is not None
+        if not has_pos and failed & {"orderbook", "indicators", "options", "strategies"}:
+            return  # no new entry on data that failed its check (an open position stays under its code stop)
         flat_blocked = not has_pos and (
             self.guard.window(now, self.t_open, self.t_close) is not None
             or len(self.book.st["trades_today"]) >= self.s.max_trades_day
@@ -275,7 +292,7 @@ class AgentRuntime:
             "recent_decisions": self.recent[-10:], "position": self.book.position,
             "trades_today": self.book.st["trades_today"], "capital": self.book.st["capital"],
             "pnl_day": self.book.st["pnl_day"], "spend": self.gate.meter.view(), "alerts": self.alerts[-15:],
-            "exec_calls_today": self.exe.calls_day,
+            "exec_calls_today": self.exe.calls_day, "data_health": self.data_health(),
         }  # fmt: skip
 
 

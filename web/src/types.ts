@@ -73,8 +73,50 @@ export interface EngineSnapshot {
   readonly critical?: readonly string[];
 }
 
+/** One desk's own input check (owner 2026-12-04): DATA UPDATE FAILED when not ok in market hours. */
+export interface DeskData {
+  readonly ok: boolean;
+  readonly age_sec: number | null;
+  readonly reason: string;
+}
+
+/** Market-data health (gateway `data_status`): the live view's status, lag, each desk's check, Refresh. */
+export interface DataStatus {
+  readonly status: "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
+  readonly phase: "PRE_OPEN" | "OPEN" | "CLOSED";
+  readonly lag_sec: number | null;
+  readonly backlog_sec: number | null;
+  readonly recording_age_sec: number | null;
+  readonly data_ts: string | null;
+  readonly desks: Readonly<Record<string, DeskData>>;
+  readonly lagging: boolean;
+  readonly failed: readonly string[];
+  readonly refresh: {
+    readonly request: {
+      readonly id: number | null;
+      readonly ts: string;
+    } | null;
+    readonly recorder: {
+      readonly ts: string;
+      readonly actions: readonly string[];
+    } | null;
+    readonly services: {
+      readonly ts: string;
+      readonly actions: readonly string[];
+    } | null;
+    /** The automatic data watchdog's newest check (every 15 s in market hours). */
+    readonly watchdog: {
+      readonly ts: string;
+      readonly status: string | null;
+      readonly actions: readonly string[];
+    } | null;
+  };
+}
+
 export interface Frame {
   readonly ts: string;
+  /** Market-data health; absent from an older gateway. */
+  readonly data?: DataStatus;
   readonly engine: EngineSnapshot | null;
   /** The trading engine as it runs now: the AI agent service (galadriel-agents); null = not running. */
   readonly agents?: AgentsStatus | null;

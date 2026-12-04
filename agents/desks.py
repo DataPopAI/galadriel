@@ -72,6 +72,17 @@ class DeskAgent:
             return "material_change"
         return None
 
+    def data_failed(self, now: dt.datetime, reason: str) -> dict[str, Any]:
+        """The desk's own input check failed (owner 2026-12-04): no model call on stale data. The brief says
+        DATA UPDATE FAILED and is invalid; the desk briefs again as soon as its data is back."""
+        msg = f"DATA UPDATE FAILED: {reason}"
+        if self.brief is not None and self.brief.get("data_failed") == msg:
+            return self.brief
+        brief = neutral_brief(self.desk, now.isoformat(timespec="seconds"), {}, msg)
+        brief.update(warnings=[msg], valid=False, data_failed=msg, trigger="data_check")
+        self.brief, self.last_at, self.last_key = brief, None, None
+        return brief
+
     def run(self, now: dt.datetime, facts: Mapping[str, Any], price: float | None, why: str) -> dict[str, Any]:
         ts = now.isoformat(timespec="seconds")
         prev = None

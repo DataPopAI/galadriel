@@ -308,7 +308,7 @@ def it_desk(conn: psycopg.Connection[Any] | None, now: dt.datetime) -> dict[str,
                 last = r
         if last is not None:
             health = {"age_sec": round(now.timestamp() - last.local_ns / 1e9, 1), **last.json()}
-    lv = read_live_view(now, max_age_sec=120.0)
+    lv = read_live_view(now, max_age_sec=None)  # any age today: a frozen view shows how far behind it is
     out: dict[str, Any] = {
         "recorder_health": health,
         "live_view": None if lv is None else lv.get("live"),

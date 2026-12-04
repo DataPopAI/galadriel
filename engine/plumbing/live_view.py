@@ -41,7 +41,17 @@ from engine.strat.ready import eligibility
 from engine.strat.registry import load_registry
 from shared.config import startup
 
-__all__ = ["LiveView", "live_view_path", "main", "read_live_view"]
+__all__ = [
+    "DESKS",
+    "LiveView",
+    "failed_desks",
+    "live_status_path",
+    "live_view_path",
+    "main",
+    "market_phase",
+    "read_live_status",
+    "read_live_view",
+]
 
 log = logging.getLogger("galadriel.live")
 
@@ -51,8 +61,17 @@ CLOSE_GRACE_MIN = 15
 WAIT_SEC = 5.0
 MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
+CATCHUP_FRAMES = 2000  # while catching up after a restart (no view is built then): read faster
 STATE_HOLD_SEC = 30  # a data-state change is printed once it has held this long (no flicker)
 STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
+# data freshness (owner 2026-12-04): after any restart, and all session, each desk checks its own input and
+# shows DATA UPDATE FAILED when it is older than these (seconds, wall clock, market hours only)
+CATCHUP_LAG_SEC = 10.0  # processed data this far behind the recording = catching up: the full view is withheld
+FEED_STALE_SEC = 15.0  # depth (Orderbook) / futures quotes (Indicators) / recording files not written
+CHAIN_STALE_SEC = 60.0  # option chain (polled every 6 s): 10 missed polls
+EVAL_STALE_SEC = 30.0  # strategy evaluation (every ENTRY_EVAL_SEC = 2 s)
+CLOSE_SLACK_NS = 2_000_000_000  # records up to 2 s past the close still belong to the last minute
+DESKS = ("orderbook", "indicators", "options", "strategies", "memory")
 
 
 def live_view_path() -> Path:
@@ -61,18 +80,44 @@ def live_view_path() -> Path:
     return p / "live_view.json"
 
 
+def live_status_path() -> Path:
+    return live_view_path().with_name("live_status.json")
+
+
 def read_live_view(
-    now: dt.datetime, path: Path | None = None, max_age_sec: float = MAX_AGE_SEC
+    now: dt.datetime, path: Path | None = None, max_age_sec: float | None = MAX_AGE_SEC
 ) -> dict[str, Any] | None:
-    """The newest live view, or None when absent, unreadable, stale or from another day."""
+    """The newest live view, or None when absent, unreadable, from another day or older than
+    ``max_age_sec`` (None: any age today — the gateway shows a frozen view as frozen, not yesterday's)."""
     try:
         v = json.loads((path or live_view_path()).read_text())
         ts = dt.datetime.fromisoformat(str(v["live"]["ts"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    if ts.date() != now.date() or (max_age_sec is not None and (now - ts).total_seconds() > max_age_sec):
+        return None
+    return dict(v)
+
+
+def read_live_status(now: dt.datetime, path: Path | None = None, max_age_sec: float = 10.0) -> dict[str, Any] | None:
+    """The live view's small status file (written every second, also while it catches up), or None when
+    absent or older than ``max_age_sec`` (the live view is not running)."""
+    try:
+        v = json.loads((path or live_status_path()).read_text())
+        ts = dt.datetime.fromisoformat(str(v["ts"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
     if ts.date() != now.date() or (now - ts).total_seconds() > max_age_sec:
         return None
     return dict(v)
+
+
+def market_phase(t: dt.time, t_open: dt.time, t_close: dt.time) -> str:
+    return "PRE_OPEN" if t < t_open else "CLOSED" if t >= t_close else "OPEN"
+
+
+def failed_desks(reason: str) -> dict[str, dict[str, Any]]:
+    return {d: {"ok": False, "age_sec": None, "reason": reason} for d in DESKS}
 
 
 def seed_option_oi(opt: OptionsDesk, obj: Any) -> int:
@@ -127,6 +172,13 @@ class LiveView:
         self.day = dt.date.fromisoformat(session.name)
         fut = meta["future"]
         self.t_open, self.t_close = _hours(meta)
+        # charts follow the market's hours (owner 2026-12-04): the F&O session ends 15:30 even where the symbol
+        # master lists a later close (index options window, CHAIN_POLL_WINDOW); later records are not shown
+        w_close = dt.time.fromisoformat(str(cfg.opt.CHAIN_POLL_WINDOW[1]))
+        self.t_close = min(self.t_close, w_close)
+        self.open_ns = int(dt.datetime.combine(self.day, self.t_open, IST).timestamp() * 1e9)
+        self.close_ns = int(dt.datetime.combine(self.day, self.t_close, IST).timestamp() * 1e9)
+        self.fresh_ns = {"tbt": 0, "fut": 0, "chain": 0}  # newest record fed per desk input (freshness)
         self.ob = OrderbookDesk(cfg, fut["ticker"], float(fut["tick"]), int(fut["lot_size"]), self.day, self.t_open,
                                 self.t_close, prior=dict((static or {}).get("ob_prior") or {}))  # fmt: skip
         self.ind = IndicatorsDesk(cfg, fut["ticker"], float(fut["tick"]), self.day, self.t_open, self.t_close,
@@ -158,6 +210,7 @@ class LiveView:
         self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
+        self.max_frames = MAX_FRAMES
         self.seq = 0
         # option quotes from the data socket (symbol → ltp / bid / ask / age): PAPER fills and code stops read
         # these, not the chain, which is seconds older
@@ -211,19 +264,22 @@ class LiveView:
     # -- feeding ----------------------------------------------------------------------------------
     def poll(self) -> int:
         """Read what has been flushed, process everything up to the holdback watermark. Returns records fed."""
+        cut = self.close_ns + CLOSE_SLACK_NS  # after the close nothing reaches the desks or the charts
         for s in ("tbt", "data"):
-            for r in self.tails[s].poll(MAX_FRAMES):
+            for r in self.tails[s].poll(self.max_frames):
+                if r.local_ns > cut:
+                    continue
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
-        for r in self.tails["option_candles"].poll(MAX_FRAMES):
+        for r in self.tails["option_candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 seed_option_oi(self.opt, r.json())
-        for r in self.tails["candles"].poll(MAX_FRAMES):
+        for r in self.tails["candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 self.xc.update(exchange_candles([r.json()]))
-        for r in self.tails["chain"].poll(MAX_FRAMES):
-            if r.kind is Kind.JSON:
+        for r in self.tails["chain"].poll(self.max_frames):
+            if r.kind is Kind.JSON and r.local_ns <= cut:
                 self.seq += 1
                 self.pending.append((r.local_ns, "chain", self.seq, r))
         live = [v for v in self.seen_ns.values() if v]
@@ -270,6 +326,8 @@ class LiveView:
                     self.chains[ch.expiry.isoformat()] = {"ns": rec.local_ns, **obj}
                     self.epoch_n[ch.expiry.isoformat()] = self.epoch_n.get(ch.expiry.isoformat(), 0) + 1
                 if obj.get("role") != "monthly":  # a display-only monthly chain never reaches the desk
+                    if ch.legs:
+                        self.fresh_ns["chain"] = max(self.fresh_ns["chain"], rec.local_ns)
                     self.opt.on_chain(ch, rec.local_ns / 1e9)
                     self.opt_snap = self.opt.snapshot() or {}
                 # the main table is the trade expiry: the one polled most (the secondary is every Nth cycle)
@@ -286,6 +344,7 @@ class LiveView:
                 ):
                     self.chain = {"ns": rec.local_ns, **obj}
         elif stream == "tbt" and rec.kind is Kind.RAW:
+            self.fresh_ns["tbt"] = max(self.fresh_ns["tbt"], rec.local_ns)
             _err, updates = decode_depth(rec.payload)
             for u in updates:
                 self.ob.on_depth(u, rec.local_ns)
@@ -306,6 +365,7 @@ class LiveView:
                             q[k_out] = float(msg[k_in])
                     q["ns"] = rec.local_ns
             if isinstance(msg, dict) and msg.get("symbol") == self.ob.ticker:
+                self.fresh_ns["fut"] = max(self.fresh_ns["fut"], rec.local_ns)
                 self.ind.on_feed(msg.get("avg_trade_price"), msg.get("vol_traded_today"), rec.exch_ns or rec.local_ns)
                 self.ob.on_quote(msg, rec.local_ns, rec.exch_ns)
         self.last_ns = max(self.last_ns, ns)
@@ -439,6 +499,75 @@ class LiveView:
             term.emit(ts, "SYSTEM", "info", f"Orderbook data back to {st}")
         self.ev_prev.update(state=st, pending=None)
 
+    def recording_ns(self) -> int:
+        """When the recorder last wrote the depth or quote stream (file mtime): the newest data there is."""
+        best = 0
+        for s in ("tbt", "data"):
+            try:
+                best = max(best, (self.session / f"{s}.galrec").stat().st_mtime_ns)
+            except OSError:
+                continue
+        return best
+
+    def health(self, now: dt.datetime, rec_ns: int | None = None) -> dict[str, Any]:
+        """Each desk checks its own input (owner 2026-12-04): Orderbook the depth stream, Indicators the futures
+        quotes, Options the option chain, Strategies its evaluation, Memory the archive. Market hours only;
+        a desk whose input is older than its limit shows DATA UPDATE FAILED. ``status`` is the view's:
+        PRE_OPEN | LIVE | CATCHING_UP (processed data far behind the recording, after a restart) | STALLED
+        (the recording itself is not being written) | CLOSED."""
+        rec_ns = self.recording_ns() if rec_ns is None else rec_ns
+        now_ns = int(now.timestamp() * 1e9)
+        phase = market_phase(now.time(), self.t_open, self.t_close)
+        backlog = None if not rec_ns or not self.last_ns else max(0.0, (rec_ns - self.last_ns) / 1e9)
+        rec_age = None if not rec_ns else max(0.0, (now_ns - rec_ns) / 1e9)
+        lag = None if not self.last_ns else max(0.0, (now_ns - self.last_ns) / 1e9)
+        out: dict[str, Any] = {"phase": phase, "lag_sec": None if lag is None else round(lag, 1),
+                               "backlog_sec": None if backlog is None else round(backlog, 1),
+                               "recording_age_sec": None if rec_age is None else round(rec_age, 1)}  # fmt: skip
+        if phase != "OPEN":
+            why = f"pre-open: market opens {self.t_open:%H:%M}" if phase == "PRE_OPEN" else "market closed"
+            out.update(status=phase, desks={d: {"ok": True, "age_sec": None, "reason": why} for d in DESKS})
+            return out
+        if backlog is not None and backlog > CATCHUP_LAG_SEC:
+            out.update(status="CATCHING_UP",
+                       desks=failed_desks(f"catching up after a restart: data {backlog:.0f} s behind"))  # fmt: skip
+            return out
+        if rec_age is None or rec_age > FEED_STALE_SEC:
+            out.update(
+                status="STALLED",
+                desks=failed_desks(
+                    "no market data recorded" if rec_age is None else f"no market data recorded for {rec_age:.0f} s"
+                ),
+            )
+            return out
+
+        def age(ns: int) -> float | None:
+            return None if not ns else round(max(0.0, (now_ns - ns) / 1e9), 1)
+
+        def chk(a: float | None, limit: float, what: str) -> dict[str, Any]:
+            ok = a is not None and a <= limit
+            why = "" if ok else (f"no {what} received" if a is None else f"{what} {a:.0f} s old (limit {limit:.0f} s)")
+            return {"ok": ok, "age_sec": a, "reason": why}
+
+        d = {
+            "orderbook": chk(age(self.fresh_ns["tbt"]), FEED_STALE_SEC, "order-book depth"),
+            "indicators": chk(age(self.fresh_ns["fut"]), FEED_STALE_SEC, "futures quotes"),
+            "options": chk(age(self.fresh_ns["chain"]), CHAIN_STALE_SEC, "option chain"),
+        }
+        ev = self.strat.get("eval_ts")
+        ev_age = None if not ev else round(max(0.0, (now - dt.datetime.fromisoformat(str(ev))).total_seconds()), 1)
+        d["strategies"] = chk(ev_age, EVAL_STALE_SEC, "strategy evaluation")
+        if d["strategies"]["ok"] and not (d["orderbook"]["ok"] and d["indicators"]["ok"]):
+            d["strategies"] = {"ok": False, "age_sec": ev_age, "reason": "its inputs (order book / indicators) failed"}
+        archived = bool(self.static.get("previous")) or bool(self.static.get("history"))
+        d["memory"] = {
+            "ok": archived,
+            "age_sec": None,
+            "reason": "" if archived else "archive of earlier sessions not loaded",
+        }
+        out.update(status="LIVE", desks=d)
+        return out
+
     def _expiry_tables(self, listed: list[tuple[dt.date, str, str]]) -> list[dict[str, Any]]:
         """Every recorded expiry's newest chain, labelled: the month's last listed expiry is its monthly."""
         month_end: dict[tuple[int, int], dt.date] = {}
@@ -480,7 +609,9 @@ class LiveView:
         return n
 
     # -- the view -----------------------------------------------------------------------------------
-    def payload(self, now: dt.datetime, lag_sec: float | None) -> dict[str, Any]:
+    def payload(
+        self, now: dt.datetime, lag_sec: float | None, health: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
         from gateway.eod import level_zones, sr_zones  # noqa: PLC0415
 
         cfg, ob, tick = self.cfg, self.ob, self.ob.tick
@@ -490,7 +621,8 @@ class LiveView:
         # between conflated pushes); delta / cells / CVD stay from the classified prints
         by_ts = {b.bar_ts: b for b in bars_src}
         cur_ts = None if fp.current is None else fp.current.bar_ts
-        all_ts = sorted(set(by_ts) | {t for t in self.xc if cur_ts is None or t < cur_ts})
+        all_ts = sorted(t for t in set(by_ts) | {t for t in self.xc if cur_ts is None or t < cur_ts}
+                        if self.open_ns <= t < self.close_ns)  # fmt: skip
         bars: list[dict[str, Any]] = []
         for t in all_ts:
             b = by_ts.get(t)
@@ -594,6 +726,10 @@ class LiveView:
                 "expiry": None if ch.expiry is None else ch.expiry.isoformat(),
                 "expiries": self._expiry_tables(ch.expiries),
             }  # fmt: skip
+        if health is not None:
+            od = (health.get("desks") or {}).get("options") or {}
+            options["stalled"] = not od.get("ok", True)
+            options["stalled_reason"] = od.get("reason") or None
         hist = list(self.static.get("history") or [])
         if self.last_sr_bars != len(bars) - 1 and len(bars) > 1:  # recompute once per closed bar
             self.last_sr_bars = len(bars) - 1
@@ -670,6 +806,7 @@ class LiveView:
                 "flags": sorted(set(flags)),
                 "cvd": cvd.get("session") if isinstance(cvd, Mapping) else None,
                 "price": last,
+                **(dict(health) if health is not None else {}),
             },
         }  # fmt: skip
 
@@ -712,11 +849,18 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.dat
     today = day or dt.datetime.now(IST).date()
     session = recordings_dir() / today.isoformat()
     meta = None
+    status_out = out.with_name("live_status.json")
     while meta is None:
         if (session / "data.galrec").exists():
             meta = _meta(list(Tail(session / "data.galrec").poll()))
         if meta is None:
             now = dt.datetime.now(IST)
+            # alive, waiting for the recording (the Fyers sign-in): the watchdog must not restart this
+            ph = "PRE_OPEN" if now.time() < dt.time(9, 15) else "OPEN" if now.time() < dt.time(15, 30) else "CLOSED"
+            wait = {"ts": now.isoformat(timespec="seconds"), "status": "WAITING", "phase": ph,
+                    "desks": failed_desks("no recording yet today: waiting for the Fyers sign-in"),
+                    "lag_sec": None, "backlog_sec": None, "recording_age_sec": None, "data_ts": None}  # fmt: skip
+            _write(wait, status_out)
             if stop_at is not None and now >= stop_at:
                 log.info("no recording today (no Fyers sign-in, or a holiday): nothing to show")
                 return 0
@@ -734,13 +878,29 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.dat
         fed = lv.poll()
         now = dt.datetime.now(IST)
         lag = None if not lv.last_ns else (now.timestamp() - lv.last_ns / 1e9)
-        if time.monotonic() - last_write >= LIVE_VIEW_SEC and lv.last_ns:
-            _write(lv.payload(now, lag), out)
+        if time.monotonic() - last_write >= LIVE_VIEW_SEC:
+            h = lv.health(now)
+            st = {"ts": now.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
+                  "records": lv.records, **h}  # fmt: skip
+            # catching up after a restart: the dashboard keeps its last view, marked DATA UPDATE FAILED, instead
+            # of replaying the morning as if it were live (owner 2026-12-04); building no view also catches up faster
+            lv.max_frames = CATCHUP_FRAMES if h["status"] == "CATCHING_UP" else MAX_FRAMES
+            if lv.last_ns and h["status"] != "CATCHING_UP":
+                try:  # a display fault is logged and reported, never a crash (a crash replays the day)
+                    _write(lv.payload(now, lag, h), out)
+                except Exception as exc:
+                    log.exception("live view payload failed; status still published")
+                    st["error"] = repr(exc)[:200]
+            _write(st, status_out)
             last_write = time.monotonic()
         if fed == 0:
             time.sleep(0.25)
     lv.drain()  # started after the close (or the last seconds): the whole recording, once
-    _write(lv.payload(dt.datetime.now(IST), None), out)
+    end = dt.datetime.now(IST)
+    h = lv.health(end)
+    _write(lv.payload(end, None, h), out)
+    _write({"ts": end.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
+            "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
     return 0
 

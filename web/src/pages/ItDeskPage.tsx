@@ -158,6 +158,30 @@ export function ItDeskPage({
     ],
   ];
   const desks = Object.entries(frame?.engine?.desks ?? {});
+  const ds = frame?.data;
+  const dataRows: [string, boolean | null, string, boolean?][] = ds
+    ? [
+        [
+          "Market data (live view)",
+          ds.phase === "OPEN" ? ds.status === "LIVE" : null,
+          `${ds.status}${ds.lag_sec !== null ? ` · ${String(Math.round(ds.lag_sec))} s behind` : ""}${ds.backlog_sec !== null && ds.backlog_sec > 1 ? ` · ${String(Math.round(ds.backlog_sec))} s of recording not yet processed` : ""}${ds.recording_age_sec !== null ? ` · recorder wrote ${String(Math.round(ds.recording_age_sec))} s ago` : ""}${ds.data_ts ? ` · data to ${ds.data_ts.slice(11, 19)}` : ""}`,
+        ],
+        ...Object.entries(ds.desks).map(
+          ([k, v]): [string, boolean | null, string, boolean?] => [
+            `${k} desk data`,
+            ds.phase === "OPEN" ? v.ok : null,
+            v.ok
+              ? ds.phase === "OPEN"
+                ? `ok${v.age_sec !== null ? ` · ${String(v.age_sec)} s old` : ""}`
+                : v.reason
+              : `DATA UPDATE FAILED · ${v.reason}`,
+          ],
+        ),
+      ]
+    : [];
+  const refreshNote = ds?.refresh.request
+    ? `Last REFRESH ${ds.refresh.request.ts.slice(11, 19)}: ${[...(ds.refresh.services?.actions ?? []), ...(ds.refresh.recorder?.actions ?? [])].join(" · ") || "in progress"}`
+    : null;
   const row = ([k, ok, detail, warn]: [
     string,
     boolean | null,
@@ -173,6 +197,41 @@ export function ItDeskPage({
   return (
     <div className="card padded">
       <h2>IT Desk</h2>
+      {ds?.lagging ? (
+        <div className="it-alert">
+          DATA LAG ERROR — market data{" "}
+          {ds.status === "CATCHING_UP"
+            ? "catching up after a restart"
+            : "stalled"}
+          {ds.lag_sec !== null
+            ? `, ${String(Math.round(ds.lag_sec))} s behind`
+            : ""}
+          {ds.failed.length
+            ? ` · DATA UPDATE FAILED: ${ds.failed.join(", ")}`
+            : ""}{" "}
+          · press REFRESH
+        </div>
+      ) : ds?.phase === "OPEN" && ds.failed.length > 0 ? (
+        <div className="it-alert">
+          DATA UPDATE FAILED:{" "}
+          {ds.failed
+            .map((k) => `${k} (${ds.desks[k]?.reason ?? "failed"})`)
+            .join(" · ")}{" "}
+          · press REFRESH
+        </div>
+      ) : null}
+      <h3>Market data</h3>
+      <table className="health">
+        <tbody>{dataRows.map(row)}</tbody>
+      </table>
+      {refreshNote ? <p className="muted">{refreshNote}</p> : null}
+      {ds?.refresh.watchdog ? (
+        <p className="muted">
+          Data watchdog (automatic, every 15 s in market hours) checked{" "}
+          {ds.refresh.watchdog.ts.slice(11, 19)}:{" "}
+          {ds.refresh.watchdog.actions.join(" · ")}
+        </p>
+      ) : null}
       <h3>Feeds</h3>
       <table className="health">
         <tbody>{feeds.map(row)}</tbody>

@@ -1,4 +1,4 @@
-import type { Frame } from "../types";
+import type { DeskHealth, Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
 import { AgentsPanel } from "../components/AgentsPanel";
 import { useEffect, useRef, useState } from "react";
@@ -241,6 +241,50 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
   );
 }
 
+/** A desk's own input check failed in market hours (owner 2026-12-04). */
+function DeskFail({
+  frame,
+  desk,
+}: {
+  frame: Frame | null;
+  desk: string;
+}): React.JSX.Element | null {
+  const d = frame?.data;
+  const h = d?.desks[desk];
+  if (!h || h.ok || d.phase !== "OPEN") return null;
+  return (
+    <div className="desk-fail">
+      {desk}: DATA UPDATE FAILED · {h.reason}
+    </div>
+  );
+}
+
+/** Ring colours for the desk circles from each desk's data check (red when DATA UPDATE FAILED). */
+function dataRings(
+  frame: Frame | null,
+): Readonly<Record<string, DeskHealth>> | undefined {
+  const d = frame?.data;
+  if (d?.phase !== "OPEN") return undefined;
+  const name: Readonly<Record<string, string>> = {
+    orderbook: "Orderbook",
+    indicators: "Indicators",
+    options: "Options",
+    strategies: "Strategies",
+    memory: "Memory",
+  };
+  const out: Record<string, DeskHealth> = {};
+  for (const [k, h] of Object.entries(d.desks)) {
+    const n = name[k];
+    if (n)
+      out[n] =
+        h.age_sec === null
+          ? { status: h.ok ? "OK" : "FAULT" }
+          : { status: h.ok ? "OK" : "FAULT", age_sec: h.age_sec };
+  }
+  out["IT"] = { status: d.lagging ? "FAULT" : "OK" };
+  return out;
+}
+
 export function Dashboard({
   frame,
   eod,
@@ -306,6 +350,7 @@ export function Dashboard({
           ) : (
             <>
               <EodBanner eod={eod} error={eodError} />
+              <DeskFail frame={frame} desk="indicators" />
               {eod?.session ? (
                 <EodChart key={eod.session.date} eod={eod} />
               ) : null}
@@ -336,6 +381,7 @@ export function Dashboard({
             )}
           </div>
           <div className="card ladder">
+            <DeskFail frame={frame} desk="orderbook" />
             {eod?.orderbook ? (
               <OrderbookLadder eod={eod} />
             ) : (
@@ -386,11 +432,11 @@ export function Dashboard({
         <div className="card network">
           <AgentNetwork
             rung={eng?.rung ?? frame?.agents?.rung ?? "STOPPED"}
-            desks={eng?.desks}
+            desks={eng?.desks ?? dataRings(frame)}
           />
         </div>
         <div className="card ag-card">
-          <AgentsPanel />
+          <AgentsPanel data={frame?.data ?? null} />
         </div>
       </div>
     </div>

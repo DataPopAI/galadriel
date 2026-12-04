@@ -183,6 +183,17 @@ function distToSeg(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+function withoutUnfinished<T extends { readonly sources: readonly string[] }>(
+  zs: readonly T[],
+): T[] {
+  return zs
+    .map((z) => ({
+      ...z,
+      sources: z.sources.filter((x) => !x.startsWith("UNFINISHED")),
+    }))
+    .filter((z) => z.sources.length > 0);
+}
+
 export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [tf, setTf] = useState<TF>(1);
   const [showHist, setShowHist] = useState(true);
@@ -567,8 +578,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const s1 = eod.vwap_curve?.sigma ?? [];
     return bars.map((b) => (b.last1m >= 0 ? (s1[b.last1m] ?? null) : null));
   }, [bars, eod.vwap_curve]);
+  // unfinished auctions are not drawn on the charts (owner 2026-12-04): a zone made only of them is
+  // dropped; a merged zone keeps its other sources
   const zones = useMemo(
-    () => (showZones ? (eod.levels ?? []).slice(0, MAX_ZONES) : []),
+    () =>
+      showZones ? withoutUnfinished(eod.levels ?? []).slice(0, MAX_ZONES) : [],
     [eod.levels, showZones],
   );
   const srZones = showSr ? (eod.sr ?? []) : [];
@@ -735,8 +749,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         .join(" "),
     })),
   );
-  // key levels (UI_SPEC §1.1): yesterday's POC/VAH/VAL dashed, PDH/PDL, nearest 2 naked POCs, nearest 2 open
-  // unfinished auctions, buy/sell magnets labelled with price and score
+  // key levels (UI_SPEC §1.1): yesterday's POC/VAH/VAL dashed, PDH/PDL, nearest 2 naked POCs, buy/sell
+  // magnets labelled with price and score. Unfinished auctions are not drawn (owner 2026-12-04).
   const pd = eod.previous[0];
   const ref = livePrice ?? lastBar?.c ?? 0;
   const nearest = (xs: number[], k: number): number[] =>
@@ -765,13 +779,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           eod.naked_pocs.map((q) => q.price),
           2,
         ).map((v) => ({ v, cls: "lvl naked", label: "nPOC" })),
-        ...nearest(
-          (
-            (eod.orderbook?.footprint?.["open_unfinished"] as
-              [string, number][] | undefined) ?? []
-          ).map((u) => u[1]),
-          2,
-        ).map((v) => ({ v, cls: "lvl unf", label: "Unfinished" })),
         ...(eod.orderbook?.magnets?.buy
           ? [
               {
@@ -1039,7 +1046,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "Key levels",
                   keyOn,
                   setKeyOn,
-                  "pdPOC/pdVAH/pdVAL, PDH/PDL, nearest naked POCs and unfinished auctions, magnets",
+                  "pdPOC/pdVAH/pdVAL, PDH/PDL, nearest naked POCs, magnets",
                 ],
               ] as const
             ).map(([label, on, set, tip]) => (

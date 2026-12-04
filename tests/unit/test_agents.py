@@ -395,3 +395,36 @@ def test_claude_failure_falls_back_to_grok() -> None:
     res = r.chat("claude-haiku-5-5", "s", "u", reasoning="low", max_tokens=1500)
     assert res.obj == {"bias": "LONG"}
     assert res.model == "grok-4.7"
+
+
+def test_desk_with_failed_data_says_so_and_calls_no_model(tmp_path: Path) -> None:
+    """Owner 2026-12-04: after any restart each desk checks its own input; a failed one shows DATA UPDATE
+    FAILED, makes no model call, and no new entry is made on it."""
+    rt = runtime(tmp_path)
+    v = view()
+    v["live"]["desks"] = {"options": {"ok": False, "age_sec": 18000.0, "reason": "option chain 18000 s old"}}
+    rt.view = v
+    rt.think(NOW)
+    assert isinstance(rt.gate.client, FakeClient)
+    names = [c[0] for c in rt.gate.client.calls] if rt.gate.client.calls else []
+    b = rt.desks["options"].brief
+    assert b is not None
+    assert not b["valid"]
+    assert b["warnings"] == ["DATA UPDATE FAILED: option chain 18000 s old"]
+    assert rt.exe.decision is None  # no entry while the Options desk's data failed
+    assert len(names) == 4  # the other four desks briefed
+    v["live"]["desks"] = {}
+    rt.think(NOW + dt.timedelta(seconds=5))
+    assert rt.desks["options"].brief is not None
+    assert rt.desks["options"].brief["valid"]
+
+
+def test_no_view_in_session_fails_every_desk(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.view = None
+    rt.think(NOW)
+    assert isinstance(rt.gate.client, FakeClient)
+    assert rt.gate.client.calls == []
+    for a in rt.desks.values():
+        assert a.brief is not None
+        assert a.brief["warnings"][0].startswith("DATA UPDATE FAILED")

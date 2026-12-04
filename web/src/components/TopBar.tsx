@@ -24,6 +24,24 @@ function nextDeadline(now: Date): string {
   return d ? `${d[1]} ${d[0]}` : "session over";
 }
 
+/** The Refresh button (owner 2026-12-04): continue data fetching and fetch what was missed. */
+async function refresh(): Promise<string> {
+  const r = await fetch("/api/refresh", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const body = (await r.json()) as {
+    id?: number;
+    note?: string;
+    error?: string;
+  };
+  return r.ok
+    ? `REFRESH #${String(body.id ?? "?")}${body.note ? ` (${body.note})` : ": reconnecting feeds, fetching missed data"}`
+    : `REFRESH failed: ${body.error ?? String(r.status)}`;
+}
+
 async function send(command: "START" | "STOP"): Promise<string> {
   const r = await fetch("/api/command", {
     method: "POST",
@@ -35,6 +53,43 @@ async function send(command: "START" | "STOP"): Promise<string> {
   return r.ok
     ? `${command} queued #${String(body.id ?? "?")}`
     : `${command} failed: ${body.error ?? String(r.status)}`;
+}
+
+const STATUS_TEXT: Readonly<Record<string, string>> = {
+  LIVE: "DATA LIVE",
+  PRE_OPEN: "PRE-OPEN",
+  CLOSED: "MARKET CLOSED",
+  CATCHING_UP: "DATA UPDATE FAILED · catching up",
+  STALLED: "DATA UPDATE FAILED · stalled",
+  WAITING: "WAITING FOR FYERS SIGN-IN",
+};
+
+function DataBadge({
+  frame,
+}: {
+  frame: Frame | null;
+}): React.JSX.Element | null {
+  const d = frame?.data;
+  if (!d) return null;
+  const bad = d.lagging || d.failed.length > 0;
+  const why = d.failed
+    .map((k) => `${k}: ${d.desks[k]?.reason ?? "failed"}`)
+    .join(" · ");
+  return (
+    <div
+      className={`data-badge ${bad ? "bad" : d.status === "LIVE" ? "ok" : "idle"}`}
+      title={
+        why || (d.lag_sec !== null ? `data ${String(d.lag_sec)} s behind` : "")
+      }
+    >
+      {bad && d.status === "LIVE"
+        ? "DATA UPDATE FAILED"
+        : (STATUS_TEXT[d.status] ?? d.status)}
+      {bad && d.failed.length > 0 && d.failed.length < 5
+        ? ` · ${d.failed.join(", ")}`
+        : ""}
+    </div>
+  );
 }
 
 export function TopBar({
@@ -101,7 +156,17 @@ export function TopBar({
             STOP
           </button>
         )}
+        <button
+          className="btn refresh"
+          title="Continue data fetching: reconnect silent feeds, restart stalled data services, fetch missed candles and option OI"
+          onClick={() => {
+            void refresh().then(setNote);
+          }}
+        >
+          REFRESH
+        </button>
       </div>
+      <DataBadge frame={frame} />
       <div
         className={`mode ${mode.toLowerCase()}`}
         title="PAPER/LIVE switch (changes are made with confirmation, Phase 10)"

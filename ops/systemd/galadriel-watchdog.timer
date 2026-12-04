@@ -1,0 +1,11 @@
+# Every 15 s on weekdays 08:50-15:45 IST: is market data received and displayed live? If not, fetch again.
+[Unit]
+Description=Galadriel data watchdog every 15 s in market hours
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08..15:*:00/15 Asia/Kolkata
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

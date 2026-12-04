@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ModeSwitch } from "./ModeSwitch";
+import type { DataStatus } from "../types";
 
 /**
  * The AI agent layer (owner design 2026-12-03): the five desk briefs, the Execution agent's decision with
@@ -98,7 +99,18 @@ function inr(v: number | undefined | null): string {
     : `₹${Math.round(v).toLocaleString("en-IN")}`;
 }
 
-export function AgentsPanel(): React.JSX.Element {
+/** Each desk's own input check (owner 2026-12-04), shown on its card whatever START/STOP says. */
+function dataFailed(data: DataStatus | null, desk: string): string | null {
+  const h = data?.desks[desk];
+  if (!h || h.ok || data.phase !== "OPEN") return null;
+  return h.reason || "input not updating";
+}
+
+export function AgentsPanel({
+  data,
+}: {
+  data: DataStatus | null;
+}): React.JSX.Element {
   const [a, setA] = useState<AgentsView | null>(null);
   const [stale, setStale] = useState(true);
   useEffect(() => {
@@ -130,10 +142,16 @@ export function AgentsPanel(): React.JSX.Element {
     };
   }, []);
   if (!a) {
+    const failed = data?.phase === "OPEN" ? data.failed : [];
     return (
       <div className="ag-panel muted">
         <b>AI agents</b> <ModeSwitch /> · not running yet today (starts 08:56
         IST).
+        {failed.map((k) => (
+          <div key={k} className="data-failed-msg">
+            {k}: DATA UPDATE FAILED <span>· {dataFailed(data, k)}</span>
+          </div>
+        ))}
       </div>
     );
   }
@@ -163,11 +181,17 @@ export function AgentsPanel(): React.JSX.Element {
       <div className="ag-briefs">
         {DESKS.map((k) => {
           const b = a.briefs[k];
+          const failed = dataFailed(data, k);
           return (
             <div
               key={k}
-              className={`ag-brief ${b ? b.bias.toLowerCase() : ""}`}
+              className={`ag-brief ${b ? b.bias.toLowerCase() : ""}${failed ? " data-failed" : ""}`}
             >
+              {failed ? (
+                <div className="data-failed-msg">
+                  DATA UPDATE FAILED <span>· {failed}</span>
+                </div>
+              ) : null}
               <div>
                 <b>{k}</b>{" "}
                 {b
@@ -183,11 +207,13 @@ export function AgentsPanel(): React.JSX.Element {
                     .join(" · ")}
                 </div>
               ) : null}
-              {b?.warnings.map((w, i) => (
-                <div key={i} className="neg">
-                  ⚠ {w}
-                </div>
-              ))}
+              {b?.warnings
+                .filter((w) => !(failed && w.startsWith("DATA UPDATE FAILED")))
+                .map((w, i) => (
+                  <div key={i} className="neg">
+                    ⚠ {w}
+                  </div>
+                ))}
             </div>
           );
         })}

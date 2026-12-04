@@ -1,0 +1,13 @@
+# One data check per dashboard Refresh (galadriel-refresh.path), as root: engine/plumbing/watchdog.py
+# --refresh (starts / restarts the Galadriel data services when they should run and are not). Never touches
+# trading state, orders or secrets.
+[Unit]
+Description=Galadriel data refresh (service side)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/galadriel/galadriel
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m engine.plumbing.watchdog --refresh
+TimeoutStartSec=60

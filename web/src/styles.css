@@ -32,6 +32,18 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .btn { background: #1e293b; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-weight: 600; text-decoration: none; display: inline-block; }
 .btn.start { background: #14532d; border-color: #166534; }
 .btn.stop { background: #7f1d1d; border-color: #991b1b; }
+.btn.refresh { background: #0c4a6e; border-color: #0369a1; }
+/* market-data health (owner 2026-12-04): DATA UPDATE FAILED is always red text */
+.data-badge { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; letter-spacing: .03em; white-space: nowrap; }
+.data-badge.ok { color: #22c55e; border: 1px solid #166534; }
+.data-badge.idle { color: #94a3b8; border: 1px solid var(--line); }
+.data-badge.bad { color: #fecaca; background: #7f1d1d; border: 1px solid #ef4444; }
+.data-failed-msg, .desk-fail, .options-stalled { color: #ef4444; font-weight: 700; }
+.data-failed-msg span { font-weight: 400; }
+.desk-fail { font-size: 12px; padding: 4px 8px; margin: 0 0 6px; border-left: 3px solid #ef4444; background: rgba(239,68,68,0.08); }
+.options-stalled { font-size: 14px; margin: 6px 0; }
+.ag-brief.data-failed { outline: 1px solid #ef4444; }
+.it-alert { color: #ef4444; font-weight: 700; padding: 8px 10px; margin: 0 0 10px; border: 1px solid #ef4444; border-radius: 6px; background: rgba(239,68,68,0.08); }
 .confirm { display: flex; gap: 6px; align-items: center; color: #fca5a5; }
 .mode { font-weight: 700; padding: 4px 10px; border-radius: 6px; }
 .mode.paper { background: #2e1065; color: var(--paper); }
@@ -165,6 +177,7 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .eod-banner { padding: 6px 10px; margin: 0 0 8px; border-left: 3px solid #38bdf8; background: rgba(56,189,248,0.08); font-size: 12px; color: #cbd5e1; }
 .eod-banner.warn { border-color: #f59e0b; background: rgba(245,158,11,0.08); }
 .eod-banner.live { border-color: #22c55e; background: rgba(34,197,94,0.08); }
+.eod-banner.data-failed { border-color: #ef4444; background: rgba(239,68,68,0.10); color: #ef4444; font-weight: 700; }
 .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; margin-right: 4px; animation: blink-green 1.2s ease-in-out infinite; }
 .book { font-family: ui-monospace, monospace; font-size: 11px; margin-bottom: 6px; }
 .book-row { display: grid; grid-template-columns: 1fr 64px 1fr; gap: 2px; align-items: center; }

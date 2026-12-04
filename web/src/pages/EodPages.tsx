@@ -22,6 +22,33 @@ export function EodBanner({
     return (
       <div className="eod-banner">No archived session yet — {eod.reason}</div>
     );
+  const st = eod.live?.status;
+  if (eod.live && (st === "CATCHING_UP" || st === "STALLED")) {
+    const why = Object.entries(eod.live.desks ?? {})
+      .filter(([, h]) => !h.ok)
+      .map(([, h]) => h.reason)[0];
+    return (
+      <div className="eod-banner data-failed">
+        DATA UPDATE FAILED —{" "}
+        {st === "CATCHING_UP"
+          ? "catching up after a restart"
+          : "market data stalled"}
+        {why ? ` (${why})` : ""} · view frozen at{" "}
+        {(eod.live.frozen_since ?? eod.live.ts).slice(11, 19)} IST, data to{" "}
+        {eod.live.data_ts?.slice(11, 19) ?? "—"} · press REFRESH to continue
+        fetching
+      </div>
+    );
+  }
+  if (eod.live && st === "CLOSED") {
+    return (
+      <div className="eod-banner">
+        MARKET CLOSED — final view of {eod.session.date}, data to{" "}
+        {eod.live.data_ts?.slice(11, 19) ?? "—"} IST · the archive replaces it
+        after the post-session run
+      </div>
+    );
+  }
   if (eod.live) {
     const lag = eod.live.lag_sec;
     return (
@@ -170,6 +197,14 @@ export function OptionsEod({
             </button>
           ))}
         </div>
+      ) : null}
+      {eod?.options.stalled ? (
+        <p
+          className="options-stalled"
+          title={eod.options.stalled_reason ?? undefined}
+        >
+          Options Data Error.Stalled.
+        </p>
       ) : null}
       {tab?.pending ? (
         <p className="muted">
