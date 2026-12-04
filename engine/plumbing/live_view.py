@@ -433,7 +433,8 @@ class LiveView:
         elif st == "NO_TRADE":
             term.emit(ts, "ERROR", "error", f"Orderbook data NO_TRADE ({fl}): live view keeps displaying, flagged")
         elif st == "DEGRADED":
-            term.emit(ts, "WARN", "warn", f"Orderbook data DEGRADED ({fl}): trading continues, flagged")
+            # category must be in the UI_SPEC §1.4 catalogue ("WARN" is not: it crashed the view on 2026-12-04)
+            term.emit(ts, "SYSTEM", "warn", f"Orderbook data DEGRADED ({fl}): trading continues, flagged")
         else:
             term.emit(ts, "SYSTEM", "info", f"Orderbook data back to {st}")
         self.ev_prev.update(state=st, pending=None)
@@ -613,7 +614,10 @@ class LiveView:
         orderbook["ice_conf_min"] = float(cfg.ob.ICE_CONF_MIN)
         orderbook["bar_scale"] = str(cfg.ob.BAR_SCALE_MODE)
         orderbook["lot_size"] = self.lot
-        self._events(levels, last)
+        try:  # terminal lines are display only: a fault there must never stop the live view
+            self._events(levels, last)
+        except Exception:
+            log.exception("terminal events failed; live view continues")
         cvd = self.last_ob.get("cvd")
         flags = list(self.last_ob.get("data_quality_flags") or []) + list(
             (self.last_ind.get("quality") or {}).get("flags") or []

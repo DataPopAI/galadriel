@@ -158,3 +158,24 @@ def test_exchange_candles_override_print_bars(tmp_path: Path) -> None:
     assert len(out["vwap_curve"]["values"]) == len(out["bars"])
     assert out["indicators"]["high"] == 25999.0
     rec.close()
+
+
+def test_data_state_lines_never_crash_and_are_debounced(tmp_path: Path) -> None:
+    """2026-12-04: a DEGRADED line used a category outside the terminal catalogue and crashed the live view
+    every time thin coverage held 30 s (12 restarts, chain frozen at 10:29). Every state path is exercised."""
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
+    s = 1_000_000_000
+    t0 = int(dt.datetime(2026, 12, 3, 9, 5, tzinfo=IST).timestamp()) * s
+    seq = [(0, "NO_TRADE"), (40, "NO_TRADE"), (900, "OK"), (935, "OK"), (1000, "DEGRADED"), (1010, "OK"),
+           (1100, "DEGRADED"), (1135, "DEGRADED"), (1200, "NO_TRADE"), (1235, "NO_TRADE"), (1300, "OK"),
+           (1335, "OK")]  # fmt: skip
+    for dt_s, st in seq:
+        lv._data_state_event(t0 + dt_s * s, st, {"data_quality_flags": ["COVERAGE_INSUFFICIENT"]})
+    msgs = [ln.message for ln in lv.ob.terminal.lines]
+    assert any("Feeds connected" in m for m in msgs)
+    assert any("DEGRADED" in m for m in msgs)
+    assert sum("DEGRADED" in m for m in msgs) == 1  # the 10 s blip at 1000 s is not printed
+    assert any("NO_TRADE" in m for m in msgs)
+    assert any("back to OK" in m for m in msgs)
