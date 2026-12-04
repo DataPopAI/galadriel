@@ -295,3 +295,40 @@ def test_xai_client_request_shape() -> None:
     assert seen["reasoning_effort"] == "none"
     assert seen["auth"] == "Bearer k"
     assert cost_usd("grok-4.3", 1000, 800, 50) == pytest.approx((200 * 1.25 + 800 * 0.2 + 50 * 2.5) / 1e6)
+
+
+def test_xai_retries_once_on_read_timeout() -> None:
+    n = {"calls": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        n["calls"] += 1
+        if n["calls"] == 1:
+            raise httpx.ReadTimeout("slow", request=req)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"bias":"LONG"}'}}], "usage": {}})
+
+    c = XaiClient("k", "https://api.x.ai/v1", 5.0, transport=httpx.MockTransport(handler), retries=1)
+    assert c.chat("grok-4.7", "s", "u", reasoning="low", max_tokens=10).obj == {"bias": "LONG"}
+    assert n["calls"] == 2
+
+
+def test_failed_refresh_keeps_the_last_good_brief(tmp_path: Path) -> None:
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    good = rt.desks["orderbook"].brief
+    assert good is not None
+    assert good["bias"] == "LONG"
+
+    class Down:
+        def chat(self, *a: Any, **k: Any) -> Any:
+            from agents.llm import LlmError
+
+            raise LlmError("xAI unreachable: ReadTimeout after 2 tries")
+
+    rt.gate.client = Down()
+    later = NOW + dt.timedelta(minutes=11)
+    b = rt.desks["orderbook"].run(later, {}, 25530.0, "timer")
+    assert b["bias"] == "LONG"
+    assert b["stale"] is True
+    assert "brief from 11:00 kept" in b["warnings"][-1]
+    b2 = rt.desks["orderbook"].run(NOW + dt.timedelta(minutes=20), {}, 25530.0, "timer")
+    assert b2["bias"] == "NEUTRAL"  # older than keep_brief_min (15 min): no longer trusted

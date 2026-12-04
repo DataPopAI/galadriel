@@ -83,6 +83,15 @@ class DeskAgent:
                              reasoning=self.s.desk_reasoning, max_tokens=self.s.desk_max_tokens, now=now)  # fmt: skip
         self.last_at, self.last_price, self.last_key = now, price, material_key(self.desk, facts)
         if res is None:
+            old = self.brief
+            age = None if old is None else (now - dt.datetime.fromisoformat(str(old["ts"]))).total_seconds() / 60
+            if old is not None and old.get("valid") and age is not None and age <= self.s.keep_brief_min:
+                # keep the last good judgement (marked) rather than flipping the desk to NEUTRAL on one failure
+                note = f"refresh failed ({self.gate.last_error}); brief from {str(old['ts'])[11:16]} kept"
+                brief = {**old, "warnings": [*list(old.get("warnings") or [])[:4], note], "stale": True}
+                brief["trigger"] = why
+                self.brief = brief
+                return brief
             brief = neutral_brief(self.desk, ts, facts, f"agent unavailable: {self.gate.last_error}")
         else:
             brief = validate_brief(self.desk, ts, res.obj, facts, price)

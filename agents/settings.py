@@ -24,13 +24,18 @@ class Settings:
     desk_reasoning: str = "low"  # grok-4.7 refuses "none"
     exec_model: str = "grok-4.7"  # the Execution agent: flagship
     exec_reasoning: str = "low"
-    timeout_sec: float = 20.0
+    # 2026-12-04 live: grok-4.7 desk answers p50 10.5 s, p90 16.7 s, max 19.8 s; 6/122 hit the old 20 s
+    # read timeout. 60 s + one retry on a timeout; a slow answer never delays a stop (agent thread).
+    timeout_sec: float = 60.0
+    retries_on_timeout: int = 1
+    keep_brief_min: float = 15.0  # a failed refresh keeps the last valid brief this long (marked)
     desk_max_tokens: int = 400
     exec_max_tokens: int = 700
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second
     brief_every_sec: float = 600.0  # each desk re-briefs at least this often while trading is armed
-    brief_min_gap_sec: float = 120.0  # and at most this often, even on material change
+    brief_min_gap_sec: float = 300.0  # and at most this often, even on material change (2026-12-04 live: at
+    # 120 s the desks re-briefed every ~2.2 min — $0.64 by 09:58, on course for ~$5/day against the $2 cap)
     material_move_pts: float = 20.0  # a futures move this large since the last brief is a material change
     exec_min_gap_sec: float = 45.0
     exec_hold_review_sec: float = 120.0  # an open position is reviewed at least this often

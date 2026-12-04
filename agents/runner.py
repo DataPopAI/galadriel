@@ -270,8 +270,9 @@ def run(stop_at: dt.datetime | None = None) -> int:
     cfg = startup()
     s = Settings.from_env()
     d = agents_dir()
-    gate = LlmGate(client_from_env(s.base_url, s.timeout_sec), CostMeter(d / "ai_spend.json", s.daily_budget_usd,
-                   s.monthly_budget_usd), d / "llm_calls.jsonl")  # fmt: skip
+    client = client_from_env(s.base_url, s.timeout_sec, s.retries_on_timeout)
+    meter = CostMeter(d / "ai_spend.json", s.daily_budget_usd, s.monthly_budget_usd)
+    gate = LlmGate(client, meter, d / "llm_calls.jsonl")
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     rt = AgentRuntime(cfg, s, gate, book)
     today = dt.datetime.now(IST).date()

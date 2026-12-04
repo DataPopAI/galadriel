@@ -80,10 +80,14 @@ def _parse_json(text: str) -> dict[str, Any]:
 
 
 class XaiClient:
-    def __init__(self, api_key: str, base_url: str, timeout: float, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self, api_key: str, base_url: str, timeout: float, transport: httpx.BaseTransport | None = None,
+        retries: int = 1,
+    ):  # fmt: skip
+        self.retries = retries
         self._http = httpx.Client(
             base_url=base_url.rstrip("/"),
-            timeout=timeout,
+            timeout=httpx.Timeout(timeout, connect=10.0),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             transport=transport,
         )
@@ -99,10 +103,18 @@ class XaiClient:
         if reasoning and reasoning != "default":
             body["reasoning_effort"] = reasoning
         t0 = time.monotonic()
-        try:
-            r = self._http.post("/chat/completions", json=body)
-        except httpx.HTTPError as exc:
-            raise LlmError(f"xAI unreachable: {type(exc).__name__}") from exc
+        r = None
+        for attempt in range(self.retries + 1):
+            try:
+                r = self._http.post("/chat/completions", json=body)
+                break
+            except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                if attempt >= self.retries:
+                    raise LlmError(f"xAI unreachable: {type(exc).__name__} after {attempt + 1} tries") from exc
+                log.warning("xAI %s on %s, retrying", type(exc).__name__, model)
+            except httpx.HTTPError as exc:
+                raise LlmError(f"xAI unreachable: {type(exc).__name__}") from exc
+        assert r is not None
         if r.status_code != 200:
             raise LlmError(f"xAI HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
@@ -222,6 +234,6 @@ class LlmGate:
             f.write(json.dumps(row, default=str) + "\n")
 
 
-def client_from_env(base_url: str, timeout: float) -> XaiClient | None:
+def client_from_env(base_url: str, timeout: float, retries: int = 1) -> XaiClient | None:
     key = os.environ.get("XAI_API_KEY", "").strip()
-    return XaiClient(key, base_url, timeout) if key else None
+    return XaiClient(key, base_url, timeout, retries=retries) if key else None
