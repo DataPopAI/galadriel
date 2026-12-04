@@ -242,13 +242,16 @@ class AnthropicClient:
 
     URL = "https://api.anthropic.com/v1"
 
-    def __init__(self, api_key: str, timeout: float, transport: httpx.BaseTransport | None = None, retries: int = 1):
+    def __init__(
+        self, api_key: str, timeout: float, transport: httpx.BaseTransport | None = None, retries: int = 1,
+        workspace_id: str | None = None,
+    ):  # fmt: skip
         self.retries = retries
+        headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        if workspace_id:  # keys not scoped to a workspace must name one (HTTP 400 otherwise)
+            headers["anthropic-workspace-id"] = workspace_id
         self._http = httpx.Client(
-            base_url=self.URL,
-            timeout=httpx.Timeout(timeout, connect=10.0),
-            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            transport=transport,
+            base_url=self.URL, timeout=httpx.Timeout(timeout, connect=10.0), headers=headers, transport=transport
         )
 
     def chat(self, model: str, system: str, user: str, *, reasoning: str | None, max_tokens: int) -> CallResult:
@@ -293,12 +296,23 @@ class AnthropicClient:
 
 
 class RouterClient:
-    """One client for every agent: ``claude-*`` models go to Anthropic, ``grok-*`` to xAI."""
+    """One client for every agent: ``claude-*`` models go to Anthropic, ``grok-*`` to xAI. When a Claude call
+    fails (key, workspace, outage) and xAI is configured, the same request goes to ``fallback`` (grok-4.7,
+    reasoning low) so the agents never go dark; the fallback is logged and visible in the call log."""
 
-    def __init__(self, xai: XaiClient | None, anthropic: AnthropicClient | None):
-        self.xai, self.anthropic = xai, anthropic
+    def __init__(self, xai: XaiClient | None, anthropic: AnthropicClient | None, fallback: str | None = "grok-4.7"):
+        self.xai, self.anthropic, self.fallback = xai, anthropic, fallback
 
     def chat(self, model: str, system: str, user: str, *, reasoning: str | None, max_tokens: int) -> CallResult:
+        try:
+            return self._route(model, system, user, reasoning=reasoning, max_tokens=max_tokens)
+        except LlmError as exc:
+            if not (model.startswith("claude-") and self.xai is not None and self.fallback):
+                raise
+            log.warning("Claude failed (%s): falling back to %s", str(exc)[:120], self.fallback)
+            return self.xai.chat(self.fallback, system, user, reasoning="low", max_tokens=min(max_tokens, 700))
+
+    def _route(self, model: str, system: str, user: str, *, reasoning: str | None, max_tokens: int) -> CallResult:
         c: ChatClient | None = self.anthropic if model.startswith("claude-") else self.xai
         if c is None:
             raise LlmError(
@@ -315,5 +329,7 @@ def client_from_env(base_url: str, timeout: float, retries: int = 1) -> RouterCl
         return None
     return RouterClient(
         XaiClient(xk, base_url, timeout, retries=retries) if xk else None,
-        AnthropicClient(ak, timeout, retries=retries) if ak else None,
+        AnthropicClient(ak, timeout, retries=retries, workspace_id=os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip())
+        if ak
+        else None,
     )

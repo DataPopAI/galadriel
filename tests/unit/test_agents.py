@@ -377,3 +377,21 @@ def test_claude_request_shape_and_routing() -> None:
         RouterClient(None, a).chat("grok-4.7", "s", "u", reasoning="low", max_tokens=10)
     assert Settings().desk_model == "claude-haiku-5-5"
     assert Settings().exec_model == "claude-opus-5-5"
+
+
+def test_claude_failure_falls_back_to_grok() -> None:
+    from agents.llm import AnthropicClient, RouterClient
+
+    def bad(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "not scoped to a workspace"}})
+
+    def ok(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        choice = {"message": {"content": '{"bias":"LONG"}'}}
+        return httpx.Response(200, json={"model": body["model"], "choices": [choice], "usage": {}})
+
+    r = RouterClient(XaiClient("k", "https://api.x.ai/v1", 5.0, transport=httpx.MockTransport(ok)),
+                     AnthropicClient("ak", 5.0, transport=httpx.MockTransport(bad)))  # fmt: skip
+    res = r.chat("claude-haiku-5-5", "s", "u", reasoning="low", max_tokens=1500)
+    assert res.obj == {"bias": "LONG"}
+    assert res.model == "grok-4.7"
