@@ -450,22 +450,24 @@ class IndicatorsDesk:
     # -- consumers ---------------------------------------------------------------------------------
 
     def attach(self, ob: Any) -> None:
-        """Subscribe to an Orderbook Desk's classified prints and completed bars (§2)."""
-        ob.print_sinks.append(
-            lambda pr, ts: self.on_print(
-                pr.price_ticks,
-                pr.qty,
-                "AUCTION" if getattr(pr, "auction", False) else None if pr.side is None else pr.side.value,
-                ts,
-            )
+        """Subscribe to an Orderbook Desk's classified prints and completed bars (§2). Bound methods, not
+        closures, so the desks can be checkpointed (live-view restart resumes, owner 2026-12-04)."""
+        self._ob = ob
+        ob.print_sinks.append(self._on_ob_print)
+        ob.bar_sinks.append(self._on_ob_bar)
+
+    def _on_ob_print(self, pr: Any, ts: Any) -> None:
+        self.on_print(
+            pr.price_ticks,
+            pr.qty,
+            "AUCTION" if getattr(pr, "auction", False) else None if pr.side is None else pr.side.value,
+            ts,
         )
 
-        def on_bar(b: Any) -> None:
-            # today's 1-minute ATR(opt.ATR_PERIOD), maintained by the Orderbook Desk before its bar sinks run
-            self.atr_1min = getattr(ob, "atr_for_traps", None)
-            self.on_bar_close(b.bar_ts, b.open * self.tick, b.high * self.tick, b.low * self.tick, b.close * self.tick)
-
-        ob.bar_sinks.append(on_bar)
+    def _on_ob_bar(self, b: Any) -> None:
+        # today's 1-minute ATR(opt.ATR_PERIOD), maintained by the Orderbook Desk before its bar sinks run
+        self.atr_1min = getattr(self._ob, "atr_for_traps", None)
+        self.on_bar_close(b.bar_ts, b.open * self.tick, b.high * self.tick, b.low * self.tick, b.close * self.tick)
 
     def profile_input(self, now_ns: int) -> ProfileInput:
         """The Orderbook Desk's §7.1 view of this desk's profile (it never computes one itself)."""

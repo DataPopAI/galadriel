@@ -195,6 +195,13 @@ class Tail:
         self._pos = 0
         self._dctx = zstandard.ZstdDecompressor()
 
+    def __getstate__(self) -> dict[str, object]:  # the decompressor is not picklable (live-view checkpoints)
+        return {"path": self.path, "idx_path": self.idx_path, "_pos": self._pos}
+
+    def __setstate__(self, st: dict[str, object]) -> None:
+        self.__dict__.update(st)
+        self._dctx = zstandard.ZstdDecompressor()
+
     def poll(self, max_frames: int | None = None) -> list[Record]:
         """``max_frames`` bounds memory while catching up on a long recording."""
         if not self.idx_path.exists() or not self.path.exists():

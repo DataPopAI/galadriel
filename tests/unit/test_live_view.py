@@ -225,3 +225,32 @@ def test_each_desk_checks_its_own_data_and_the_close_cuts_the_charts(tmp_path: P
     pv = lv.payload(now, 3.0, h)
     assert pv["live"]["status"] == "LIVE"
     assert pv["live"]["desks"]["options"]["ok"] is False
+
+
+def test_restart_resumes_from_a_checkpoint_identically(tmp_path: Path) -> None:
+    """Owner 2026-12-04 16:42: a restart must not replay the day. A view saved, reloaded and fed the rest of
+    the recording ends exactly where an uninterrupted one does; other code or config is never resumed."""
+    from engine.plumbing import checkpoint
+
+    cfg = startup()
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    vol = quotes(rec, at(9, 15), 150, 0)
+    a = LiveView(cfg, tmp_path / DAY, META, {"session_type": "NORMAL"})
+    a.poll()
+    ck = tmp_path / "live_checkpoint.pkl"
+    checkpoint.save_now(a, cfg, ck, "fp1")
+    assert checkpoint.load(ck, cfg, "other-code") is None
+    b = checkpoint.load(ck, cfg, "fp1")
+    assert isinstance(b, LiveView)
+    assert b.cfg is cfg  # re-bound to the running config, never stored
+    quotes(rec, at(9, 20, 2), 150, vol)  # what was recorded after the checkpoint
+    full = LiveView(cfg, tmp_path / DAY, META, {"session_type": "NORMAL"})
+    for v in (b, full):
+        v.drain()
+    now = dt.datetime(2026, 12, 3, 9, 30, tzinfo=IST)
+    pb, pf = b.payload(now, None), full.payload(now, None)
+    assert b.records == full.records
+    assert pb["bars"] == pf["bars"]
+    assert pb["indicators"] == pf["indicators"]
+    assert pb["orderbook"]["cvd"] == pf["orderbook"]["cvd"]

@@ -30,6 +30,7 @@ from engine.ind.desk import IndicatorsDesk
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
 from engine.opt.desk import OptionsDesk
+from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import recordings_dir, state_dir
@@ -843,7 +844,9 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
         }  # fmt: skip
 
 
-def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.date | None = None) -> int:
+def run(
+    stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.date | None = None, check_only: bool = False
+) -> int:
     cfg = startup()
     out = out or live_view_path()
     today = day or dt.datetime.now(IST).date()
@@ -871,9 +874,19 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.dat
 
     exp = (meta.get("options") or {}).get("expiry")
     stype = session_type_for(today, [dt.date.fromisoformat(str(exp))] if exp else [])
-    lv = LiveView(cfg, session, meta, _static(cfg, today, t_open, t_close, stype))
-    log.info("live view for %s (%s), catching up on the recording", today, stype)
+    fp = checkpoint.code_fingerprint(cfg)
+    ck_path = out.with_name("live_checkpoint.pkl")
+    lv = None if check_only else checkpoint.load(ck_path, cfg, fp)
+    if isinstance(lv, LiveView) and lv.day == today and lv.session == session:
+        # restart: resume from the newest checkpoint (≤ CHECKPOINT_SEC old) instead of replaying the day
+        log.info("live view for %s resumed from its checkpoint: data to %s, %d records",
+                 today, _iso(lv.last_ns) if lv.last_ns else "-", lv.records)  # fmt: skip
+    else:
+        lv = LiveView(cfg, session, meta, _static(cfg, today, t_open, t_close, stype))
+        log.info("live view for %s (%s), catching up on the recording", today, stype)
     last_write = 0.0
+    last_ck = time.monotonic()
+    ck_child: int | None = None
     while dt.datetime.now(IST) < stop_at:
         fed = lv.poll()
         now = dt.datetime.now(IST)
@@ -893,6 +906,10 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.dat
                     st["error"] = repr(exc)[:200]
             _write(st, status_out)
             last_write = time.monotonic()
+        ck_child = checkpoint.reap(ck_child)
+        if ck_child is None and lv.last_ns and time.monotonic() - last_ck >= checkpoint.CHECKPOINT_SEC:
+            ck_child = checkpoint.save_forked(lv, cfg, ck_path, fp)  # a forked copy writes it: no pause here
+            last_ck = time.monotonic()
         if fed == 0:
             time.sleep(0.25)
     lv.drain()  # started after the close (or the last seconds): the whole recording, once
@@ -902,6 +919,15 @@ def run(stop_at: dt.datetime | None = None, out: Path | None = None, day: dt.dat
     _write({"ts": end.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
             "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
+    if check_only:  # smoke test: how long a restart takes to save / resume today's full state
+        t0 = time.monotonic()
+        probe = out.with_name(out.stem + ".ck")
+        checkpoint.save_now(lv, cfg, probe, fp)
+        t1 = time.monotonic()
+        back = checkpoint.load(probe, cfg, fp)
+        t2 = time.monotonic()
+        log.info("checkpoint: %.1f MB, save %.2f s, load %.2f s, resumed records %s",
+                 probe.stat().st_size / 1e6, t1 - t0, t2 - t1, getattr(back, "records", None))  # fmt: skip
     return 0
 
 
@@ -910,7 +936,8 @@ def main() -> int:
     recording once (drain + payload) and write it to ``out.json`` — a post-session smoke test."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
     if len(sys.argv) == 4 and sys.argv[1] == "--check":
-        return run(stop_at=dt.datetime.now(IST), out=Path(sys.argv[3]), day=dt.date.fromisoformat(sys.argv[2]))
+        return run(stop_at=dt.datetime.now(IST), out=Path(sys.argv[3]), day=dt.date.fromisoformat(sys.argv[2]),
+                   check_only=True)  # fmt: skip
     return run()
 
 
