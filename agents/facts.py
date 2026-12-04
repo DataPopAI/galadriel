@@ -105,9 +105,9 @@ def _orderbook(v: Mapping[str, Any]) -> dict[str, Any]:
             "open_unfinished")},
         "rows_near_price": [{k: r.get(k) for k in ("price", "side", "resting_lots", "added", "executed",
                                                    "cancelled_lots", "pulled_est", "iceberg_score", "absorbed",
-                                                   "stacking", "big_tag")} for r in rows[:10]],
+                                                   "stacking", "big_tag")} for r in rows[:8]],
         "absorption_recent": [{"side": a.get("side"), "price": a.get("price")}
-                              for a in (ob.get("absorption") or [])[-6:]],
+                              for a in (ob.get("absorption") or [])[-4:]],
         "signals": ob.get("signals"), "fired": ob.get("fired"), "confirmed": ob.get("confirmed"),
         "trap_zones": [{k: z.get(k) for k in ("side", "low", "high", "state")} for z in ob.get("trap_zones") or []],
         "data_state": ob.get("data_state"), "flags": ob.get("data_quality_flags"),
@@ -123,7 +123,7 @@ def _indicators(v: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "last": last, "today": v.get("indicators"), "vwap": il.get("vwap"), "auction": il.get("auction"),
         "profile_vs_prior": il.get("profile_vs_prior"), "registry": il.get("registry"),
-        "bars_1m": _one_min(bars), "bars_5m": five_min_bars(bars),
+        "bars_1m": _one_min(bars, 6), "bars_5m": five_min_bars(bars),
         "sr": [{k: z.get(k) for k in ("price", "low", "high", "role", "touches", "strength")} for z in sr],
         "levels": lv,
         "previous": [{k: p.get(k) for k in ("session_date", "high", "low", "close", "poc", "vah", "val")}
@@ -140,7 +140,7 @@ def _options(v: Mapping[str, Any]) -> dict[str, Any]:
         "pcr_oi": d.get("pcr_oi"), "pcr_vol": d.get("pcr_vol"), "pcr_change": d.get("pcr_change"),
         "max_pain": d.get("max_pain"), "gamma": d.get("gamma"), "oi_walls": d.get("oi_walls"),
         "iv_walls": d.get("iv_walls"), "straddle_em": d.get("straddle_em"), "writers": d.get("writers"),
-        "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v),
+        "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v, 2),
     }  # fmt: skip
 
 

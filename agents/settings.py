@@ -29,21 +29,22 @@ class Settings:
     timeout_sec: float = 60.0
     retries_on_timeout: int = 1
     keep_brief_min: float = 15.0  # a failed refresh keeps the last valid brief this long (marked)
-    desk_max_tokens: int = 400
+    desk_max_tokens: int = 300  # a brief is ~150-230 tokens; a lower cap ends the answer sooner
     exec_max_tokens: int = 700
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second
     brief_every_sec: float = 600.0  # each desk re-briefs at least this often while trading is armed
-    brief_min_gap_sec: float = 300.0  # and at most this often, even on material change (2026-12-04 live: at
-    # 120 s the desks re-briefed every ~2.2 min — $0.64 by 09:58, on course for ~$5/day against the $2 cap)
+    brief_min_gap_sec: float = 120.0  # and at most this often, even on material change
     material_move_pts: float = 20.0  # a futures move this large since the last brief is a material change
     exec_min_gap_sec: float = 45.0
     exec_hold_review_sec: float = 120.0  # an open position is reviewed at least this often
     exec_flat_review_sec: float = 300.0  # flat: the Execution agent looks at least this often
     exec_max_calls_day: int = 120
     # money
-    daily_budget_usd: float = 2.00
-    monthly_budget_usd: float = 40.00
+    # owner 2026-12-04 10:04: "let the trading system consume credits as required" — the caps are now only a
+    # runaway guard (a loop bug), not cost control; live spend ran ~$4-5/day at this cadence
+    daily_budget_usd: float = 25.00
+    monthly_budget_usd: float = 500.00
     # risk-code guards on agent decisions
     min_confidence: float = 0.55
     quote_max_age_sec: float = 10.0
