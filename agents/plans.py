@@ -259,14 +259,19 @@ def key_level_at(  # noqa: PLR0917
     for lv in view.get("trade_levels") or view.get("key_levels") or []:
         if lv.get("role") != role:
             continue
-        lo, hi = float(lv["low"]) - tol, float(lv["high"]) + tol
+        # a merged level's band can be wide (a swing zone, an order-block candle); location is judged against
+        # the level itself, so the band is clipped to price ± τ before the τ tolerance is added (rp6
+        # 2026-12-04 12:14: a 25,806 sweep matched a "25,705" level through its 100-pt band, −₹4,717)
+        p = float(lv["price"])
+        lo = max(float(lv["low"]), p - tol) - tol
+        hi = min(float(lv["high"]), p + tol) + tol
         src = " + ".join(list(lv.get("sources") or [])[:3])
         if lo <= fut <= hi:
             return f"at key {role.lower()} {float(lv['price']):.0f} ({src})", lv
         if defended is not None and max_dist is not None and lo <= defended <= hi:
             dist = (fut - defended) * up
             if 0 < dist <= max_dist:
-                return (f"defends key {role.lower()} {float(lv['price']):.0f} ({src}); price {dist:.0f} pts "
+                return (f"defends key {role.lower()} {p:.0f} ({src}): swept {defended:.0f}, price {dist:.0f} pts "
                         f"{'above' if up > 0 else 'below'} it"), lv  # fmt: skip
     return None
 

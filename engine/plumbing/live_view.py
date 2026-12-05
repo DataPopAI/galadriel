@@ -35,7 +35,7 @@ from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles
 from engine.plumbing.clock import IST
 from engine.plumbing.opportunities import QUOTE_MAX_AGE_SEC as OPP_QUOTE_MAX_AGE_SEC
-from engine.plumbing.opportunities import OpportunityTracker, write_signals
+from engine.plumbing.opportunities import OpportunityTracker, write_rejects, write_signals
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
@@ -1025,6 +1025,7 @@ def run(
             "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
     write_signals(today.isoformat(), list(lv.opps.items), "REPLAY" if check_only else "LIVE_SIM")
+    write_rejects(today.isoformat(), list(lv.opps.reject_log))
     log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
     try:  # D / E refitted on every closed trade so far (shadow until the PAPER month ends)
         from engine.strat.learned import refit  # noqa: PLC0415

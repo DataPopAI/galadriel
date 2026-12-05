@@ -162,3 +162,13 @@ def test_location_uses_every_scored_level_not_only_the_drawn_three() -> None:
     extra = [*shown, {"price": 25700, "low": 25697, "high": 25703, "role": "SUPPORT", "sources": ["ib low"]}]
     assert at_key_level({"key_levels": shown}, 25702.0, "CE") is None
     assert at_key_level({"key_levels": shown, "trade_levels": extra}, 25702.0, "CE") is not None
+
+
+def test_a_wide_band_does_not_stretch_the_location() -> None:
+    """rp6 2026-12-04 12:14: a sweep of 25,806 matched a 25,705 level whose merged band ran up to ~25,790."""
+    from agents.plans import at_key_level
+
+    v = {"key_levels": [{"price": 25705, "low": 25690, "high": 25792, "role": "SUPPORT", "sources": ["swing S/R ×7"]}]}
+    assert at_key_level(v, 25835.7, "CE", defended=25806.0, max_dist=40.0, tol=10.0) is None
+    assert at_key_level(v, 25740.0, "CE", defended=25712.0, max_dist=40.0, tol=10.0) is not None
+    assert at_key_level(v, 25760.0, "CE", tol=10.0) is None  # inside the raw band, 55 pts off the level

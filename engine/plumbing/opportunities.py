@@ -47,12 +47,13 @@ from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
 from engine.risk.sizing import Multipliers, Room, size_afford
 
-__all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_signals"]
+__all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_rejects", "write_signals"]
 
 QUOTE_MAX_AGE_SEC = 10.0
 MAX_PER_DAY = 6
 FRESH_SEC = 30.0
 COOLDOWN_MIN = 15.0
+REJECT_LOG_MAX = 20000
 
 
 def signals_path(day: str) -> Path:
@@ -68,6 +69,15 @@ def write_signals(day: str, items: list[dict[str, Any]], source: str = "LIVE_SIM
     p = signals_path(day)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps([{**o, "source": source} for o in items], default=str))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+
+
+def write_rejects(day: str, rows: list[dict[str, Any]]) -> None:
+    """Every plan that did not become a trade, with its reason (for reviewing missed setups)."""
+    p = signals_path(day).with_suffix(".rejects.json")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, default=str))
     os.chmod(tmp, 0o644)
     os.replace(tmp, p)
 
@@ -150,6 +160,7 @@ class OpportunityTracker:
         self.items: list[dict[str, Any]] = []
         self.seen: set[tuple[str, str]] = set()  # (strategy, signal ts) already considered
         self.rejected: dict[str, int] = {}  # why fired signals were not opportunities (counts)
+        self.reject_log: list[dict[str, Any]] = []  # each rejected plan: when, what, why (signals/<day>.rejects.json)
         o = cfg.opt
         self.costs = CostSchedule(*(float(getattr(o, k)) for k in (
             "COST_BROKERAGE_PER_ORDER", "COST_STT_SELL_FRAC", "COST_EXCH_TXN_FRAC", "COST_CLEARING_FRAC",
@@ -169,8 +180,17 @@ class OpportunityTracker:
         except ValueError:
             return 0
 
-    def _reject(self, why: str) -> None:
+    def _reject(self, why: str, p: Mapping[str, Any] | None = None, now: dt.datetime | None = None) -> None:
         self.rejected[why] = self.rejected.get(why, 0) + 1
+        if p is not None and len(self.reject_log) < REJECT_LOG_MAX:
+            self.reject_log.append({
+                "ts": now.isoformat(timespec="seconds") if now else None, "why": why,
+                "strategy": p.get("strategy"), "side": p.get("side"), "signal_ts": p.get("signal_ts"),
+                "fut": p.get("nifty_fut"), "level_price": p.get("level_price"), "invalidation": p.get("invalidation"),
+                "strike": p.get("strike"), "reward_risk": p.get("reward_risk"), "atr_1m": p.get("atr_1m"),
+                "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
+                "detail": p.get("block_detail") or p.get("at_level"),
+            })  # fmt: skip
 
     @property
     def open_item(self) -> dict[str, Any] | None:
@@ -189,20 +209,20 @@ class OpportunityTracker:
                 continue
             self.seen.add(key)
             if p.get("blocked"):
-                self._reject(str(p["blocked"]))
+                self._reject(str(p["blocked"]), p, now)
                 continue
             if not self.win_open <= now < self.win_close:
-                self._reject("OUTSIDE_ENTRY_WINDOW")
+                self._reject("OUTSIDE_ENTRY_WINDOW", p, now)
                 continue
             age = quote_age(p.get("symbol"))
             if age is None or age > QUOTE_MAX_AGE_SEC:
-                self._reject("QUOTE_STALE")
+                self._reject("QUOTE_STALE", p, now)
                 continue
             if self.open_item is not None:
-                self._reject("POSITION_OPEN")
+                self._reject("POSITION_OPEN", p, now)
                 continue
             if float(p.get("age_sec") or 0) > FRESH_SEC:
-                self._reject("TRIGGER_NOT_FRESH")
+                self._reject("TRIGGER_NOT_FRESH", p, now)
                 continue
             last = next((o for o in reversed(self.items)
                          if o["strategy"] == p["strategy"] and o["side"] == p["side"]), None)  # fmt: skip
@@ -210,18 +230,18 @@ class OpportunityTracker:
                 last is not None
                 and (now - dt.datetime.fromisoformat(str(last["ts"]))).total_seconds() < 60 * COOLDOWN_MIN
             ):
-                self._reject("COOLDOWN_SAME_SETUP")
+                self._reject("COOLDOWN_SAME_SETUP", p, now)
                 continue
             confirm = _confirmation(p, view)
             if confirm is None:
-                self._reject("UNCONFIRMED")
+                self._reject("UNCONFIRMED", p, now)
                 continue
             if len(self.items) >= MAX_PER_DAY:
-                self._reject("MAX_TRADES_DAY")
+                self._reject("MAX_TRADES_DAY", p, now)
                 continue
             lots = self._lots(float(p["entry_premium"]), float(p["stop_premium"]))
             if lots < 1:
-                self._reject("CAPITAL_INSUFFICIENT")
+                self._reject("CAPITAL_INSUFFICIENT", p, now)
                 continue
             why = [str(w) for w in p.get("why") or []]
             self.items.append({
@@ -242,7 +262,8 @@ class OpportunityTracker:
                 "archetype": p.get("archetype"), "family": p.get("family"), "regime": p.get("regime"),
                 "evidence": p.get("evidence") or [], "vwap_z": p.get("vwap_z"), "level_score": p.get("level_score"),
                 "at_level": p.get("at_level"), "p_win_shadow": p.get("p_win"),
-                "weight_shadow": p.get("strategy_weight"),
+                "weight_shadow": p.get("strategy_weight"), "atr_1m": p.get("atr_1m"),
+                "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
                 "capital": self.capital,
             })  # fmt: skip
 
