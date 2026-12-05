@@ -121,7 +121,8 @@ def test_entries_only_at_a_key_level_of_the_right_role() -> None:
 
     kl = [{"price": 25582, "low": 25578, "high": 25586, "role": "SUPPORT",
            "sources": ["prev-day low", "IB low"]},
-          {"price": 25900, "low": 25896, "high": 25904, "role": "RESISTANCE", "sources": ["prev-week high"]}]  # fmt: skip
+          {"price": 25900, "low": 25896, "high": 25904, "role": "RESISTANCE",
+           "sources": ["prev-week high"]}]  # fmt: skip
     v = {"key_levels": kl}
     assert at_key_level(v, 25590.0, "CE") == "at key support 25582 (prev-day low + IB low)"
     assert at_key_level(v, 25750.0, "CE") is None  # mid-range: a random price, no entry (2026-12-04 11:31)
