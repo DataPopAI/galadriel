@@ -263,6 +263,10 @@ class LiveView:
         st["eligible"] = [e.id for e in eligible]
         st["ineligible"] = inelig
         st["conflicts"] = (st["conflicts"] + list(res.log))[-20:]
+        # every strategy that fired, before conflict resolution: the two-sided-market rule reads it
+        fired = st.setdefault("fired", [])
+        fired.extend({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction} for c in cs)
+        st["fired"] = fired[-STRAT_KEEP:]
         for c in res.candidates:
             st["candidates"].append({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction,
                                      "relation": c.relation, "price": c.signal_price, "level": c.level_id,
@@ -275,8 +279,11 @@ class LiveView:
             bars, _, _ = self._bars_view()
             today, profile, _, _ = self._today_profile(bars)
             self._refresh_levels(bars, today, profile, self._chain_view())
-            view = {"orderbook": {"last_price": fut}, "options": self._chain_view(), "quotes": self.quotes,
-                    "strategies": {"candidates": new}, "key_levels": self.key_lv}  # fmt: skip
+            ind_live = {"auction": self.last_ind.get("auction"),
+                        "vwap": (self.last_ind.get("vwap") or {}).get("session")}  # fmt: skip
+            view = {"orderbook": {"last_price": fut, "cvd": self.last_ob.get("cvd")}, "options": self._chain_view(),
+                    "quotes": self.quotes, "strategies": {"candidates": new, "fired": st.get("fired") or []},
+                    "key_levels": self.key_lv, "ind_live": ind_live}  # fmt: skip
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
         self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns))
 
@@ -1016,6 +1023,13 @@ def run(
     log.info("session over: live view stopped (%d records)", lv.records)
     write_signals(today.isoformat(), list(lv.opps.items), "REPLAY" if check_only else "LIVE_SIM")
     log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
+    try:  # D / E refitted on every closed trade so far (shadow until the PAPER month ends)
+        from engine.strat.learned import refit  # noqa: PLC0415
+
+        doc = refit(today)
+        log.info("learned layers refitted on %d trades", doc["trades"])
+    except Exception:
+        log.exception("refit of the learned layers failed")
     if check_only:  # smoke test: how long a restart takes to save / resume today's full state
         t0 = time.monotonic()
         probe = out.with_name(out.stem + ".ck")

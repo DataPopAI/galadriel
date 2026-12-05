@@ -136,6 +136,11 @@ export interface Signal {
   readonly costs?: number | null;
   readonly pnl_gross?: number | null;
   readonly pnl_net?: number | null;
+  readonly regime?: string | null;
+  readonly archetype?: string | null;
+  readonly evidence?: readonly string[];
+  readonly at_level?: string | null;
+  readonly p_win_shadow?: number | null;
   readonly room_pts?: number | null;
   readonly next_level?: { readonly price: number; readonly sources: readonly string[] } | null;
 }

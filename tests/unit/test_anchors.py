@@ -128,3 +128,17 @@ def test_entries_only_at_a_key_level_of_the_right_role() -> None:
     assert at_key_level(v, 25750.0, "CE") is None  # mid-range: a random price, no entry (2026-12-04 11:31)
     assert at_key_level(v, 25590.0, "PE") is None  # a PE needs a resistance
     assert at_key_level(v, 25893.0, "PE") is not None
+
+
+def test_a_reversal_stands_at_the_level_it_defends() -> None:
+    """2026-12-04 10:07: the sweep of 25,582 reclaimed, BUY 25600 CE entered ~25 pts above the swept level."""
+    from agents.plans import at_key_level
+
+    v = {"key_levels": [{"price": 25582, "low": 25579, "high": 25585, "role": "SUPPORT",
+                         "sources": ["today low", "untouched low 11-27"]}]}  # fmt: skip
+    got = at_key_level(v, 25607.0, "CE", defended=25582.0, max_dist=40.0)
+    assert got is not None
+    assert got.startswith("defends key support 25582")
+    assert at_key_level(v, 25607.0, "CE") is None  # price alone is 22 pts away
+    assert at_key_level(v, 25640.0, "CE", defended=25582.0, max_dist=40.0) is None  # beyond the stop allowance
+    assert at_key_level(v, 25607.0, "CE", defended=25700.0, max_dist=40.0) is None  # defends a non-level

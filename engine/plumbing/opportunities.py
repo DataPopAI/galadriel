@@ -238,6 +238,11 @@ class OpportunityTracker:
                 "exit_rule": p.get("exit_rule"), "lot": self.lot, "status": "OPEN", "mfe": 0.0, "mae": 0.0,
                 "room_pts": p.get("room_pts"), "next_level": p.get("next_level"),
                 "min_target_pts": p.get("min_target_pts"), "confirmation": confirm, "lots": lots,
+                # what the strategy arbitration and the learned layers read (and are refitted on)
+                "archetype": p.get("archetype"), "family": p.get("family"), "regime": p.get("regime"),
+                "evidence": p.get("evidence") or [], "vwap_z": p.get("vwap_z"), "level_score": p.get("level_score"),
+                "at_level": p.get("at_level"), "p_win_shadow": p.get("p_win"),
+                "weight_shadow": p.get("strategy_weight"),
                 "capital": self.capital,
             })  # fmt: skip
 

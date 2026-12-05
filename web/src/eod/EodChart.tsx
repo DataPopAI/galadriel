@@ -280,6 +280,19 @@ function SignalCard({
           ) : null}
         </tbody>
       </table>
+      {s.regime || (s.evidence && s.evidence.length > 0) ? (
+        <div className="why">
+          {s.regime
+            ? `Market: ${s.regime.replace("_", " ").toLowerCase()}${s.archetype ? ` · ${s.archetype.toLowerCase()} setup` : ""}. `
+            : ""}
+          {s.evidence && s.evidence.length > 0
+            ? `Independent evidence: ${s.evidence.join("; ")}.`
+            : ""}
+          {s.p_win_shadow !== undefined && s.p_win_shadow !== null
+            ? ` Model win probability (shadow until the PAPER month ends): ${String(Math.round(s.p_win_shadow * 100))}%.`
+            : ""}
+        </div>
+      ) : null}
       {s.confirmation || s.room_pts !== undefined ? (
         <div className="why">
           {s.confirmation ? <>Confirmed: {s.confirmation}. </> : null}

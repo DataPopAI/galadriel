@@ -37,7 +37,8 @@ def view(now: dt.datetime = NOW, bid: float = 100.0, ask: float = 101.0) -> dict
         for typ in ("CE", "PE"):
             sym = SYM if (k, typ) == (25500, "CE") else f"NSE:X{k}{typ}"
             rows.append({"strike": k, "type": typ, "symbol": sym, "ltp": 100.5, "bid": 99.0, "ask": 102.0,
-                         "oi": 1e6, "oi_change": 1e4, "iv": 14.0, "delta": 0.5 if typ == "CE" else -0.5})  # fmt: skip
+                         "oi": 1e6, "oi_change": 2e4 if typ == "PE" else 1e4, "iv": 14.0,
+                         "delta": 0.5 if typ == "CE" else -0.5})  # fmt: skip
     return {
         "live": {"ts": now.isoformat(), "price": 25530.0},
         # price stands at a key support (PDL + IB low) with room above: entries here are allowed

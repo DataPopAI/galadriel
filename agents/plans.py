@@ -18,6 +18,9 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * blocked as ``NOT_AT_KEY_LEVEL`` unless the futures price is within ``AT_LEVEL_PTS`` of a key support (a CE)
   or resistance (a PE) as the levels stand now (owner 2026-12-06 03:02: no entries at random price levels);
   ``at_level`` names the level and its evidence;
+* strategy arbitration (engine/strat/arbitration.py, owner 2026-12-06 03:28): the regime gate (REGIME_*), an
+  opposite-side strategy within 10 min (TWO_SIDED_MARKET) and no confirmation from another evidence family
+  (NO_INDEPENDENT_CONFIRMATION); ``archetype`` / ``family`` / ``regime`` / ``evidence`` are on every plan;
 * the nearest opposing key level (engine/ind/key_levels.py: a resistance above for a CE, a support below for a
   PE) and the room to it in index points; ``KEY_LEVEL_BEFORE_MIN_TARGET`` when that level stands before the
   strategy's minimum target (owner 2026-12-06: trade into room, not into a wall);
@@ -34,12 +37,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from agents.facts import near_atm_quotes
+from engine.strat.arbitration import ARCHETYPE, evidence, family_of, regime_block, two_sided
 from engine.strat.guards import Candidate, strategy_exit_plan
+from engine.strat.learned import Learned
 from engine.strat.registry import Registry
 
-__all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "at_key_level", "trade_plans"]
+__all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "at_key_level", "key_level_at", "trade_plans"]
 
 CANDIDATE_MAX_AGE_SEC = 600.0
+LEARNED = Learned()
 STOP_BUFFER_PTS = 5.0
 STOP_MAX_MULT = 2.0  # the invalidation may be at most this × the strategy's minimum target from price …
 AT_LEVEL_PTS = 8.0  # the entry must be within this of a key support (CE) / resistance (PE)
@@ -158,22 +164,86 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):
             plan["blocked"] = "REWARD_RISK_BELOW_MIN_RR"
         _room(plan, view, fut, up, min_t)
-        plan["at_level"] = at_key_level(view, fut, side)
+        hit = key_level_at(view, fut, side, level, max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t))
+        plan["at_level"] = None if hit is None else hit[0]
+        plan["level_score"] = None if hit is None else hit[1].get("score")
         if not plan.get("blocked") and plan["at_level"] is None:
             plan["blocked"] = "NOT_AT_KEY_LEVEL"
+        _arbitrate(plan, c, e, reg, view, now, float(cfg.exe.RESPONSIVE_MIN_Z))
         if not plan.get("blocked") and plan.get("room_pts") is not None and plan["room_pts"] < min_t:
             plan["blocked"] = "KEY_LEVEL_BEFORE_MIN_TARGET"
+        # D / E (engine/strat/learned.py): shadow values until the PAPER month ends, then they gate
+        p, w, why = LEARNED.score(plan, now.date())
+        plan.update(p_win=None if p is None else round(p, 3), strategy_weight=w,
+                    learned_active=LEARNED.active(now.date()))  # fmt: skip
+        if not plan.get("blocked") and why is not None:
+            plan["blocked"] = why
         plans.append(plan)
     return plans
 
 
-def at_key_level(view: Mapping[str, Any], fut: float, side: str) -> str | None:
-    """The key support (CE) / resistance (PE) price stands at now, with its evidence; None when none."""
+def _arbitrate(  # noqa: PLR0917
+    plan: dict[str, Any],
+    c: Mapping[str, Any],
+    e: Any,
+    reg: Registry,
+    view: Mapping[str, Any],
+    now: dt.datetime,
+    min_z: float,
+) -> None:
+    """Strategy arbitration (engine/strat/arbitration.py): regime gate, independent confirmation, two-sided
+    market. Fields are always filled (the Execution agent and the meta model read them); the first failing
+    rule blocks the plan."""
+    sid, side = str(plan["strategy"]), str(plan["side"])
+    fam = family_of(sid, e.raw.get("family"))
+    arch = ARCHETYPE.get(sid, "UNCLASSIFIED")
+    regime = str((((view.get("ind_live") or {}).get("auction") or {}).get("auction_state")) or "UNDEFINED")
+    agreeing = [(a, family_of(a, reg.get(a).raw.get("family"))) for a in c.get("agreeing") or []
+                if a != sid and a in reg.entries]  # fmt: skip
+    ev = evidence(side, fam, agreeing, view)
+    both = two_sided((view.get("strategies") or {}).get("fired") or [], side, now)
+    vz = _f(((view.get("ind_live") or {}).get("vwap") or {}).get("z_at_snapshot"))
+    plan.update(archetype=arch, family=fam, regime=regime, evidence=ev, two_sided=both, vwap_z=vz)
+    if plan.get("blocked"):
+        return
+    rb = regime_block(arch, side, regime, vz, min_z)
+    if rb is not None:
+        plan["blocked"] = rb
+    elif both is not None:
+        plan["blocked"] = "TWO_SIDED_MARKET"
+    elif not ev:
+        plan["blocked"] = "NO_INDEPENDENT_CONFIRMATION"
+
+
+def at_key_level(
+    view: Mapping[str, Any], fut: float, side: str, defended: float | None = None, max_dist: float | None = None
+) -> str | None:
+    """The key support (CE) / resistance (PE) the trade stands at, with its evidence; None when none."""
+    hit = key_level_at(view, fut, side, defended, max_dist)
+    return None if hit is None else hit[0]
+
+
+def key_level_at(
+    view: Mapping[str, Any], fut: float, side: str, defended: float | None = None, max_dist: float | None = None
+) -> tuple[str, Mapping[str, Any]] | None:
+    """(description, level). Either price itself is within ``AT_LEVEL_PTS`` of the level, or — a reversal
+    (sweep, trap, failed break) — the level the strategy defends (its invalidation sits just beyond it) is that
+    key level and price is still within the stop allowance (``max_dist``) of it: a sweep reclaim enters after
+    price is back above the swept level, never at it (2026-12-04 10:07, BUY 25600 CE, +₹6,081/lot)."""
     role = "SUPPORT" if side == "CE" else "RESISTANCE"
+    up = 1.0 if side == "CE" else -1.0
     for lv in view.get("key_levels") or []:
-        if lv.get("role") == role and float(lv["low"]) - AT_LEVEL_PTS <= fut <= float(lv["high"]) + AT_LEVEL_PTS:
-            src = " + ".join(list(lv.get("sources") or [])[:3])
-            return f"at key {role.lower()} {float(lv['price']):.0f} ({src})"
+        if lv.get("role") != role:
+            continue
+        lo, hi = float(lv["low"]) - AT_LEVEL_PTS, float(lv["high"]) + AT_LEVEL_PTS
+        src = " + ".join(list(lv.get("sources") or [])[:3])
+        if lo <= fut <= hi:
+            return f"at key {role.lower()} {float(lv['price']):.0f} ({src})", lv
+        if defended is not None and max_dist is not None and lo <= defended <= hi:
+            dist = (fut - defended) * up
+            if 0 < dist <= max_dist:
+                return (f"defends key {role.lower()} {float(lv['price']):.0f} ({src}); price {dist:.0f} pts "
+                        f"{'above' if up > 0 else 'below'} it"), lv  # fmt: skip
     return None
 
 

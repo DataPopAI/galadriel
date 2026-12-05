@@ -1,0 +1,64 @@
+"""Strategy arbitration (owner 2026-12-06): regime gate, independent confirmation, two-sided market."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from engine.plumbing.clock import IST
+from engine.strat.arbitration import ARCHETYPE, evidence, family_of, regime_block, two_sided
+
+NOW = dt.datetime(2026, 12, 4, 11, 31, tzinfo=IST)
+
+
+def test_regime_gate() -> None:
+    assert regime_block("CONTINUATION", "CE", "BALANCE") == "REGIME_BALANCE_NO_CONTINUATION"
+    assert regime_block("REVERSAL", "PE", "BALANCE") is None
+    assert regime_block("REVERSAL", "PE", "IMBALANCE_UP") == "REGIME_TREND_UP_NO_PE"
+    assert regime_block("CONTINUATION", "CE", "IMBALANCE_UP") is None
+    assert regime_block("MAGNET", "CE", "IMBALANCE_DOWN") == "REGIME_TREND_DOWN_NO_CE"
+    assert regime_block("CONTINUATION", "PE", "UNDEFINED") is None
+    # a reversal may fade a trend only when price is stretched from VWAP (Execution §3.A.1b)
+    assert regime_block("REVERSAL", "CE", "IMBALANCE_DOWN", vwap_z=-2.6) is None
+    assert regime_block("REVERSAL", "CE", "IMBALANCE_DOWN", vwap_z=-1.2) == "REGIME_TREND_DOWN_NO_CE"
+    assert regime_block("CONTINUATION", "CE", "IMBALANCE_DOWN", vwap_z=-3.0) == "REGIME_TREND_DOWN_NO_CE"
+
+
+def test_every_entry_strategy_has_an_archetype_and_a_family() -> None:
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(15.0, 15.0)
+    for e in reg.entry_capable():
+        assert e.id in ARCHETYPE, e.id
+        assert family_of(e.id, e.raw.get("family")) in {"order_flow", "profile", "price", "options", "time"}
+
+
+def test_same_family_agreement_is_one_vote() -> None:
+    # 2026-12-04 11:31: sweep_reversal + vp_value_area_acceptance — different families, so that one counts;
+    # two order-flow setups agreeing do not confirm each other
+    assert evidence("CE", "order_flow", [("trapped_reversal", "order_flow")], {}) == []
+    assert evidence("CE", "order_flow", [("vp_value_area_acceptance", "profile")], {}) == [
+        "vp_value_area_acceptance (profile)"
+    ]
+
+
+def test_measured_evidence_from_other_families() -> None:
+    view = {
+        "orderbook": {"cvd": {"slope": 250.0}},
+        "options": {"desk": {"atm_strike": 25800}, "rows": [
+            {"strike": 25750, "type": "PE", "oi_change": 90000}, {"strike": 25800, "type": "CE", "oi_change": 20000},
+            *({"strike": k, "type": "CE", "oi_change": 0} for k in (25850, 25900, 25950)),
+            {"strike": 26200, "type": "CE", "oi_change": 900000}]},  # far from ATM: ignored
+    }  # fmt: skip
+    ev = evidence("CE", "profile", [], view)
+    assert any(e.startswith("order flow: CVD slope +250") for e in ev)
+    assert any(e.startswith("options: put writers adding") for e in ev)
+    assert not any(e.startswith("order flow") for e in evidence("CE", "order_flow", [], view))  # own family
+    assert evidence("PE", "profile", [], view) == []  # both point up: nothing confirms a PE
+
+
+def test_two_sided_market() -> None:
+    fired = [{"ts": "2026-12-04T11:25:00+05:30", "strategy": "sweep_reversal", "dir": "PE"},
+             {"ts": "2026-12-04T11:30:00+05:30", "strategy": "vp_lvn_traversal", "dir": "CE"}]  # fmt: skip
+    assert two_sided(fired, "CE", NOW) == "sweep_reversal fired PE 6 min ago"
+    assert two_sided(fired, "PE", NOW) == "vp_lvn_traversal fired CE 1 min ago"
+    assert two_sided(fired, "CE", NOW + dt.timedelta(minutes=10)) is None
