@@ -40,7 +40,7 @@ from typing import Any
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
 
-__all__ = ["OpportunityTracker", "read_signals", "signals_path", "write_signals"]
+__all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_signals"]
 
 QUOTE_MAX_AGE_SEC = 10.0
 MAX_PER_DAY = 6
@@ -55,21 +55,35 @@ def signals_path(day: str) -> Path:
     return p / f"{day}.json"
 
 
-def write_signals(day: str, items: list[dict[str, Any]]) -> None:
+def write_signals(day: str, items: list[dict[str, Any]], source: str = "LIVE_SIM") -> None:
+    """``source``: REPLAY (a replay of a recorded day through the system — its simulated trades are the chart's
+    trade tags for that day) or LIVE_SIM (the live view's own simulation alongside real trading — kept for
+    analysis, never drawn: live days show only the trades actually entered and exited)."""
     p = signals_path(day)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, default=str))
+    tmp.write_text(json.dumps([{**o, "source": source} for o in items], default=str))
     os.chmod(tmp, 0o644)
     os.replace(tmp, p)
 
 
 def read_signals(day: str) -> list[dict[str, Any]]:
-    """The session's opportunities (live view at the close, or a replay) + the agents' actual PAPER trades."""
+    """Everything recorded for the day: simulated opportunities (REPLAY or LIVE_SIM) + actual trades (TAKEN).
+    Files written before sources were recorded came from replays."""
     try:
-        items = list(json.loads(signals_path(day).read_text()))
+        items = [{"source": "REPLAY", **o} for o in json.loads(signals_path(day).read_text())]
     except (OSError, ValueError):
         items = []
     return items + taken_trades(day)
+
+
+def trade_tags(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the chart tags (owner 2026-12-06 02:27): only trades entered (and exited). A day replayed through
+    the system shows the replay's trades; every other day shows the trades actually taken (PAPER or LIVE).
+    Signals that never became trades are never drawn."""
+    replay = [o for o in items if o.get("kind") == "SIGNAL" and o.get("source") == "REPLAY"]
+    if replay:
+        return replay
+    return [o for o in items if o.get("kind") == "TAKEN"]
 
 
 def taken_trades(day: str) -> list[dict[str, Any]]:
@@ -92,7 +106,7 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
             open_ = {"kind": "TAKEN", "ts": r["ts"], "side": r.get("side"), "strike": r.get("strike"),
                      "symbol": r.get("symbol"), "entry_premium": r.get("entry"), "stop_premium": r.get("stop"),
                      "target_premium": r.get("target"), "strategy": r.get("strategy"), "lots": r.get("lots"),
-                     "reason": r.get("thesis") or "", "status": "OPEN"}  # fmt: skip
+                     "reason": r.get("thesis") or "", "status": "OPEN", "mode": r.get("mode") or "PAPER"}  # fmt: skip
             out.append(open_)
         elif r.get("event") == "FILL_SELL" and open_ is not None:
             open_.update(status=r.get("reason"), exit_ts=r.get("closed") or r.get("ts"), exit_premium=r.get("exit"),

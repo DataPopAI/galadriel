@@ -128,6 +128,9 @@ export interface Signal {
   readonly pnl_per_lot?: number | null;
   readonly pnl?: number | null;
   readonly confirmation?: string | null;
+  readonly exit_ts?: string | null;
+  readonly source?: string;
+  readonly mode?: string;
   readonly room_pts?: number | null;
   readonly next_level?: { readonly price: number; readonly sources: readonly string[] } | null;
 }

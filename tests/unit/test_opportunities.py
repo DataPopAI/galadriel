@@ -120,3 +120,14 @@ def test_repeat_stale_and_unconfirmed_signals_are_not_opportunities(tr: Any) -> 
     assert [o["signal_ts"] for o in t.items] == ["a", "e"]
     assert t.items[1]["confirmation"].startswith("at key support 25788")
     assert t.rejected == {"COOLDOWN_SAME_SETUP": 1, "TRIGGER_NOT_FRESH": 1, "UNCONFIRMED": 1}
+
+
+def test_tags_are_trades_only_replay_days_show_the_replay() -> None:
+    from engine.plumbing.opportunities import trade_tags
+
+    sim = {"kind": "SIGNAL", "source": "LIVE_SIM", "ts": "a"}
+    rep = {"kind": "SIGNAL", "source": "REPLAY", "ts": "b"}
+    taken = {"kind": "TAKEN", "ts": "c"}
+    assert trade_tags([sim, taken]) == [taken]  # a live day: only what was really traded
+    assert trade_tags([sim]) == []  # no trade, no tag
+    assert trade_tags([rep, taken]) == [rep]  # a replayed day: the replay's trades

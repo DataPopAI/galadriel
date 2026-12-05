@@ -216,7 +216,9 @@ function SignalCard({
         ×
       </button>
       <b>
-        {s.kind === "TAKEN" ? "TAKEN (AI agent, PAPER) · " : ""}
+        {s.kind === "TAKEN"
+          ? `TAKEN (AI agent, ${s.mode ?? "PAPER"}) · `
+          : "REPLAY TRADE · "}
         {buy ? "BUY" : "SELL"} · buy NIFTY {String(s.strike ?? "—")}{" "}
         {s.side} at {rupees(s.entry_premium)}
       </b>
@@ -287,11 +289,13 @@ function SignalCard({
       </div>
       {s.kind === "SIGNAL" ? (
         <div className="muted small">
-          Every code entry gate passed: fresh trigger, confirmed by a second
-          strategy or a key level, no key level before the minimum target,
-          liquid strike in the delta band, spread ≤ 2.5%, reward/risk ≥ 1.5,
-          fresh quote, entry window, no open position, not a repeat within 15
-          min. Live, the AI Execution agent makes the final call.
+          A trade the system took when this recorded day was replayed through
+          it, managed by the risk code&apos;s exits (before costs). Every entry
+          gate passed: fresh trigger, confirmed by a second strategy or a key
+          level, no key level before the minimum target, liquid strike in the
+          delta band, spread ≤ 2.5%, reward/risk ≥ 1.5, fresh quote, entry
+          window, no open position, not a repeat within 15 min. On live days
+          the tags are the trades actually taken.
         </div>
       ) : null}
     </div>
@@ -1066,10 +1070,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "key support / resistance: previous-day and today's volume profile, swing pivots and option-OI walls merged; strongest 3 each side",
                 ],
                 [
-                  "Signals",
+                  "Trades",
                   sigOn,
                   setSigOn,
-                  "Buy / Sell tags where every entry gate passed (click a tag for the strike and the reason)",
+                  "entry and exit tags of the trades taken (a replayed day: the replay's trades); click a tag for the strike, the reason and the result",
                 ],
                 [
                   "Volume bubbles",
@@ -1265,13 +1269,22 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       }}
                     />
                     <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
-                    <text x={6} y={top - 2} className="sr-label">
+                    {/* resistance labels above their band, support labels below: two levels either side of
+                        price never print over each other; the 3 strongest sources, the rest counted */}
+                    <text
+                      x={6}
+                      y={res ? top - 3 : top + h + 10}
+                      className="sr-label"
+                    >
                       {res ? "R" : "S"}
                       {String(z.rank)}{" "}
                       {z.price.toLocaleString("en-IN", {
                         maximumFractionDigits: 0,
                       })}{" "}
-                      · {z.sources.join(" + ")}
+                      · {z.sources.slice(0, 3).join(" + ")}
+                      {z.sources.length > 3
+                        ? ` +${String(z.sources.length - 3)} more`
+                        : ""}
                     </text>
                     <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)}${z.area_low !== undefined && (z.area_low < z.low || (z.area_high ?? z.high) > z.high) ? ` (area ${z.area_low.toFixed(0)}–${(z.area_high ?? z.high).toFixed(0)})` : ""} · score ${z.score.toFixed(1)} · ${z.sources.join(", ")}`}</title>
                   </g>
@@ -1397,40 +1410,91 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 : null}
               {sigOn
                 ? (eod.signals ?? []).map((sg) => {
-                    const i = tIndex.get(minuteKey(sg.ts));
-                    if (i === undefined || i < i0 || i >= i1) return null;
-                    const b = bars[i];
-                    if (!b) return null;
+                    // a trade: its entry tag, and its exit tag with the result once closed (owner 2026-12-06:
+                    // tags only for trades entered and exited)
+                    const ie = tIndex.get(minuteKey(sg.ts));
+                    const ix =
+                      sg.exit_ts !== undefined && sg.exit_ts !== null
+                        ? tIndex.get(minuteKey(sg.exit_ts))
+                        : undefined;
+                    const be = ie === undefined ? undefined : bars[ie];
+                    const bx = ix === undefined ? undefined : bars[ix];
                     const buy = sg.side === "CE";
-                    const ty = buy ? y(b.l) + 8 : y(b.h) - 24;
-                    const label = `${sg.kind === "TAKEN" ? "TAKEN " : ""}${buy ? "BUY" : "SELL"}`;
-                    const wTag = 8 + label.length * 6.4;
-                    return (
-                      <g
-                        key={`sig${sg.kind}${sg.ts}`}
-                        className={`sig-tag ${buy ? "buy" : "sell"}${sg.kind === "TAKEN" ? " taken" : ""}`}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          setPicked(sg);
-                        }}
-                      >
+                    const pnl = sg.pnl_per_lot ?? sg.pnl ?? null;
+                    const tag = (
+                      i: number,
+                      yTop: number,
+                      label: string,
+                      cls: string,
+                      anchorY: number,
+                    ): React.JSX.Element | null => {
+                      if (i < i0 || i >= i1) return null;
+                      const wTag = 8 + label.length * 6.2;
+                      return (
+                        <g
+                          key={`${cls}${sg.ts}`}
+                          className={`sig-tag ${cls}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setPicked(sg);
+                          }}
+                        >
+                          <line
+                            x1={x(i)}
+                            x2={x(i)}
+                            y1={anchorY}
+                            y2={yTop < anchorY ? yTop + 16 : yTop}
+                          />
+                          <rect
+                            x={x(i) - wTag / 2}
+                            y={yTop}
+                            width={wTag}
+                            height={16}
+                            rx={8}
+                          />
+                          <text x={x(i)} y={yTop + 12} textAnchor="middle">
+                            {label}
+                          </text>
+                          <title>{`${label} · ${String(sg.strike ?? "")} ${sg.side} — click for details`}</title>
+                        </g>
+                      );
+                    };
+                    const entry =
+                      be && ie !== undefined
+                        ? tag(
+                            ie,
+                            buy ? y(be.l) + 8 : y(be.h) - 24,
+                            `${buy ? "BUY" : "SELL"} ${sg.side}`,
+                            buy ? "buy" : "sell",
+                            buy ? y(be.l) + 1 : y(be.h) - 1,
+                          )
+                        : null;
+                    const exit =
+                      bx && ix !== undefined
+                        ? tag(
+                            ix,
+                            buy ? y(bx.h) - 24 : y(bx.l) + 8,
+                            `EXIT ${pnl === null ? "" : `${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
+                            `exit ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
+                            buy ? y(bx.h) - 1 : y(bx.l) + 1,
+                          )
+                        : null;
+                    const link =
+                      be && bx && ie !== undefined && ix !== undefined ? (
                         <line
-                          x1={x(i)}
-                          x2={x(i)}
-                          y1={buy ? y(b.l) + 1 : y(b.h) - 1}
-                          y2={buy ? ty : ty + 16}
+                          key={`lk${sg.ts}`}
+                          className="sig-link"
+                          x1={x(ie)}
+                          y1={buy ? y(be.l) + 8 : y(be.h) - 8}
+                          x2={x(ix)}
+                          y2={buy ? y(bx.h) - 8 : y(bx.l) + 8}
                         />
-                        <rect
-                          x={x(i) - wTag / 2}
-                          y={ty}
-                          width={wTag}
-                          height={16}
-                          rx={8}
-                        />
-                        <text x={x(i)} y={ty + 12} textAnchor="middle">
-                          {label}
-                        </text>
-                        <title>{`${label} ${String(sg.strike ?? "")} ${sg.side} — click for details`}</title>
+                      ) : null;
+                    return (
+                      <g key={`trade${sg.ts}`}>
+                        {link}
+                        {entry}
+                        {exit}
                       </g>
                     );
                   })
@@ -1711,9 +1775,21 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           {eod.options.snapshot_ts ? ", option-OI walls" : ""}; grey = low-volume
           gaps price crosses fast. Profiles: outline = week, faint = previous
           day, solid = today.
-          {eod.signals_summary
-            ? ` Signals today: ${String(eod.signals_summary.opportunities)} (${String(eod.signals_summary.wins)} won of ${String(eod.signals_summary.closed)} closed, ${eod.signals_summary.pnl_per_lot >= 0 ? "+" : ""}₹${eod.signals_summary.pnl_per_lot.toLocaleString("en-IN")} per lot before costs).`
-            : ""}
+          {(() => {
+            const tr = eod.signals ?? [];
+            if (tr.length === 0) return " No trades this session.";
+            const closed = tr.filter((t) => t.exit_ts);
+            const pl = closed.reduce(
+              (a, t) => a + (t.pnl_per_lot ?? t.pnl ?? 0),
+              0,
+            );
+            const won = closed.filter((t) => (t.pnl_per_lot ?? t.pnl ?? 0) > 0);
+            const src =
+              tr[0]?.kind === "TAKEN"
+                ? "trades taken"
+                : "trades the system took in the replay";
+            return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} per lot${tr[0]?.kind === "TAKEN" ? "" : " before costs"}).`;
+          })()}
         </div>
       </div>
     </div>

@@ -1014,7 +1014,7 @@ def run(
     _write({"ts": end.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
             "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
-    write_signals(today.isoformat(), list(lv.opps.items))
+    write_signals(today.isoformat(), list(lv.opps.items), "REPLAY" if check_only else "LIVE_SIM")
     log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
     if check_only:  # smoke test: how long a restart takes to save / resume today's full state
         t0 = time.monotonic()

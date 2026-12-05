@@ -387,7 +387,7 @@ def finish_body(body: dict[str, Any]) -> None:
     (one list replacing zones + S/R), and the session's trade opportunities (live: from the live view; an
     archived session: the file the live view or a replay wrote)."""
     from engine.ind.key_levels import fast_zones, key_levels  # noqa: PLC0415
-    from engine.plumbing.opportunities import read_signals, taken_trades  # noqa: PLC0415
+    from engine.plumbing.opportunities import read_signals, taken_trades, trade_tags  # noqa: PLC0415
 
     if "key_levels" not in body:  # the live view computes its own; an archived session here
         try:
@@ -399,10 +399,11 @@ def finish_body(body: dict[str, Any]) -> None:
     ctx = body.pop("level_context", None) or {}
     body.setdefault("profile_week", ctx.get("week_profile") or [])
     day = (body.get("session") or {}).get("date")
-    if "signals" in body:  # the live view's own + the agents' actual PAPER trades today
-        body["signals"] = list(body["signals"]) + (taken_trades(str(day)) if day else [])
+    if "signals" in body:  # live: the live view's simulation is analysis only; tags = trades actually taken
+        body["signals_sim"] = body.pop("signals")
+        body["signals"] = trade_tags(taken_trades(str(day)) if day else [])
     else:
-        body["signals"] = read_signals(str(day)) if day else []
+        body["signals"] = trade_tags(read_signals(str(day)) if day else [])
 
 
 SETTINGS_KEYS = {
