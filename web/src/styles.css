@@ -150,6 +150,9 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .eod-chart .sr.sup rect { fill: #34d399; } .eod-chart .sr.sup line { stroke: #34d399; }
 .eod-chart .sr.res rect { fill: #f472b6; } .eod-chart .sr.res line { stroke: #f472b6; }
 .eod-chart .sr-label { font-size: 9.5px; fill: #e2e8f0; }
+.eod-chart .fast-zone rect { fill: #94a3b8; opacity: .10; }
+.eod-chart .fast-zone text { font-size: 9px; fill: #94a3b8; }
+.eod-chart .prof.week { fill: none; stroke: #64748b; stroke-width: .8; opacity: .8; }
 /* Buy / Sell opportunity tags (owner 2026-12-06): click for the strike and the reason */
 .eod-chart .sig-tag { cursor: pointer; }
 .eod-chart .sig-tag rect { stroke-width: 1.2; }

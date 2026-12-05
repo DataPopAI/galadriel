@@ -270,6 +270,10 @@ export interface Eod {
   readonly sr?: readonly SrZone[];
   /** The chart's support / resistance (engine/ind/key_levels.py): ≤ 3 a side, strongest first by rank. */
   readonly key_levels?: readonly KeyLevel[];
+  /** Low-volume nodes near price (previous day, week composite, today): price tends to move fast through them. */
+  readonly fast_zones?: readonly { low: number; high: number; sources: readonly string[] }[];
+  /** Weekly composite volume profile [price low, volume]: the previous calendar week's Monday → yesterday. */
+  readonly profile_week?: readonly (readonly [number, number])[];
   /** Buy / Sell tags (engine/plumbing/opportunities.py) and the AI agent's actual PAPER trades (TAKEN). */
   readonly signals?: readonly Signal[];
   readonly signals_summary?: {

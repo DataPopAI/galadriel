@@ -118,14 +118,19 @@ def _indicators(v: Mapping[str, Any]) -> dict[str, Any]:
     il = v.get("ind_live") or {}
     bars = list(v.get("bars") or [])
     last = _f((v.get("live") or {}).get("price"))
-    sr = sorted(v.get("sr") or [], key=lambda z: abs(float(z.get("price") or 0) - (last or 0)))[:6]
-    lv = [{k: z.get(k) for k in ("low", "high", "role", "strength", "class")} for z in (v.get("levels") or [])[:8]]
+    # one key support / resistance list (engine/ind/key_levels.py): previous-day / weekly-composite / today's
+    # profile, PDH/PDL/PDC, previous week / month, IB, untouched swing extremes, anchored VWAPs, order blocks,
+    # OI walls — merged and scored; ≤ 3 a side. Low-volume nodes are where price moves fast, not levels.
+    kl = [{"price": z.get("price"), "low": z.get("low"), "high": z.get("high"), "role": z.get("role"),
+           "rank": z.get("rank"), "score": z.get("score"), "sources": list(z.get("sources") or [])[:5],
+           "dist": None if last is None else round(float(z["price"]) - last, 1)}
+          for z in v.get("key_levels") or []]  # fmt: skip
     return {
         "last": last, "today": v.get("indicators"), "vwap": il.get("vwap"), "auction": il.get("auction"),
         "profile_vs_prior": il.get("profile_vs_prior"), "registry": il.get("registry"),
         "bars_1m": _one_min(bars, 6), "bars_5m": five_min_bars(bars),
-        "sr": [{k: z.get(k) for k in ("price", "low", "high", "role", "touches", "strength")} for z in sr],
-        "levels": lv,
+        "key_levels": kl,
+        "fast_zones": [{"low": z.get("low"), "high": z.get("high")} for z in v.get("fast_zones") or []],
         "previous": [{k: p.get(k) for k in ("session_date", "high", "low", "close", "poc", "vah", "val")}
                      for p in (v.get("previous") or [])[:2]],
     }  # fmt: skip

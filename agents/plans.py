@@ -13,6 +13,9 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * stop premium ≈ ask − |delta| × points to the invalidation, clamped to 5 % … opt.PREMIUM_STOP_PCT below
   the ask (the risk code's range); target premium ≈ ask + |delta| × max(min_target_pts, points to target);
 * blocked when the spread is over opt.SPREAD_HARD_MAX or reward/risk is under risk.MIN_RR;
+* the nearest opposing key level (engine/ind/key_levels.py: a resistance above for a CE, a support below for a
+  PE) and the room to it in index points; ``KEY_LEVEL_BEFORE_MIN_TARGET`` when that level stands before the
+  strategy's minimum target (owner 2026-12-06: trade into room, not into a wall);
 * reward/risk on premium, and the minimum-target premium that counts as "paid" for the time stop.
 
 Delta-only estimates (gamma helps a long option, theta hurts it): they are starting points the agent may
@@ -141,5 +144,27 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             plan["blocked"] = "SPREAD_TOO_WIDE"
         elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):
             plan["blocked"] = "REWARD_RISK_BELOW_MIN_RR"
+        _room(plan, view, fut, up, min_t)
+        if not plan.get("blocked") and plan.get("room_pts") is not None and plan["room_pts"] < min_t:
+            plan["blocked"] = "KEY_LEVEL_BEFORE_MIN_TARGET"
         plans.append(plan)
     return plans
+
+
+def _room(plan: dict[str, Any], view: Mapping[str, Any], fut: float, up: float, min_t: float) -> None:
+    """The nearest key level against the trade and the points to its near edge."""
+    role = "RESISTANCE" if up > 0 else "SUPPORT"
+    ahead = []
+    for lv in view.get("key_levels") or []:
+        if lv.get("role") != role:
+            continue
+        edge = float(lv["low"]) if up > 0 else float(lv["high"])
+        d = (edge - fut) * up
+        if d > 0:
+            ahead.append((d, lv))
+    if not ahead:
+        plan.update(room_pts=None, next_level=None)
+        return
+    d, lv = min(ahead, key=lambda x: x[0])
+    plan.update(room_pts=round(d, 1), next_level={"price": lv["price"], "score": lv.get("score"),
+                                                  "sources": list(lv.get("sources") or [])[:4]})  # fmt: skip

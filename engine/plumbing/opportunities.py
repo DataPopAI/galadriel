@@ -7,7 +7,7 @@ applies before the AI Execution agent can enter passes at that moment:
    ``LiveView._evaluate``);
 2. a complete trade plan exists (``agents.plans.trade_plans``): a liquid trade-expiry strike in the strategy's
    delta band, spread ≤ opt.SPREAD_HARD_MAX, reward/risk ≥ risk.MIN_RR, price not already beyond the
-   invalidation;
+   invalidation, and no key support / resistance against the trade before its minimum target;
 3. the option quote it is priced from is ≤ ``QUOTE_MAX_AGE_SEC`` old (the risk code's live-quote rule);
 4. inside the entry window: not in the first exe.OPEN_BLACKOUT_MIN or the last risk.CLOSE_BLACKOUT_MIN, before
    exe.HARD_FLAT_TIME;
@@ -158,6 +158,8 @@ class OpportunityTracker:
                 "points_to_target": p["points_to_target"], "points_to_invalidation": p["points_to_invalidation"],
                 "agreeing": [a for a in p.get("agreeing") or [] if a != p["strategy"]], "why": why[:4],
                 "exit_rule": p.get("exit_rule"), "lot": self.lot, "status": "OPEN", "mfe": 0.0, "mae": 0.0,
+                "room_pts": p.get("room_pts"), "next_level": p.get("next_level"),
+                "min_target_pts": p.get("min_target_pts"),
             })  # fmt: skip
 
     def update(self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None]) -> None:

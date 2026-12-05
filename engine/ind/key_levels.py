@@ -1,28 +1,31 @@
-"""Key support / resistance for the chart (owner 2026-12-06): one list instead of "zones" + "S/R".
+"""Key support / resistance for the chart and the agents (owner 2026-12-06): one list, institutional method.
 
-The old chart drew two layers that answer the same question — where has the market shown it cares about a
-price? — from different evidence: *zones* merged volume-profile levels, naked POCs, unfinished auctions and
-magnets; *S/R* clustered swing pivots of 5-minute bars. Here every piece of evidence is a weighted vote at a
-price, votes within ``MERGE_PTS`` are one level, and only the strongest levels near price are kept:
+Every piece of evidence is a weighted vote at a price; votes within ``MERGE_PTS`` are one level whose score is
+the sum — agreement between independent methods is what makes a level important. Evidence is found by anchor
+and by state (``engine/ind/anchors.py``), never by counting back a fixed number of sessions:
 
-candidates (weight)
-  * previous session (volume profile of the previous day only): POC 3, high 3, low 3, VAH 2, VAL 2
-  * today: high 2, low 2 (once the session has a range), developing POC 2, VAH 1.5, VAL 1.5
-  * swing S/R zone (5-minute pivots, ``ind.SR_*``): 1 + 0.5 · (touches − 2), at most 3, × 0.8^(sessions since
-    its last touch)
-  * option-OI walls (trade expiry, futures terms = strike + basis): call wall (most CE OI above price) 2.5,
-    put wall (most PE OI below) 2.5
+  previous day        high 3, low 3, close 2, POC 3, VAH 2, VAL 2, high-volume node 1.5
+  weekly composite    POC 3, VAH 2, VAL 2, HVN 1.5   (previous calendar week's Monday → yesterday)
+  calendar anchors    previous week high / low 3, previous month high / low 3, this week's open 2
+  Initial Balance     high 2.5, low 2.5   (first 60 min, once complete)
+  today               high 2, low 2, POC 2, VAH 1.5, VAL 1.5, HVN 1
+  liquidity pools     untouched daily swing high / low 2.5   (kept until price trades through)
+  anchored VWAP       week open, last major swing high / low, scheduled events: 2 each
+  swing S/R           respected 5-minute pivot zone: 1 + 0.5 · (touches − 2) ≤ 3, × 0.8 per session since
+  order blocks        unbroken 5-minute order block 1 (least evidence of all; low weight until measured)
+  option-OI walls     call wall / put wall of the trade expiry (+ basis) 2.5
 
-merge: candidates sorted by price; a candidate joins the current level while within ``MERGE_PTS`` of the
-level's first price; the level's price is the weight-averaged price, its band the members' extent (at least
-± ``MIN_HALF_WIDTH``), its score the sum of the weights — agreement between independent methods is what
-makes a level important.
+merge: candidates sorted by price; one joins the current level while within ``MERGE_PTS`` of its first price;
+price = weight-averaged, band = the members' extent (≥ ± ``MIN_HALF_WIDTH``), score = Σ weights.
 
-select: role by the last price (below = SUPPORT, above = RESISTANCE); only levels within ``RANGE_MULT`` ×
-the mean daily range of the last 5 sessions (at least ``MIN_RANGE_PTS``); score ≥ ``MIN_SCORE``; strongest
-first, a level within ``MIN_SEP_PTS`` of a stronger one joins it (band widened, score and sources added);
-the ``MAX_PER_SIDE`` strongest per side. Display only: levels never generate, size or veto a trade. Every
-constant is provisional (OPEN_VALUES).
+select: role by the last price (below = SUPPORT, above = RESISTANCE); within ``RANGE_MULT`` × the mean daily
+range of the last 5 sessions (≥ ``MIN_RANGE_PTS``); score ≥ ``MIN_SCORE``; strongest first, a level within
+``MIN_SEP_PTS`` of a stronger one joins it; ≤ ``MAX_PER_SIDE`` a side. Low-volume nodes are returned apart
+(``fast_zones``): price moves through them; they are gaps, not support or resistance.
+
+Display and context only: levels never generate or size a trade; the opportunity gate uses them only to refuse
+a signal whose minimum target lies beyond an opposing level. Every constant is provisional (OPEN_VALUES); the
+weights are to be refit from each source's measured reaction rate after the PAPER month.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["MAX_PER_SIDE", "MERGE_PTS", "candidates", "key_levels", "merge"]
+__all__ = ["MAX_PER_SIDE", "MERGE_PTS", "candidates", "fast_zones", "key_levels", "merge"]
 
 MERGE_PTS = 10.0
 MIN_HALF_WIDTH = 2.5
@@ -42,10 +45,19 @@ MIN_SEP_PTS = 20.0  # two shown levels closer than this are one area to a trader
 RANGE_MULT = 1.0
 MIN_RANGE_PTS = 60.0
 RECENCY = 0.8
-W_PREV = {"poc": 3.0, "high": 3.0, "low": 3.0, "vah": 2.0, "val": 2.0}
-W_TODAY = {"high": 2.0, "low": 2.0, "poc": 2.0, "vah": 1.5, "val": 1.5}
+W_PREV = {"poc": 3.0, "high": 3.0, "low": 3.0, "vah": 2.0, "val": 2.0, "close": 2.0, "hvn": 1.5}
+W_WEEK = {"poc": 3.0, "vah": 2.0, "val": 2.0, "hvn": 1.5}
+W_TODAY = {"high": 2.0, "low": 2.0, "poc": 2.0, "vah": 1.5, "val": 1.5, "hvn": 1.0}
+W_CAL = {"pwh": 3.0, "pwl": 3.0, "pmh": 3.0, "pml": 3.0, "week_open": 2.0}
+W_IB = 2.5
+W_POOL = 2.5
+W_AVWAP = 2.0
+W_OB = 1.0
 W_WALL = 2.5
-LABEL = {"poc": "POC", "high": "high", "low": "low", "vah": "VAH", "val": "VAL"}
+LABEL = {"poc": "POC", "high": "high", "low": "low", "vah": "VAH", "val": "VAL", "close": "close", "hvn": "HVN"}
+CAL_LABEL = {"pwh": "prev-week high", "pwl": "prev-week low", "pmh": "prev-month high", "pml": "prev-month low",
+             "week_open": "week open"}  # fmt: skip
+MAX_FAST_PER_SIDE = 2
 
 
 def _f(x: Any) -> float | None:
@@ -66,8 +78,21 @@ def _sessions_ago(last_touch: Any, today: dt.date | None, dates: Sequence[dt.dat
     return 1 + sum(1 for x in dates if d < x < today)
 
 
+def _buckets(rows: Any) -> list[tuple[float, float]]:
+    out = []
+    for r in rows or []:
+        if isinstance(r, Mapping):
+            v = sum(float(r.get(k) or 0) for k in ("buy", "sell", "uncl", "vol"))
+            out.append((float(r["price"]), v))
+        else:
+            out.append((float(r[0]), float(r[1])))
+    return out
+
+
 def candidates(body: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every vote: {price, low, high, weight, source}."""
+    from engine.ind import anchors as an  # noqa: PLC0415
+
     out: list[dict[str, Any]] = []
 
     def add(p: float | None, w: float, src: str, lo: float | None = None, hi: float | None = None) -> None:
@@ -75,29 +100,94 @@ def candidates(body: Mapping[str, Any]) -> list[dict[str, Any]]:
             out.append({"price": p, "low": p if lo is None else lo, "high": p if hi is None else hi,
                         "weight": round(w, 3), "source": src})  # fmt: skip
 
+    ctx = body.get("level_context") or {}
     prev = list(body.get("previous") or [])
-    if prev:
-        for k, w in W_PREV.items():
-            add(_f(prev[0].get(k)), w, f"prev-day {LABEL[k]}")
     bars = list(body.get("bars") or [])
-    ind = body.get("indicators") or {}
-    if bars:
-        add(max(float(b["h"]) for b in bars), W_TODAY["high"], "today high")
-        add(min(float(b["l"]) for b in bars), W_TODAY["low"], "today low")
-    for k in ("poc", "vah", "val"):
-        add(_f(ind.get(k)), W_TODAY[k], f"today {LABEL[k]}")
     session = body.get("session") or {}
     try:
         today = dt.date.fromisoformat(str(session.get("date")))
     except ValueError:
         today = None
+    # previous day: its profile levels (archived indicators) and its OHLC
+    if prev:
+        for k in ("poc", "vah", "val", "high", "low", "close"):
+            add(_f(prev[0].get(k)), W_PREV[k], f"prev-day {LABEL[k]}")
+    pst = an.profile_stats(_buckets(body.get("profile_prev")))
+    for h in pst.get("hvn", []):
+        add(h, W_PREV["hvn"], "prev-day HVN")
+    # weekly composite profile
+    wst = an.profile_stats(_buckets(ctx.get("week_profile")))
+    for k in ("poc", "vah", "val"):
+        add(_f(wst.get(k)), W_WEEK[k], f"week {LABEL[k]}")
+    for h in wst.get("hvn", []):
+        add(h, W_WEEK["hvn"], "week HVN")
+    # calendar anchors
+    if today is not None and ctx.get("daily"):
+        cal = an.calendar_anchors(ctx["daily"], today, float(bars[0]["o"]) if bars else None)
+        for k, w in W_CAL.items():
+            add(_f(cal.get(k)), w, CAL_LABEL[k])
+    # today
+    ind = body.get("indicators") or {}
+    hi_t = max(float(b["h"]) for b in bars) if bars else None
+    lo_t = min(float(b["l"]) for b in bars) if bars else None
+    add(hi_t, W_TODAY["high"], "today high")
+    add(lo_t, W_TODAY["low"], "today low")
+    for k in ("poc", "vah", "val"):
+        add(_f(ind.get(k)), W_TODAY[k], f"today {LABEL[k]}")
+    tst = an.profile_stats(_buckets(body.get("profile")))
+    for h in tst.get("hvn", []):
+        add(h, W_TODAY["hvn"], "today HVN")
+    ib = an.initial_balance(bars)
+    if ib is not None:
+        add(ib[0], W_IB, "IB high")
+        add(ib[1], W_IB, "IB low")
+    # liquidity pools: untouched daily swing extremes
+    for lp in an.liquidity_pools(ctx.get("daily") or [], hi_t, lo_t):
+        add(float(lp["price"]), W_POOL, f"untouched {lp['kind'].lower()} {lp['date'][5:]}")
+    # anchored VWAPs
+    for name, v in an.avwaps(ctx.get("avwap_base") or {}, bars, ctx.get("events_today") or {}).items():
+        add(v, W_AVWAP, name)
+    # respected intraday swing zones
     dates = sorted({dt.date.fromisoformat(str(r["session_date"])[:10]) for r in prev if r.get("session_date")})
     for z in body.get("sr") or []:
         t = int(z.get("touches") or 0)
         w = min(3.0, 1.0 + 0.5 * max(0, t - 2)) * RECENCY ** _sessions_ago(z.get("last_touch"), today, dates)
         add(_f(z.get("price")), w, f"swing S/R ×{t}", _f(z.get("low")), _f(z.get("high")))
+    # order blocks on 5-minute bars (history + today)
+    hist = [b for b in body.get("history") or [] if b.get("o") is not None]
+    for ob in an.order_blocks(an.five_min([*hist, *bars])):
+        mid = (ob["low"] + ob["high"]) / 2
+        add(mid, W_OB, f"{ob['kind'].lower()} order block", ob["low"], ob["high"])
     out.extend(_walls(body))
     return out
+
+
+def fast_zones(body: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Low-volume nodes (previous day, week composite, today) near price: ≤ 2 a side, nearest first."""
+    from engine.ind import anchors as an  # noqa: PLC0415
+
+    bars = list(body.get("bars") or [])
+    if not bars:
+        return []
+    last = float(bars[-1]["c"])
+    reach = _day_range(body)
+    zs: list[tuple[float, float, str]] = []
+    for src, rows in (("prev-day", body.get("profile_prev")), ("week", (body.get("level_context") or {}).get(
+            "week_profile")), ("today", body.get("profile"))):  # fmt: skip
+        for lo, hi in an.profile_stats(_buckets(rows)).get("lvn", []):
+            zs.append((lo, hi, src))
+    zs.sort()
+    merged: list[dict[str, Any]] = []
+    for lo, hi, src in zs:
+        if merged and lo <= merged[-1]["high"]:
+            merged[-1]["high"] = max(merged[-1]["high"], hi)
+            merged[-1]["sources"].append(src)
+        else:
+            merged.append({"low": lo, "high": hi, "sources": [src]})
+    near = [z for z in merged if abs((z["low"] + z["high"]) / 2 - last) <= reach]
+    above = sorted((z for z in near if z["low"] > last), key=lambda z: z["low"])[:MAX_FAST_PER_SIDE]
+    below = sorted((z for z in near if z["high"] < last), key=lambda z: -z["high"])[:MAX_FAST_PER_SIDE]
+    return sorted(above + below, key=lambda z: z["low"])
 
 
 def _walls(body: Mapping[str, Any]) -> list[dict[str, Any]]:

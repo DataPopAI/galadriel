@@ -1,0 +1,116 @@
+"""Anchored level evidence (owner 2026-12-06): by anchor and by state, never a fixed session count."""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from agents.plans import _room
+from engine.ind import anchors as an
+from engine.ind.key_levels import candidates, fast_zones
+
+
+def day(d: str, o: float, h: float, lo: float, c: float) -> dict[str, Any]:
+    return {"date": d, "o": o, "h": h, "l": lo, "c": c, "v": 1e6}
+
+
+DAILY = [  # Thursday 2026-12-03 is "yesterday"; the previous week is 23-27 Nov; November is the previous month
+    day("2026-11-20", 100, 140, 90, 120), day("2026-11-23", 120, 160, 110, 150), day("2026-11-24", 150, 170, 140, 160),
+    day("2026-11-25", 160, 165, 120, 125), day("2026-11-26", 125, 130, 95, 100), day("2026-11-27", 100, 135, 98, 130),
+    day("2026-12-01", 130, 150, 128, 145), day("2026-12-02", 145, 155, 135, 140), day("2026-12-03", 140, 148, 132, 146),
+]  # fmt: skip
+
+
+def test_calendar_anchors() -> None:
+    a = an.calendar_anchors(DAILY, dt.date(2026, 12, 4), 147.0)
+    assert (a["pdh"], a["pdl"], a["pdc"]) == (148, 132, 146)
+    assert a["week_open"] == 130  # Monday 2026-12-01's open (no Monday-only session count)
+    assert (a["pwh"], a["pwl"]) == (170, 95)
+    assert (a["pmh"], a["pml"]) == (170, 90)
+    monday = an.calendar_anchors(DAILY, dt.date(2026, 12, 7), 150.0)
+    assert monday["week_open"] == 150  # first session of the week: today's own open
+    assert (monday["pwh"], monday["pwl"]) == (155, 128)
+
+
+def test_liquidity_pools_stay_until_taken() -> None:
+    pools = an.liquidity_pools(DAILY, today_high=149.0, today_low=133.0)
+    prices = {(p["kind"], p["price"]) for p in pools}
+    assert ("HIGH", 170) in prices  # 24 Nov high, never traded through since
+    assert ("LOW", 95) in prices
+    taken = an.liquidity_pools(DAILY, today_high=171.0, today_low=133.0)
+    assert ("HIGH", 170) not in {(p["kind"], p["price"]) for p in taken}
+
+
+def bars(start: str, n: int, base: float = 100.0) -> list[dict[str, Any]]:
+    t0 = dt.datetime.fromisoformat(start)
+    return [{"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": base, "h": base + 1 + (i % 7),
+             "l": base - 1 - (i % 5), "c": base, "v": 100.0} for i in range(n)]  # fmt: skip
+
+
+def test_initial_balance_only_once_complete() -> None:
+    assert an.initial_balance(bars("2026-12-04T09:15:00+05:30", 50)) is None
+    ib = an.initial_balance(bars("2026-12-04T09:15:00+05:30", 70))
+    assert ib == (107.0, 95.0)
+
+
+def test_profile_stats_poc_value_area_and_nodes() -> None:
+    prof = [(p, v) for p, v in zip(range(100, 200, 5), [1, 2, 4, 8, 12, 8, 4, 2, 1, 1, 1, 2, 5, 9, 14, 9, 5, 2, 1, 1],
+                                   strict=True)]  # fmt: skip
+    st = an.profile_stats(prof)
+    assert st["poc"] == 172.5
+    assert st["val"] <= 125
+    assert st["vah"] >= 180
+    assert {122.5, 172.5} <= set(st["hvn"])
+    assert any(lo >= 135 and hi <= 160 for lo, hi in st["lvn"])  # the gap between the two nodes
+
+
+def test_anchored_vwap_adds_today_to_the_base() -> None:
+    today = bars("2026-12-04T09:15:00+05:30", 2, 200.0)
+    v = an.avwaps({"AVWAP week open": {"pv": 100.0 * 1000, "v": 1000}}, today, {})
+    tp = sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in today)
+    assert abs(v["AVWAP week open"] - (100_000 + tp) / 1200) < 1e-9
+    ev = an.avwaps({}, today, {"AVWAP RBI": "2026-12-04T09:16:00+05:30"})
+    assert ev["AVWAP RBI"] == (today[1]["h"] + today[1]["l"] + today[1]["c"]) / 3
+
+
+def test_order_block_before_an_impulse_until_broken() -> None:
+    b5 = [{"t": f"t{i}", "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5, "v": 100.0} for i in range(20)]
+    b5.append({"t": "ob", "o": 100.5, "h": 101.0, "l": 98.0, "c": 98.5, "v": 100.0})  # last down candle
+    b5.append({"t": "imp", "o": 98.5, "h": 110.0, "l": 98.4, "c": 109.5, "v": 400.0})  # impulse up on volume
+    b5.append({"t": "after", "o": 109.5, "h": 110.0, "l": 104.0, "c": 105.0, "v": 100.0})
+    obs = an.order_blocks(b5)
+    assert obs == [{"low": 98.0, "high": 101.0, "kind": "DEMAND", "t": "ob"}]
+    b5.append({"t": "break", "o": 105.0, "h": 105.0, "l": 96.0, "c": 97.0, "v": 100.0})
+    assert an.order_blocks(b5) == []
+
+
+def test_every_source_votes_and_lvns_are_fast_zones_not_levels() -> None:
+    body = {
+        "session": {"date": "2026-12-04"},
+        "bars": bars("2026-12-04T09:15:00+05:30", 70, 140.0),
+        "previous": [{"session_date": "2026-12-03", "poc": 141.0, "vah": 146.0, "val": 135.0, "high": 148.0,
+                      "low": 132.0, "close": 146.0}],
+        "level_context": {"daily": DAILY, "avwap_base": {"AVWAP week open": {"pv": 140.0 * 10, "v": 10}},
+                          "week_profile": [[p, v] for p, v in zip(range(100, 200, 5),
+                                                                  [1, 2, 4, 8, 12, 8, 4, 2, 1, 1, 1, 2, 5, 9, 14, 9,
+                                                                   5, 2, 1, 1], strict=True)]},
+    }  # fmt: skip
+    srcs = {c["source"] for c in candidates(body)}
+    for s in ("prev-day close", "prev-week high", "prev-month low", "week open", "IB high", "IB low",
+              "week POC", "AVWAP week open"):  # fmt: skip
+        assert s in srcs, s
+    assert any(s.startswith("untouched high") for s in srcs)
+    assert not any("LVN" in s for s in srcs)
+    assert fast_zones({**body, "bars": [{**body["bars"][-1], "c": 175.0}]})
+
+
+def test_room_to_the_nearest_opposing_level() -> None:
+    kl = [{"price": 25860, "low": 25855, "high": 25865, "role": "RESISTANCE", "score": 6, "sources": ["PDH"]},
+          {"price": 25900, "low": 25895, "high": 25905, "role": "RESISTANCE", "score": 3, "sources": ["x"]},
+          {"price": 25760, "low": 25755, "high": 25765, "role": "SUPPORT", "score": 4, "sources": ["y"]}]  # fmt: skip
+    p: dict[str, Any] = {}
+    _room(p, {"key_levels": kl}, 25840.0, 1.0, 20.0)
+    assert p["room_pts"] == 15.0
+    assert p["next_level"]["sources"] == ["PDH"]
+    _room(p, {"key_levels": kl}, 25840.0, -1.0, 20.0)
+    assert p["room_pts"] == 75.0

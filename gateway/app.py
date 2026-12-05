@@ -386,14 +386,18 @@ def finish_body(body: dict[str, Any]) -> None:
     """What the chart shows on top of either view (owner 2026-12-06): the few key support / resistance levels
     (one list replacing zones + S/R), and the session's trade opportunities (live: from the live view; an
     archived session: the file the live view or a replay wrote)."""
-    from engine.ind.key_levels import key_levels  # noqa: PLC0415
+    from engine.ind.key_levels import fast_zones, key_levels  # noqa: PLC0415
     from engine.plumbing.opportunities import read_signals, taken_trades  # noqa: PLC0415
 
-    try:
-        body["key_levels"] = key_levels(body)
-    except Exception:
-        log.exception("key levels failed")
-        body["key_levels"] = []
+    if "key_levels" not in body:  # the live view computes its own; an archived session here
+        try:
+            body["key_levels"] = key_levels(body)
+            body["fast_zones"] = fast_zones(body)
+        except Exception:
+            log.exception("key levels failed")
+            body["key_levels"], body["fast_zones"] = [], []
+    ctx = body.pop("level_context", None) or {}
+    body.setdefault("profile_week", ctx.get("week_profile") or [])
     day = (body.get("session") or {}).get("date")
     if "signals" in body:  # the live view's own + the agents' actual PAPER trades today
         body["signals"] = list(body["signals"]) + (taken_trades(str(day)) if day else [])

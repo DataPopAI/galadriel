@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ind.desk import IndicatorsDesk
+from engine.ind.key_levels import fast_zones, key_levels
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
 from engine.opt.desk import OptionsDesk
@@ -226,6 +227,8 @@ class LiveView:
         self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
         # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
         # followed to their outcome (owner 2026-12-06)
+        self.key_lv: list[dict[str, Any]] = []
+        self.fast_lv: list[dict[str, Any]] = []
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.next_eval: int | None = None
         self.strat: dict[str, Any] = {"eval_ts": None, "evaluations": 0, "eligible": [], "ineligible": {},
@@ -269,8 +272,11 @@ class LiveView:
         fut = self._fut_price()
         if res.candidates:
             new = st["candidates"][-len(res.candidates) :]
+            bars, _, _ = self._bars_view()
+            today, profile, _, _ = self._today_profile(bars)
+            self._refresh_levels(bars, today, profile, self._chain_view())
             view = {"orderbook": {"last_price": fut}, "options": self._chain_view(), "quotes": self.quotes,
-                    "strategies": {"candidates": new}}  # fmt: skip
+                    "strategies": {"candidates": new}, "key_levels": self.key_lv}  # fmt: skip
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
         self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns))
 
@@ -283,10 +289,12 @@ class LiveView:
         if self.chain is None:
             return {"rows": []}
         ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
+        exp = None if ch.expiry is None else ch.expiry.isoformat()
         rows = [{"strike": g.strike, "type": g.kind, "symbol": g.symbol, "bid": g.bid, "ask": g.ask, "ltp": g.ltp,
-                 "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta}
+                 "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta, "expiry": exp}
                 for g in ch.legs]  # fmt: skip
-        return {"desk": {"atm_strike": self.opt_snap.get("atm_strike")}, "spot": ch.spot, "rows": rows}
+        desk = {"atm_strike": self.opt_snap.get("atm_strike"), "basis": self.opt_snap.get("basis")}
+        return {"desk": desk, "spot": ch.spot, "rows": rows}
 
     def _quote_age(self, sym: str | None, now_ns: int) -> float | None:
         """Seconds since the price a plan used for ``sym``: the data socket's quote, else the chain's."""
@@ -659,14 +667,9 @@ class LiveView:
         self.pending = []
         return n
 
-    # -- the view -----------------------------------------------------------------------------------
-    def payload(
-        self, now: dt.datetime, lag_sec: float | None, health: Mapping[str, Any] | None = None
-    ) -> dict[str, Any]:
-        from gateway.eod import level_zones, sr_zones  # noqa: PLC0415
-
-        cfg, ob, tick = self.cfg, self.ob, self.ob.tick
-        fp = ob.fp
+    def _bars_view(self) -> tuple[list[dict[str, Any]], list[int], int | None]:
+        """Today's 1-minute bars as the chart draws them (09:15-15:30), with the forming bar last."""
+        tick, fp = self.ob.tick, self.ob.fp
         bars_src = [*fp.bars, *([fp.current] if fp.current is not None else [])]
         # OHLCV from the exchange's own 1-minute candles wherever one exists (derived prints miss the trades
         # between conflated pushes); delta / cells / CVD stay from the classified prints
@@ -691,15 +694,17 @@ class LiveView:
             if x is not None:
                 row.update({"o": x[0], "h": x[1], "l": x[2], "c": x[3], "v": x[4], "src": "EXCHANGE"})
             bars.append(row)
+        return bars, all_ts, cur_ts
+
+    def _today_profile(
+        self, bars: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[Any, float, float, float]], float | None]:
         vs = (self.last_ind.get("vwap") or {}).get("session") or {}
-        vnow = vs.get("value")
-        curve = [self.vwap_at.get(t, vnow if t == cur_ts else None) for t in all_ts]
-        sigma = [self.sd_at.get(t, vs.get("stddev") if t == cur_ts else None) for t in all_ts]
         ps = (self.last_ind.get("profile") or {}).get("session") or {}
         last: float | None = float(bars[-1]["c"]) if bars else None
         today = {
-            "session_date": self.day.isoformat(), "vwap": vnow, "poc": ps.get("poc"), "vah": ps.get("vah"),
-            "val": ps.get("val"), "high": max((float(b["h"]) for b in bars), default=None),
+            "session_date": self.day.isoformat(), "vwap": vs.get("value"), "poc": ps.get("poc"),
+            "vah": ps.get("vah"), "val": ps.get("val"), "high": max((float(b["h"]) for b in bars), default=None),
             "low": min((float(b["l"]) for b in bars), default=None), "close": last, "tier": vs.get("tier"),
             "shape": ps.get("shape"),
         }  # fmt: skip
@@ -710,6 +715,43 @@ class LiveView:
             buy, sell = float(bk.get("buy") or 0.0), float(bk.get("sell") or 0.0)
             profile.append({"price": bk["price_low"], "buy": buy, "sell": sell, "uncl": max(0.0, vol - buy - sell)})
             prof_rows.append((bk["price_low"], buy, sell, max(0.0, vol - buy - sell)))
+        return today, profile, prof_rows, last
+
+    def _refresh_levels(
+        self, bars: list[dict[str, Any]], today: dict[str, Any], profile: list[dict[str, Any]], options: Any
+    ) -> None:
+        """The chart's and the agents' key support / resistance (engine/ind/key_levels.py)."""
+        from gateway.eod import sr_zones  # noqa: PLC0415
+
+        hist = list(self.static.get("history") or [])
+        last = float(bars[-1]["c"]) if bars else None
+        if self.last_sr_bars != len(bars) - 1 and len(bars) > 1:  # swing S/R: once per closed bar
+            self.last_sr_bars = len(bars) - 1
+            self.sr = sr_zones(self.cfg, hist, bars[:-1], last)
+        try:
+            kb = {"session": {"date": self.day.isoformat()}, "bars": bars, "indicators": today,
+                  "previous": list(self.static.get("previous") or []), "profile": profile,
+                  "profile_prev": self.static.get("profile_prev") or [], "sr": self.sr, "history": hist,
+                  "options": options, "level_context": self.static.get("level_context") or {}}  # fmt: skip
+            self.key_lv, self.fast_lv = key_levels(kb), fast_zones(kb)
+        except Exception:
+            log.exception("key levels failed; previous kept")
+
+    # -- the view -----------------------------------------------------------------------------------
+    def payload(
+        self, now: dt.datetime, lag_sec: float | None, health: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        from gateway.eod import level_zones  # noqa: PLC0415
+
+        cfg, ob, tick = self.cfg, self.ob, self.ob.tick
+        fp = ob.fp
+        bars, all_ts, cur_ts = self._bars_view()
+        bars_src = [*fp.bars, *([fp.current] if fp.current is not None else [])]
+        vs = (self.last_ind.get("vwap") or {}).get("session") or {}
+        vnow = vs.get("value")
+        curve = [self.vwap_at.get(t, vnow if t == cur_ts else None) for t in all_ts]
+        sigma = [self.sd_at.get(t, vs.get("stddev") if t == cur_ts else None) for t in all_ts]
+        today, profile, prof_rows, last = self._today_profile(bars)
         live_lv: list[tuple[float, str, str]] = list(self.static.get("archive_levels") or [])
         for u in fp.unfinished:
             if not u.cleared_ts:
@@ -782,12 +824,9 @@ class LiveView:
             options["stalled"] = not od.get("ok", True)
             options["stalled_reason"] = od.get("reason") or None
         hist = list(self.static.get("history") or [])
-        if self.last_sr_bars != len(bars) - 1 and len(bars) > 1:  # recompute once per closed bar
-            self.last_sr_bars = len(bars) - 1
-            self.sr = sr_zones(cfg, hist, bars[:-1], last)
-        else:
-            for z in self.sr:
-                z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
+        self._refresh_levels(bars, today, profile, options)
+        for z in self.sr:
+            z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
         snap = self.last_ob
         orderbook = {k: snap.get(k) for k in (
             "ts_receive", "last_price", "best_bid", "best_ask", "spread", "microprice", "imbalance", "cvd",
@@ -842,6 +881,9 @@ class LiveView:
             "history": hist,
             "sr": self.sr,
             "strategies": self.strat,
+            "key_levels": self.key_lv,
+            "fast_zones": self.fast_lv,
+            "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),
             "signals_summary": self.opps.summary(),
             "quotes": {k: {**{kk: v for kk, v in q.items() if kk != "ns"}, "ts": _iso(int(q["ns"]))}
@@ -880,7 +922,7 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
 
     from engine.plumbing import ind_archive as ia  # noqa: PLC0415
     from engine.plumbing.ob_archive import load_prior_samples  # noqa: PLC0415
-    from gateway.eod import archive_levels, eod, history_bars  # noqa: PLC0415
+    from gateway.eod import archive_levels, eod, history_bars, level_context  # noqa: PLC0415
 
     bps = max(1, (t_close.hour * 60 + t_close.minute) - (t_open.hour * 60 + t_open.minute))
     with psycopg.connect(dsn, autocommit=True) as conn:
@@ -893,6 +935,7 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             "naked_pocs": prev.get("naked_pocs") or [], "archive_levels": archive_levels(conn, day),
             "history": history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS)),
             "profile_prev": prev.get("profile") or [],
+            "level_context": level_context(conn, day, cfg),
         }  # fmt: skip
 
 

@@ -1218,6 +1218,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               />
             ))}
             <g clipPath="url(#plot-clip)">
+              {(showSr ? (eod.fast_zones ?? []) : []).map((z) => (
+                <g key={`fz${String(z.low)}`} className="fast-zone">
+                  <rect
+                    x={0}
+                    width={plotW}
+                    y={y(z.high)}
+                    height={Math.max(2, y(z.low) - y(z.high))}
+                  />
+                  <text x={plotW - 4} y={y(z.high) - 2} textAnchor="end">
+                    fast {z.low.toFixed(0)}–{z.high.toFixed(0)} · low volume (
+                    {z.sources.join(", ")})
+                  </text>
+                </g>
+              ))}
               {keyLv.map((z) => {
                 const top = y(z.high);
                 const h = Math.max(3, y(z.low) - top);
@@ -1413,6 +1427,24 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               {draft ? renderDrawing(draft, true) : null}
             </g>
             <g clipPath="url(#prof-clip)">
+              {(() => {
+                // weekly composite profile (owner 2026-12-06): an outline behind the day profiles
+                const wk = eod.profile_week ?? [];
+                const wm = Math.max(1, ...wk.map((q) => q[1]));
+                return wk.map(([price, vol]) => {
+                  const w = (vol / wm) * (PROF_W - 6);
+                  return (
+                    <rect
+                      key={`pw${String(price)}`}
+                      x={plotW + PROF_W - w}
+                      y={y(price + 5)}
+                      width={w}
+                      height={Math.max(1, y(price) - y(price + 5) - 1)}
+                      className="prof week"
+                    />
+                  );
+                });
+              })()}
               {(eod.profile_prev ?? []).map((p) => {
                 const pm = Math.max(
                   1,
@@ -1660,9 +1692,13 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           {(eod.indicators?.vwap ?? null) === null
             ? "—"
             : (eod.indicators?.vwap ?? 0).toFixed(2)}
-          . S/R: the strongest 3 levels each side from the previous and current
-          day's volume profile, swing pivots
-          {eod.options.snapshot_ts ? " and option-OI walls" : ""}.
+          . S/R: the strongest 3 levels each side, voted by the previous-day,
+          weekly-composite and today's volume profile, PDH/PDL/PDC, previous
+          week and month high/low, Initial Balance, untouched swing extremes,
+          anchored VWAPs, order blocks
+          {eod.options.snapshot_ts ? ", option-OI walls" : ""}; grey = low-volume
+          gaps price crosses fast. Profiles: outline = week, faint = previous
+          day, solid = today.
           {eod.signals_summary
             ? ` Signals today: ${String(eod.signals_summary.opportunities)} (${String(eod.signals_summary.wins)} won of ${String(eod.signals_summary.closed)} closed, ${eod.signals_summary.pnl_per_lot >= 0 ? "+" : ""}₹${eod.signals_summary.pnl_per_lot.toLocaleString("en-IN")} per lot before costs).`
             : ""}

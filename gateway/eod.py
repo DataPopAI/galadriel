@@ -165,6 +165,7 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
             "ladder": ladder(conn, day),
             "history": (hist := history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS))),
             "sr": sr_zones(cfg, hist, out_bars, out_bars[-1]["c"] if out_bars else None),
+            "level_context": level_context(conn, day, cfg),
             "display": {
                 "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
@@ -240,6 +241,75 @@ def history_bars(conn: psycopg.Connection[Any], day: dt.date, sessions: int) -> 
          "session": d.isoformat()}
         for d, ts, o, h, lo, c, v, b, sl in rows
     ]  # fmt: skip
+
+
+def level_context(conn: psycopg.Connection[Any], day: dt.date, cfg: Any = None) -> dict[str, Any]:
+    """What the anchored key levels need from before ``day`` (engine/ind/anchors.py, owner 2026-12-06):
+    daily OHLC of the last POOL_MAX_SESSIONS sessions, the weekly composite profile (the previous calendar
+    week's Monday to yesterday), and anchored-VWAP sums up to yesterday's close for this week's open, the
+    highest high / lowest low of the last AVWAP_SWING_SESSIONS sessions and scheduled events in that window."""
+    from engine.ind.anchors import AVWAP_SWING_SESSIONS, POOL_MAX_SESSIONS  # noqa: PLC0415
+
+    daily = [
+        {"date": d.isoformat(), "o": _f(o), "h": _f(h), "l": _f(lo), "c": _f(c), "v": _f(v)}
+        for d, o, h, lo, c, v in reversed(conn.execute(
+            """SELECT session_date, (array_agg(open ORDER BY ts))[1], max(high), min(low),
+                      (array_agg(close ORDER BY ts DESC))[1], sum(volume)
+               FROM galadriel.candles_1m WHERE instrument = %s AND session_date < %s
+               GROUP BY session_date ORDER BY session_date DESC LIMIT %s""",
+            (FUT, day, POOL_MAX_SESSIONS)).fetchall())
+    ]  # fmt: skip
+    monday = day - dt.timedelta(days=day.weekday())
+    wk_from = monday - dt.timedelta(days=7)
+    week = conn.execute(
+        "SELECT price_low, sum(buy_vol + sell_vol + uncl_vol) FROM galadriel.profile_buckets "
+        "WHERE session_date >= %s AND session_date < %s GROUP BY price_low ORDER BY price_low",
+        (wk_from, day),
+    ).fetchall()
+    wk_days = [r[0].isoformat() for r in conn.execute(
+        "SELECT DISTINCT session_date FROM galadriel.profile_buckets WHERE session_date >= %s AND session_date < %s "
+        "ORDER BY 1", (wk_from, day)).fetchall()]  # fmt: skip
+    recent = [dt.date.fromisoformat(r["date"]) for r in daily[-AVWAP_SWING_SESSIONS:]]
+    anchors: dict[str, tuple[dt.datetime, str]] = {}
+    if recent:
+        first_this_week = conn.execute(
+            "SELECT min(ts) FROM galadriel.candles_1m WHERE instrument = %s "
+            "AND session_date >= %s AND session_date < %s",
+            (FUT, monday, day),
+        ).fetchone()
+        if first_this_week and first_this_week[0]:
+            anchors["AVWAP week open"] = (first_this_week[0], "week")
+        for name, order in (("AVWAP swing high", "high DESC"), ("AVWAP swing low", "low ASC")):
+            row = conn.execute(
+                f"SELECT ts FROM galadriel.candles_1m WHERE instrument = %s AND session_date >= %s "  # noqa: S608
+                f"AND session_date < %s ORDER BY {order} LIMIT 1",
+                (FUT, recent[0], day),
+            ).fetchone()
+            if row:
+                anchors[name] = (row[0], "swing")
+    events_today: dict[str, str] = {}
+    cal = dict((cfg.opt.EVENT_CALENDAR or {}) if cfg is not None else {})
+    for ev, spec in cal.items():
+        try:
+            ed = dt.date.fromisoformat(str(spec["date"]))
+            start = dt.datetime.combine(ed, dt.time.fromisoformat(str(spec["start"])), _IST)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if ed == day:
+            events_today[f"AVWAP {ev}"] = start.isoformat()
+        elif recent and recent[0] <= ed < day:
+            anchors[f"AVWAP {ev}"] = (start, "event")
+    base = {}
+    for name, (ts, kind) in anchors.items():
+        pv, v = conn.execute(
+            "SELECT sum((high + low + close) / 3 * volume), sum(volume) FROM galadriel.candles_1m "
+            "WHERE instrument = %s AND ts >= %s AND session_date < %s",
+            (FUT, ts, day),
+        ).fetchone() or (None, None)
+        if v and pv is not None:
+            base[name] = {"ts": ts.astimezone(_IST).isoformat(), "pv": float(pv), "v": float(v), "kind": kind}
+    return {"daily": daily, "week_profile": [[float(p), float(v)] for p, v in week], "week_sessions": wk_days,
+            "avwap_base": base, "events_today": events_today}  # fmt: skip
 
 
 def sr_zones(
