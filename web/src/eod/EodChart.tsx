@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Eod, EodBar } from "./useEod";
+import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
 const IST_MS = 330 * 60_000;
@@ -84,7 +84,6 @@ function aggregate(
  * container (the cause of the earlier runaway vertical growth), and the wheel never scrolls the page.
  */
 
-const MAX_ZONES = 6;
 const AXIS_W = 60;
 const TIME_H = 20;
 const VOL_H = 44;
@@ -183,25 +182,118 @@ function distToSeg(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-function withoutUnfinished<T extends { readonly sources: readonly string[] }>(
-  zs: readonly T[],
-): T[] {
-  return zs
-    .map((z) => ({
-      ...z,
-      sources: z.sources.filter((x) => !x.startsWith("UNFINISHED")),
-    }))
-    .filter((z) => z.sources.length > 0);
+/** The 1-minute bar a timestamp falls in, as the bars' own ISO keys ("…T10:01:00+05:30"). */
+function minuteKey(ts: string): string {
+  return `${ts.slice(0, 16)}:00${ts.slice(19)}`;
+}
+
+const STATUS_TEXT: Readonly<Record<string, string>> = {
+  OPEN: "open",
+  TARGET: "target hit",
+  STOP: "stopped out",
+  INVALIDATED: "thesis invalidated (futures through the level)",
+  TIME_STOP: "time stop (minimum target not reached)",
+  HARD_FLAT: "closed at 15:29 hard flat",
+};
+
+/** What the system would buy and why (owner 2026-12-06). */
+function SignalCard({
+  s,
+  onClose,
+}: {
+  s: Signal;
+  onClose: () => void;
+}): React.JSX.Element {
+  const buy = s.side === "CE";
+  const rupees = (v: number | null | undefined): string =>
+    v === null || v === undefined ? "—" : `₹${v.toFixed(2)}`;
+  const pnl = s.pnl_per_lot ?? s.pnl ?? null;
+  return (
+    <div className={`sig-card ${buy ? "buy" : "sell"}`}>
+      <button type="button" className="close" onClick={onClose} aria-label="Close">
+        ×
+      </button>
+      <b>
+        {s.kind === "TAKEN" ? "TAKEN (AI agent, PAPER) · " : ""}
+        {buy ? "BUY" : "SELL"} · buy NIFTY {String(s.strike ?? "—")}{" "}
+        {s.side} at {rupees(s.entry_premium)}
+      </b>
+      <div className="muted">
+        {s.ts.slice(11, 19)} IST
+        {s.name ? ` · ${s.name}` : s.strategy ? ` · ${s.strategy}` : ""}
+        {s.fut ? ` · futures ${s.fut.toFixed(1)}` : ""}
+      </div>
+      <table>
+        <tbody>
+          <tr>
+            <td>Stop / target premium</td>
+            <td>
+              {rupees(s.stop_premium)} / {rupees(s.target_premium)}
+              {s.reward_risk ? ` · R/R ${s.reward_risk.toFixed(2)}` : ""}
+            </td>
+          </tr>
+          {s.invalidation ? (
+            <tr>
+              <td>Wrong if futures</td>
+              <td>
+                {buy ? "fall below" : "rise above"} {s.invalidation.toFixed(1)}
+              </td>
+            </tr>
+          ) : null}
+          {s.time_stop_min ? (
+            <tr>
+              <td>Time stop</td>
+              <td>
+                {String(s.time_stop_min)} min unless ≥{" "}
+                {rupees(s.paid_premium)}
+              </td>
+            </tr>
+          ) : null}
+          <tr>
+            <td>Outcome</td>
+            <td>
+              {STATUS_TEXT[s.status ?? ""] ?? s.status ?? "—"}
+              {s.exit_premium !== undefined && s.exit_premium !== null
+                ? ` at ${rupees(s.exit_premium)}`
+                : s.mark !== undefined && s.mark !== null
+                  ? ` · now ${rupees(s.mark)}`
+                  : ""}
+              {pnl !== null
+                ? ` · ${pnl >= 0 ? "+" : ""}₹${pnl.toLocaleString("en-IN")} per lot${s.kind === "TAKEN" ? "" : " before costs"}`
+                : ""}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="why">
+        <b>Why:</b>{" "}
+        {[...(s.why ?? []), s.reason ?? ""].filter(Boolean).join("; ") ||
+          "—"}
+        {s.agreeing && s.agreeing.length > 0
+          ? ` · also firing: ${s.agreeing.join(", ")}`
+          : ""}
+      </div>
+      {s.kind === "SIGNAL" ? (
+        <div className="muted small">
+          Every code entry gate passed: liquid strike in the strategy's delta
+          band, spread ≤ 2.5%, reward/risk ≥ 1.5, fresh quote, entry window,
+          no open position. Live, the AI Execution agent makes the final call.
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [tf, setTf] = useState<TF>(1);
   const [showHist, setShowHist] = useState(true);
+  // one support / resistance layer (owner 2026-12-06): engine/ind/key_levels.py merges the volume-profile
+  // levels of the previous and current day, swing S/R and option-OI walls and keeps the strongest 3 a side
   const [showSr, setShowSr] = useState(true);
-  const [showZones, setShowZones] = useState(true);
-  const [bubOn, setBubOn] = useState(eod.display?.show_bubbles ?? false);
+  const [sigOn, setSigOn] = useState(true);
+  const [picked, setPicked] = useState<Signal | null>(null);
+  const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
-  const [keyOn, setKeyOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
   const bars = useMemo(
     () => aggregate(showHist ? hist : [], eod.bars, tf),
@@ -578,14 +670,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const s1 = eod.vwap_curve?.sigma ?? [];
     return bars.map((b) => (b.last1m >= 0 ? (s1[b.last1m] ?? null) : null));
   }, [bars, eod.vwap_curve]);
-  // unfinished auctions are not drawn on the charts (owner 2026-12-04): a zone made only of them is
-  // dropped; a merged zone keeps its other sources
-  const zones = useMemo(
-    () =>
-      showZones ? withoutUnfinished(eod.levels ?? []).slice(0, MAX_ZONES) : [],
-    [eod.levels, showZones],
-  );
-  const srZones = showSr ? (eod.sr ?? []) : [];
+  const keyLv = showSr ? (eod.key_levels ?? []) : [];
   const showBubbles = bubOn;
   const tIndex = useMemo(() => {
     const m = new Map<string, number>();
@@ -749,64 +834,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         .join(" "),
     })),
   );
-  // key levels (UI_SPEC §1.1): yesterday's POC/VAH/VAL dashed, PDH/PDL, nearest 2 naked POCs, buy/sell
-  // magnets labelled with price and score. Unfinished auctions are not drawn (owner 2026-12-04).
-  const pd = eod.previous[0];
-  const ref = livePrice ?? lastBar?.c ?? 0;
-  const nearest = (xs: number[], k: number): number[] =>
-    [...xs].sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref)).slice(0, k);
-  const keyLines: { v: number; cls: string; label: string }[] = keyOn
-    ? [
-        ...(pd
-          ? [
-              { v: pd.poc, cls: "lvl pd", label: "pdPOC" },
-              { v: pd.vah, cls: "lvl pd", label: "pdVAH" },
-              { v: pd.val, cls: "lvl pd", label: "pdVAL" },
-              { v: pd.high, cls: "lvl pdhl", label: "PDH" },
-              { v: pd.low, cls: "lvl pdhl", label: "PDL" },
-            ].filter(
-              (q): q is { v: number; cls: string; label: string } =>
-                q.v !== null,
-            )
-          : []),
-        ...(["ib_high", "ib_low"] as const).flatMap((k) => {
-          const v = eod.ind_live?.registry?.[k];
-          return typeof v === "number"
-            ? [{ v, cls: "lvl ib", label: k === "ib_high" ? "IBH" : "IBL" }]
-            : [];
-        }),
-        ...nearest(
-          eod.naked_pocs.map((q) => q.price),
-          2,
-        ).map((v) => ({ v, cls: "lvl naked", label: "nPOC" })),
-        ...(eod.orderbook?.magnets?.buy
-          ? [
-              {
-                v: eod.orderbook.magnets.buy.price,
-                cls: "lvl mag buy",
-                label: `Buy magnet · ${eod.orderbook.magnets.buy.score.toFixed(2)}`,
-              },
-            ]
-          : []),
-        ...(eod.orderbook?.magnets?.sell
-          ? [
-              {
-                v: eod.orderbook.magnets.sell.price,
-                cls: "lvl mag sell",
-                label: `Sell magnet · ${eod.orderbook.magnets.sell.score.toFixed(2)}`,
-              },
-            ]
-          : []),
-      ]
-    : [];
-  const traps = [...(eod.orderbook?.trap_zones ?? [])]
-    .filter((z) => z.state === "CONFIRMED")
-    .sort(
-      (a, b) =>
-        Math.abs((a.low + a.high) / 2 - ref) -
-        Math.abs((b.low + b.high) / 2 - ref),
-    )
-    .slice(0, 4);
   const fpMode =
     fpOn &&
     tf === 1 &&
@@ -1022,31 +1049,25 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "S/R",
                   showSr,
                   setShowSr,
-                  "major support / resistance from swing pivots over the history (engine/ind/sr.py)",
+                  "key support / resistance: previous-day and today's volume profile, swing pivots and option-OI walls merged; strongest 3 each side",
                 ],
                 [
-                  "Zones",
-                  showZones,
-                  setShowZones,
-                  "merged level zones (Options §4.10)",
+                  "Signals",
+                  sigOn,
+                  setSigOn,
+                  "Buy / Sell tags where every entry gate passed (click a tag for the strike and the reason)",
                 ],
                 [
-                  "Bubbles",
+                  "Volume bubbles",
                   bubOn,
                   setBubOn,
-                  "trade bubbles (Orderbook §6.6.3)",
+                  "large traded volume per 5 pts (Orderbook §6.6.3)",
                 ],
                 [
                   "Footprint",
                   fpOn,
                   setFpOn,
                   "footprint cells (sold × bought per 5 pts) at 1 m when ≤ 60 bars are visible",
-                ],
-                [
-                  "Key levels",
-                  keyOn,
-                  setKeyOn,
-                  "pdPOC/pdVAH/pdVAL, PDH/PDL, nearest naked POCs, magnets",
                 ],
               ] as const
             ).map(([label, on, set, tip]) => (
@@ -1178,65 +1199,32 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               />
             ))}
             <g clipPath="url(#plot-clip)">
-              {zones.map((z) => {
-                const top = y(Math.max(z.high, z.low + 1));
-                const h = Math.max(
-                  2,
-                  y(z.low - (z.high === z.low ? 1 : 0)) - top,
-                );
+              {keyLv.map((z) => {
+                const top = y(z.high);
+                const h = Math.max(3, y(z.low) - top);
+                const res = z.role === "RESISTANCE";
                 return (
                   <g
-                    key={`${String(z.low)}-${String(z.high)}`}
-                    className={`zone ${z.role === "RESISTANCE" ? "res" : "sup"}`}
+                    key={`kl${String(z.price)}`}
+                    className={`sr ${res ? "res" : "sup"}`}
                   >
                     <rect
                       x={0}
                       width={plotW}
                       y={top}
                       height={h}
-                      style={{ opacity: 0.08 + 0.22 * z.strength }}
-                    />
-                    <text
-                      x={plotW - 4}
-                      y={top - 2}
-                      textAnchor="end"
-                      className="zone-label"
-                    >
-                      {z.low.toFixed(0)}
-                      {z.high !== z.low ? `-${z.high.toFixed(0)}` : ""}{" "}
-                      {z.role === "RESISTANCE" ? "R" : "S"} ×{z.sources.length}{" "}
-                      ·{" "}
-                      {z.sources
-                        .map((s) => s.replace(/_[\d.]+$/, ""))
-                        .join(", ")}
-                    </text>
-                  </g>
-                );
-              })}
-              {srZones.map((z, k) => {
-                const top = y(z.high + 1);
-                const h = Math.max(3, y(z.low - 1) - top);
-                return (
-                  <g
-                    key={`sr${String(z.price)}`}
-                    className={`sr ${z.role === "RESISTANCE" ? "res" : "sup"}`}
-                  >
-                    <rect
-                      x={0}
-                      width={plotW}
-                      y={top}
-                      height={h}
-                      style={{ opacity: 0.1 + 0.25 * z.score }}
+                      style={{ opacity: 0.1 + 0.05 * Math.min(6, z.score) }}
                     />
                     <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
                     <text x={6} y={top - 2} className="sr-label">
-                      {z.role === "RESISTANCE" ? "R" : "S"}
-                      {String(k + 1)}{" "}
+                      {res ? "R" : "S"}
+                      {String(z.rank)}{" "}
                       {z.price.toLocaleString("en-IN", {
                         maximumFractionDigits: 0,
                       })}{" "}
-                      · {z.touches} touches · score {z.score.toFixed(2)}
+                      · {z.sources.join(" + ")}
                     </text>
+                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)} · score ${z.score.toFixed(1)} · ${z.sources.join(", ")}`}</title>
                   </g>
                 );
               })}
@@ -1330,26 +1318,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   </g>
                 );
               })}
-              {traps.map((z) => (
-                <g
-                  key={`trap${String(z.low)}`}
-                  className={`trap ${z.side.toUpperCase().startsWith("B") ? "buyers" : "sellers"}`}
-                >
-                  <rect
-                    x={0}
-                    width={plotW}
-                    y={y(z.high)}
-                    height={Math.max(3, y(z.low) - y(z.high))}
-                  />
-                  <text x={plotW / 2} y={y(z.high) - 2} textAnchor="middle">
-                    Trapped{" "}
-                    {z.side.toUpperCase().startsWith("B")
-                      ? "buyers"
-                      : "sellers"}{" "}
-                    {z.low.toFixed(0)}–{z.high.toFixed(0)}
-                  </text>
-                </g>
-              ))}
               {bandPaths.map((bp) =>
                 bp.d ? (
                   <polyline
@@ -1362,7 +1330,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               {vwapPath ? (
                 <polyline points={vwapPath} className="vwap-curve" />
               ) : null}
-              {keyLines.map((kl) => lvl(kl.v, kl.cls, kl.label))}
               {lvl(eod.indicators?.poc, "lvl poc", "POC")}
               {lvl(eod.indicators?.vah, "lvl va", "VAH")}
               {lvl(eod.indicators?.val, "lvl va", "VAL")}
@@ -1378,6 +1345,46 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         r={3 + 9 * Math.sqrt(bb.vol / bmax)}
                         className={`bubble ${bb.side === "BUY" ? "buy" : "sell"}`}
                       />
+                    );
+                  })
+                : null}
+              {sigOn
+                ? (eod.signals ?? []).map((sg) => {
+                    const i = tIndex.get(minuteKey(sg.ts));
+                    if (i === undefined || i < i0 || i >= i1) return null;
+                    const b = bars[i];
+                    if (!b) return null;
+                    const buy = sg.side === "CE";
+                    const ty = buy ? y(b.l) + 8 : y(b.h) - 24;
+                    const label = `${sg.kind === "TAKEN" ? "TAKEN " : ""}${buy ? "BUY" : "SELL"}`;
+                    const wTag = 8 + label.length * 6.4;
+                    return (
+                      <g
+                        key={`sig${sg.kind}${sg.ts}`}
+                        className={`sig-tag ${buy ? "buy" : "sell"}${sg.kind === "TAKEN" ? " taken" : ""}`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setPicked(sg);
+                        }}
+                      >
+                        <line
+                          x1={x(i)}
+                          x2={x(i)}
+                          y1={buy ? y(b.l) + 1 : y(b.h) - 1}
+                          y2={buy ? ty : ty + 16}
+                        />
+                        <rect
+                          x={x(i) - wTag / 2}
+                          y={ty}
+                          width={wTag}
+                          height={16}
+                          rx={8}
+                        />
+                        <text x={x(i)} y={ty + 12} textAnchor="middle">
+                          {label}
+                        </text>
+                        <title>{`${label} ${String(sg.strike ?? "")} ${sg.side} — click for details`}</title>
+                      </g>
                     );
                   })
                 : null}
@@ -1617,6 +1624,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               </text>
             </g>
           </svg>
+          {picked ? (
+            <SignalCard
+              s={picked}
+              onClose={() => {
+                setPicked(null);
+              }}
+            />
+          ) : null}
         </div>
         <div className="chart-foot">
           VWAP curve: CANDLE-tier ({eod.vwap_curve?.method ?? "—"}); archived
@@ -1624,11 +1639,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           {(eod.indicators?.vwap ?? null) === null
             ? "—"
             : (eod.indicators?.vwap ?? 0).toFixed(2)}
-          . Zones merged per Options §4.10
-          {eod.options.snapshot_ts
-            ? " incl. the option chain"
-            : " (no option chain stored for this day)"}
-          .
+          . S/R: the strongest 3 levels each side from the previous and current
+          day's volume profile, swing pivots
+          {eod.options.snapshot_ts ? " and option-OI walls" : ""}.
+          {eod.signals_summary
+            ? ` Signals today: ${String(eod.signals_summary.opportunities)} (${String(eod.signals_summary.wins)} won of ${String(eod.signals_summary.closed)} closed, ${eod.signals_summary.pnl_per_lot >= 0 ? "+" : ""}₹${eod.signals_summary.pnl_per_lot.toLocaleString("en-IN")} per lot before costs).`
+            : ""}
         </div>
       </div>
     </div>

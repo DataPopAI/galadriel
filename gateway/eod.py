@@ -76,6 +76,17 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
                 "src": src,
             }
         )
+    # footprint cells per bar (same grid as the live view): the chart draws them when zoomed in (owner 2026-12-06:
+    # archived sessions had no cells, so the footprint never showed outside market hours)
+    fp_cells: dict[str, list[list[float]]] = {}
+    for ts, price, buy, sell, uncl in conn.execute(
+        "SELECT bar_ts, price, buy_vol, sell_vol, unclassified_vol FROM galadriel.footprint_1m "
+        "WHERE session_date = %s ORDER BY bar_ts, price",
+        (day,),
+    ).fetchall():
+        fp_cells.setdefault(ts.isoformat(), []).append([float(price), float(sell), float(buy), float(uncl)])
+    for b in out_bars:
+        b["cells"] = fp_cells.get(str(b["t"]), [])
     cols = ["session_date", "session_type", "vwap", "vwap_stddev", "poc", "poc_strength", "vah", "val", "shape",
             "high", "low", "close", "total_volume", "tier", "lot_size"]  # fmt: skip
     rows = conn.execute(

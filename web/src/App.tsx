@@ -61,7 +61,7 @@ export function App(): React.JSX.Element {
     };
   }, []);
 
-  let page: React.JSX.Element;
+  let page: React.JSX.Element | null;
   switch (path) {
     case "/auth":
       page = <AuthPage frame={frame} />;
@@ -79,7 +79,7 @@ export function App(): React.JSX.Element {
       page = <SettingsPage />;
       break;
     default:
-      page = <Dashboard frame={frame} eod={eod} eodError={eodError} />;
+      page = null;
   }
 
   return (
@@ -116,7 +116,12 @@ export function App(): React.JSX.Element {
       <main>
         <TopBar frame={frame} connected={connected} />
         <CriticalBanner frame={frame} connected={connected} />
-        <section className="page">{page}</section>
+        {/* the dashboard stays mounted on every tab (owner 2026-12-06): its chart keeps zoom, timeframe,
+            layers and drawings instead of resetting when the owner browses elsewhere */}
+        <section className="page" hidden={page !== null}>
+          <Dashboard frame={frame} eod={eod} eodError={eodError} />
+        </section>
+        {page !== null ? <section className="page">{page}</section> : null}
       </main>
     </div>
   );

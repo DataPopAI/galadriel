@@ -91,6 +91,40 @@ export interface SrZone {
   readonly role: string;
   readonly last_touch: string;
 }
+export interface KeyLevel {
+  readonly price: number;
+  readonly low: number;
+  readonly high: number;
+  readonly score: number;
+  readonly sources: readonly string[];
+  readonly role: "SUPPORT" | "RESISTANCE";
+  readonly rank: number;
+}
+export interface Signal {
+  readonly kind: "SIGNAL" | "TAKEN";
+  readonly ts: string;
+  readonly side: string;
+  readonly strike?: number | null;
+  readonly symbol?: string | null;
+  readonly strategy?: string | null;
+  readonly name?: string | null;
+  readonly fut?: number;
+  readonly entry_premium?: number | null;
+  readonly stop_premium?: number | null;
+  readonly target_premium?: number | null;
+  readonly paid_premium?: number | null;
+  readonly reward_risk?: number | null;
+  readonly invalidation?: number | null;
+  readonly time_stop_min?: number | null;
+  readonly why?: readonly string[];
+  readonly reason?: string;
+  readonly agreeing?: readonly string[];
+  readonly status?: string | null;
+  readonly exit_premium?: number | null;
+  readonly mark?: number | null;
+  readonly pnl_per_lot?: number | null;
+  readonly pnl?: number | null;
+}
 export interface ExpiryTable {
   readonly expiry: string;
   readonly label: string;
@@ -231,6 +265,17 @@ export interface Eod {
   readonly terminal?: readonly { ts: string; mode: string; category: string; severity: string; message: string }[];
   readonly history?: readonly EodBar[];
   readonly sr?: readonly SrZone[];
+  /** The chart's support / resistance (engine/ind/key_levels.py): ≤ 3 a side, strongest first by rank. */
+  readonly key_levels?: readonly KeyLevel[];
+  /** Buy / Sell tags (engine/plumbing/opportunities.py) and the AI agent's actual PAPER trades (TAKEN). */
+  readonly signals?: readonly Signal[];
+  readonly signals_summary?: {
+    readonly opportunities: number;
+    readonly closed: number;
+    readonly wins: number;
+    readonly pnl_per_lot: number;
+    readonly not_qualified: Readonly<Record<string, number>>;
+  };
   /** Resting order book (live only; never archived). */
   readonly book?: {
     readonly bids: readonly { price: number; qty: number; orders: number }[];

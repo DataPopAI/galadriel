@@ -1,0 +1,105 @@
+"""Buy / Sell tags (owner 2026-12-06): only signals that pass every code entry gate, followed honestly."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import agents.plans
+from engine.plumbing.clock import IST
+from engine.plumbing.opportunities import OpportunityTracker, read_signals, write_signals
+from shared.config import startup
+
+DAY = dt.date(2026, 12, 4)
+
+
+def at(h: int, m: int, s: int = 0) -> dt.datetime:
+    return dt.datetime(2026, 12, 4, h, m, s, tzinfo=IST)
+
+
+def plan(
+    sid: str = "sweep_reversal", side: str = "CE", ts: str = "2026-12-04T10:00:00+05:30", **kw: Any
+) -> dict[str, Any]:
+    p = {"strategy": sid, "name": sid, "side": side, "signal_ts": ts, "signal_price": 25800.0, "nifty_fut": 25800.0,
+         "level_price": 25790.0, "thesis_target": 25840.0, "invalidation": 25785.0, "points_to_invalidation": 15.0,
+         "points_to_target": 40.0, "time_stop_min": 20, "strike": 25800, "symbol": "NSE:NIFTY25800CE", "delta": 0.5,
+         "entry_premium": 100.0, "stop_premium": 92.5, "target_premium": 120.0, "paid_premium": 107.5,
+         "reward_risk": 2.67, "spread_pct": 0.5, "why": ["swept 25790, reclaimed"], "agreeing": [sid]}  # fmt: skip
+    p.update(kw)
+    return p
+
+
+@pytest.fixture
+def tr(monkeypatch: pytest.MonkeyPatch) -> tuple[OpportunityTracker, list[list[dict[str, Any]]]]:
+    queue: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(agents.plans, "trade_plans", lambda *a: queue.pop(0) if queue else [])
+    return OpportunityTracker(startup(), None, DAY, dt.time(9, 15), dt.time(15, 30), 65), queue
+
+
+def fresh(_: str | None) -> float:
+    return 2.0
+
+
+def test_only_fully_qualified_signals_become_opportunities(tr: Any) -> None:
+    t, q = tr
+    q += [[plan(blocked="REWARD_RISK_BELOW_MIN_RR")], [plan(ts="a")], [plan(ts="b")], [plan(ts="c")], [plan(ts="d")]]
+    t.on_signals(at(10, 0), {}, fresh)  # blocked plan
+    t.on_signals(at(9, 20), {}, fresh)  # open blackout (09:15 + 20 min)
+    t.on_signals(at(10, 0), {}, lambda _: 25.0)  # quote 25 s old
+    t.on_signals(at(10, 0), {}, fresh)  # qualifies
+    t.on_signals(at(10, 1), {}, fresh)  # a position is already open
+    assert [o["signal_ts"] for o in t.items] == ["c"]
+    o = t.items[0]
+    assert o["dir"] == "BUY"
+    assert o["strike"] == 25800
+    assert o["side"] == "CE"
+    assert t.rejected == {
+        "REWARD_RISK_BELOW_MIN_RR": 1,
+        "OUTSIDE_ENTRY_WINDOW": 1,
+        "QUOTE_STALE": 1,
+        "POSITION_OPEN": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("bid", "fut", "minutes", "status"),
+    [(121.0, 25820.0, 5, "TARGET"), (92.0, 25795.0, 5, "STOP"), (99.0, 25784.0, 5, "INVALIDATED"),
+     (101.0, 25801.0, 21, "TIME_STOP"), (101.0, 25801.0, 5, "OPEN")],
+)  # fmt: skip
+def test_outcomes_follow_the_risk_code(tr: Any, bid: float, fut: float, minutes: int, status: str) -> None:
+    t, q = tr
+    q.append([plan()])
+    t.on_signals(at(10, 0), {}, fresh)
+    t.update(at(10, minutes), fut, lambda _: bid)
+    o = t.items[0]
+    assert o["status"] == status
+    assert o["pnl_per_lot"] == round((bid - 100.0) * 65, 2)
+
+
+def test_hard_flat_closes_and_a_new_signal_can_follow_a_closed_one(tr: Any) -> None:
+    t, q = tr
+    q += [[plan(ts="x")], [plan(ts="y", side="PE", symbol="NSE:NIFTY25800PE", invalidation=25815.0)]]
+    t.on_signals(at(10, 0), {}, fresh)
+    t.update(at(10, 3), 25830.0, lambda _: 125.0)  # target
+    t.on_signals(at(11, 0), {}, fresh)
+    assert [o["dir"] for o in t.items] == ["BUY", "SELL"]
+    t.update(at(15, 29), 25800.0, lambda _: 103.0)
+    assert t.items[1]["status"] == "HARD_FLAT"
+    assert t.summary()["closed"] == 2
+
+
+def test_signals_file_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GALADRIEL_STATE_DIR", str(tmp_path))
+    write_signals("2026-12-04", [{"kind": "SIGNAL", "ts": "2026-12-04T10:00:00+05:30"}])
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "agents_journal.jsonl").write_text(
+        '{"ts": "2026-12-04T11:00:00+05:30", "event": "FILL_BUY", "side": "PE", "strike": 25750, "entry": 80}\n'
+        '{"ts": "2026-12-04T11:12:00+05:30", "event": "FILL_SELL", "reason": "TARGET", "exit": 96, "pnl": 1040}\n'
+    )
+    got = read_signals("2026-12-04")
+    assert [g["kind"] for g in got] == ["SIGNAL", "TAKEN"]
+    assert got[1]["status"] == "TARGET"
+    assert got[1]["pnl"] == 1040

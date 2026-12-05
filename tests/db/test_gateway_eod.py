@@ -41,7 +41,7 @@ def test_latest_session_bars_and_indicators(db: psycopg.Connection) -> None:
     assert out["session"]["date"] == days[-1].isoformat()
     assert len(out["bars"]) == 385
     b = out["bars"][0]
-    assert set(b) == {"t", "o", "h", "l", "c", "v", "delta", "uncl", "src"}
+    assert set(b) == {"t", "o", "h", "l", "c", "v", "delta", "uncl", "src", "cells"}
     assert b["delta"] is None  # candle-only history has no footprint: null, never 0
     assert out["indicators"] is not None
     assert out["indicators"]["vwap"] is not None

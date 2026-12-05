@@ -33,6 +33,8 @@ from engine.opt.desk import OptionsDesk
 from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles
 from engine.plumbing.clock import IST
+from engine.plumbing.opportunities import QUOTE_MAX_AGE_SEC as OPP_QUOTE_MAX_AGE_SEC
+from engine.plumbing.opportunities import OpportunityTracker, write_signals
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
@@ -222,6 +224,9 @@ class LiveView:
         self.asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), self.t_open, self.t_close, events=ev,
                                   adx_period=int(cfg.opt.ADX_PERIOD))  # fmt: skip
         self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
+        # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
+        # followed to their outcome (owner 2026-12-06)
+        self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.next_eval: int | None = None
         self.strat: dict[str, Any] = {"eval_ts": None, "evaluations": 0, "eligible": [], "ineligible": {},
                                       "candidates": [], "conflicts": []}  # fmt: skip
@@ -261,6 +266,51 @@ class LiveView:
                                      "level_price": c.level_price, "target": c.target_price,
                                      "agreeing": list(res.agreeing), "why": list(c.reasons)})  # fmt: skip
         st["candidates"] = st["candidates"][-STRAT_KEEP:]
+        fut = self._fut_price()
+        if res.candidates:
+            new = st["candidates"][-len(res.candidates) :]
+            view = {"orderbook": {"last_price": fut}, "options": self._chain_view(), "quotes": self.quotes,
+                    "strategies": {"candidates": new}}  # fmt: skip
+            self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
+        self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns))
+
+    def _fut_price(self) -> float | None:
+        p = self.last_ob.get("last_price")
+        return float(p) if p is not None else None
+
+    def _chain_view(self) -> dict[str, Any]:
+        """The chain rows the trade plans read (trade expiry, with symbols) and the desk's ATM strike."""
+        if self.chain is None:
+            return {"rows": []}
+        ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
+        rows = [{"strike": g.strike, "type": g.kind, "symbol": g.symbol, "bid": g.bid, "ask": g.ask, "ltp": g.ltp,
+                 "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta}
+                for g in ch.legs]  # fmt: skip
+        return {"desk": {"atm_strike": self.opt_snap.get("atm_strike")}, "spot": ch.spot, "rows": rows}
+
+    def _quote_age(self, sym: str | None, now_ns: int) -> float | None:
+        """Seconds since the price a plan used for ``sym``: the data socket's quote, else the chain's."""
+        if not sym:
+            return None
+        q = self.quotes.get(sym)
+        if q and "ns" in q and q.get("ask") is not None:
+            return (now_ns - int(q["ns"])) / 1e9
+        if self.chain is not None:
+            return (now_ns - int(self.chain["ns"])) / 1e9
+        return None
+
+    def _bid(self, sym: str | None, now_ns: int) -> float | None:
+        """The option's bid now: the data socket's when ≤ 10 s old, else the chain's when ≤ 10 s old."""
+        if not sym:
+            return None
+        q = self.quotes.get(sym)
+        if q and q.get("bid") is not None and (now_ns - int(q.get("ns", 0))) / 1e9 <= OPP_QUOTE_MAX_AGE_SEC:
+            return float(q["bid"])
+        if self.chain is None or (now_ns - int(self.chain["ns"])) / 1e9 > OPP_QUOTE_MAX_AGE_SEC:
+            return None
+        ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
+        g = next((g for g in ch.legs if g.symbol == sym), None)
+        return None if g is None or g.bid is None else float(g.bid)
 
     # -- feeding ----------------------------------------------------------------------------------
     def poll(self) -> int:
@@ -792,6 +842,8 @@ class LiveView:
             "history": hist,
             "sr": self.sr,
             "strategies": self.strat,
+            "signals": list(self.opps.items),
+            "signals_summary": self.opps.summary(),
             "quotes": {k: {**{kk: v for kk, v in q.items() if kk != "ns"}, "ts": _iso(int(q["ns"]))}
                        for k, q in self.quotes.items() if "ns" in q},
             "display": {
@@ -919,6 +971,8 @@ def run(
     _write({"ts": end.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
             "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
+    write_signals(today.isoformat(), list(lv.opps.items))
+    log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
     if check_only:  # smoke test: how long a restart takes to save / resume today's full state
         t0 = time.monotonic()
         probe = out.with_name(out.stem + ".ck")

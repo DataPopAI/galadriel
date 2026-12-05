@@ -22,6 +22,7 @@ import datetime as dt
 import functools
 import html
 import json
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
@@ -37,6 +38,8 @@ from engine.plumbing.fyers_auth import AuthError, LoginState, TokenStore, exchan
 from engine.plumbing.latest import read_latest
 from engine.plumbing.paths import refresh_path, state_dir, token_path
 from gateway import auth
+
+log = logging.getLogger("galadriel.gateway")
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
@@ -375,7 +378,27 @@ def api_eod(request: Request, date: str = Query(default="")) -> Response:
         else:
             body = eod(conn, day, cfg)
     body["settings"] = settings_view(cfg)
+    finish_body(body)
     return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
+def finish_body(body: dict[str, Any]) -> None:
+    """What the chart shows on top of either view (owner 2026-12-06): the few key support / resistance levels
+    (one list replacing zones + S/R), and the session's trade opportunities (live: from the live view; an
+    archived session: the file the live view or a replay wrote)."""
+    from engine.ind.key_levels import key_levels  # noqa: PLC0415
+    from engine.plumbing.opportunities import read_signals, taken_trades  # noqa: PLC0415
+
+    try:
+        body["key_levels"] = key_levels(body)
+    except Exception:
+        log.exception("key levels failed")
+        body["key_levels"] = []
+    day = (body.get("session") or {}).get("date")
+    if "signals" in body:  # the live view's own + the agents' actual PAPER trades today
+        body["signals"] = list(body["signals"]) + (taken_trades(str(day)) if day else [])
+    else:
+        body["signals"] = read_signals(str(day)) if day else []
 
 
 SETTINGS_KEYS = {
