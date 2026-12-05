@@ -1486,7 +1486,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? tag(
                             ie,
                             buy ? y(be.l) + 8 : y(be.h) - 24,
-                            `BUY ${sg.side}`,
+                            `BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
                             buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
                           )
