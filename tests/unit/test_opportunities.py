@@ -40,6 +40,15 @@ def tr(monkeypatch: pytest.MonkeyPatch) -> tuple[OpportunityTracker, list[list[d
     return OpportunityTracker(startup(), None, DAY, dt.time(9, 15), dt.time(15, 30), 65), queue
 
 
+# a key support and resistance around the 25,800 futures price of the fixture plans
+V: dict[str, Any] = {
+    "key_levels": [
+        {"price": 25798.0, "low": 25795.0, "high": 25801.0, "role": "SUPPORT", "sources": ["prev-day VAL", "IB low"]},
+        {"price": 25802.0, "low": 25799.0, "high": 25805.0, "role": "RESISTANCE", "sources": ["prev-day POC"]},
+    ]
+}
+
+
 def fresh(_: str | None) -> float:
     return 2.0
 
@@ -47,11 +56,11 @@ def fresh(_: str | None) -> float:
 def test_only_fully_qualified_signals_become_opportunities(tr: Any) -> None:
     t, q = tr
     q += [[plan(blocked="REWARD_RISK_BELOW_MIN_RR")], [plan(ts="a")], [plan(ts="b")], [plan(ts="c")], [plan(ts="d")]]
-    t.on_signals(at(10, 0), {}, fresh)  # blocked plan
-    t.on_signals(at(9, 20), {}, fresh)  # open blackout (09:15 + 20 min)
-    t.on_signals(at(10, 0), {}, lambda _: 25.0)  # quote 25 s old
-    t.on_signals(at(10, 0), {}, fresh)  # qualifies
-    t.on_signals(at(10, 1), {}, fresh)  # a position is already open
+    t.on_signals(at(10, 0), V, fresh)  # blocked plan
+    t.on_signals(at(9, 20), V, fresh)  # open blackout (09:15 + 20 min)
+    t.on_signals(at(10, 0), V, lambda _: 25.0)  # quote 25 s old
+    t.on_signals(at(10, 0), V, fresh)  # qualifies
+    t.on_signals(at(10, 1), V, fresh)  # a position is already open
     assert [o["signal_ts"] for o in t.items] == ["c"]
     o = t.items[0]
     assert o["dir"] == "BUY"
@@ -73,19 +82,24 @@ def test_only_fully_qualified_signals_become_opportunities(tr: Any) -> None:
 def test_outcomes_follow_the_risk_code(tr: Any, bid: float, fut: float, minutes: int, status: str) -> None:
     t, q = tr
     q.append([plan()])
-    t.on_signals(at(10, 0), {}, fresh)
+    t.on_signals(at(10, 0), V, fresh)
     t.update(at(10, minutes), fut, lambda _: bid)
     o = t.items[0]
     assert o["status"] == status
     assert o["pnl_per_lot"] == round((bid - 100.0) * 65, 2)
+    if status != "OPEN":  # the account's P&L: the risk code's lots, after costs
+        assert o["lots"] >= 1
+        assert o["pnl_gross"] == round((bid - 100.0) * 65 * o["lots"], 2)
+        assert 0 < o["costs"] < 200
+        assert o["pnl_net"] == round(o["pnl_gross"] - o["costs"], 2)
 
 
 def test_hard_flat_closes_and_a_new_signal_can_follow_a_closed_one(tr: Any) -> None:
     t, q = tr
     q += [[plan(ts="x")], [plan(ts="y", side="PE", symbol="NSE:NIFTY25800PE", invalidation=25815.0)]]
-    t.on_signals(at(10, 0), {}, fresh)
+    t.on_signals(at(10, 0), V, fresh)
     t.update(at(10, 3), 25830.0, lambda _: 125.0)  # target
-    t.on_signals(at(11, 0), {}, fresh)
+    t.on_signals(at(11, 0), V, fresh)
     assert [o["dir"] for o in t.items] == ["BUY", "SELL"]
     t.update(at(15, 29), 25800.0, lambda _: 103.0)
     assert t.items[1]["status"] == "HARD_FLAT"
@@ -110,15 +124,15 @@ def test_repeat_stale_and_unconfirmed_signals_are_not_opportunities(tr: Any) -> 
     t, q = tr
     q += [[plan(ts="a")], [plan(ts="b")], [plan(ts="c", age_sec=120)], [plan(ts="d", agreeing=[])],
           [plan(ts="e", agreeing=[], level_price=25790.0)]]  # fmt: skip
-    t.on_signals(at(10, 0), {}, fresh)
+    t.on_signals(at(10, 0), V, fresh)
     t.update(at(10, 2), 25830.0, lambda _: 125.0)  # target hit, flat again
-    t.on_signals(at(10, 5), {}, fresh)  # same setup 5 min later: churn
-    t.on_signals(at(10, 30), {}, fresh)  # 2-minute-old trigger
-    t.on_signals(at(10, 31), {}, fresh)  # one strategy alone, no level
-    kl = [{"price": 25788.0, "low": 25785.0, "high": 25792.0, "role": "SUPPORT", "sources": ["prev-day VAL", "IB low"]}]
-    t.on_signals(at(10, 32), {"key_levels": kl}, fresh)  # alone, but at a key support
+    t.on_signals(at(10, 5), V, fresh)  # same setup 5 min later: churn
+    t.on_signals(at(10, 30), V, fresh)  # 2-minute-old trigger
+    t.on_signals(at(10, 31), {}, fresh)  # not at any key level (another strategy agreeing does not replace it)
+    kl = [{"price": 25806.0, "low": 25803.0, "high": 25809.0, "role": "SUPPORT", "sources": ["prev-day VAL", "IB low"]}]
+    t.on_signals(at(10, 32), {"key_levels": kl}, fresh)  # at a key support
     assert [o["signal_ts"] for o in t.items] == ["a", "e"]
-    assert t.items[1]["confirmation"].startswith("at key support 25788")
+    assert t.items[1]["confirmation"].startswith("at key support 25806")
     assert t.rejected == {"COOLDOWN_SAME_SETUP": 1, "TRIGGER_NOT_FRESH": 1, "UNCONFIRMED": 1}
 
 

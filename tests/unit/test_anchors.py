@@ -114,3 +114,16 @@ def test_room_to_the_nearest_opposing_level() -> None:
     assert p["next_level"]["sources"] == ["PDH"]
     _room(p, {"key_levels": kl}, 25840.0, -1.0, 20.0)
     assert p["room_pts"] == 75.0
+
+
+def test_entries_only_at_a_key_level_of_the_right_role() -> None:
+    from agents.plans import at_key_level
+
+    kl = [{"price": 25582, "low": 25578, "high": 25586, "role": "SUPPORT",
+           "sources": ["prev-day low", "IB low"]},
+          {"price": 25900, "low": 25896, "high": 25904, "role": "RESISTANCE", "sources": ["prev-week high"]}]  # fmt: skip
+    v = {"key_levels": kl}
+    assert at_key_level(v, 25590.0, "CE") == "at key support 25582 (prev-day low + IB low)"
+    assert at_key_level(v, 25750.0, "CE") is None  # mid-range: a random price, no entry (2026-12-04 11:31)
+    assert at_key_level(v, 25590.0, "PE") is None  # a PE needs a resistance
+    assert at_key_level(v, 25893.0, "PE") is not None

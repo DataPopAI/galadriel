@@ -16,9 +16,14 @@ applies before the AI Execution agent can enter passes at that moment:
 6. fresh: the strategy's trigger is ≤ ``FRESH_SEC`` old (not a signal minutes old, re-priced);
 7. not a repeat: the same strategy and side ≥ ``COOLDOWN_MIN`` after its last opportunity (2026-12-04 replay:
    the same setup re-fired seconds after each exit — churn, not new opportunities);
-8. confirmed: another strategy agrees on the side, or the signal stands at a key level of the right role
-   (a support within ``AT_LEVEL_PTS`` of the signal price for a CE, a resistance for a PE) — a reversal at a
-   level institutions defend, not in the middle of nowhere.
+8. at a key level (owner 2026-12-06 03:02: "loss making trades were taken at random price levels"): the
+   futures price at the signal is within ``agents.plans.AT_LEVEL_PTS`` of a key support (a CE) or resistance
+   (a PE) as the levels stood at that moment. Another strategy agreeing is reported, but never replaces the level.
+
+Size and P&L as the account would see them: lots from the risk code's own AFFORD sizing on risk.PAPER_CAPITAL
+(``engine.risk.sizing.size_afford``: 90 % of capital buys lots, loss at the stop ≤ 10 %), costs from the
+Options cost schedule (brokerage, STT, exchange, SEBI, stamp, GST; entry at the ask and exit at the bid already
+pay the spread). ``pnl_per_lot`` stays the gross per-lot figure; ``pnl_net`` is the position after costs.
 
 Then each opportunity is followed forward on the same option's bid, the way the risk code manages a position:
 TARGET (bid ≥ target premium), STOP (bid ≤ stop premium), INVALIDATED (futures through the invalidation),
@@ -37,8 +42,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
+from engine.risk.sizing import Multipliers, Room, size_afford
 
 __all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_signals"]
 
@@ -46,7 +53,6 @@ QUOTE_MAX_AGE_SEC = 10.0
 MAX_PER_DAY = 6
 FRESH_SEC = 30.0
 COOLDOWN_MIN = 15.0
-AT_LEVEL_PTS = 8.0
 
 
 def signals_path(day: str) -> Path:
@@ -116,17 +122,15 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
 
 
 def _confirmation(p: Mapping[str, Any], view: Mapping[str, Any]) -> str | None:
-    """Why the signal is more than one strategy's opinion, or None."""
+    """The key level the plan stands at (the plan's own check, ``agents.plans.at_key_level``) and any other
+    strategy agreeing; None when the plan is not at a key level."""
+    from agents.plans import at_key_level  # noqa: PLC0415
+
+    at = p.get("at_level") or at_key_level(view, float(p.get("nifty_fut") or p["signal_price"]), str(p["side"]))
+    if at is None:
+        return None
     others = [a for a in p.get("agreeing") or [] if a != p["strategy"]]
-    if others:
-        return "also firing: " + ", ".join(others)
-    role = "SUPPORT" if p["side"] == "CE" else "RESISTANCE"
-    px = float(p.get("nifty_fut") or p["signal_price"])  # where price is now, not the signal's own level
-    for lv in view.get("key_levels") or []:
-        if lv.get("role") == role and float(lv["low"]) - AT_LEVEL_PTS <= px <= float(lv["high"]) + AT_LEVEL_PTS:
-            src = " + ".join(list(lv.get("sources") or [])[:3])
-            return f"at key {role.lower()} {float(lv['price']):.0f} ({src})"
-    return None
+    return at + (f"; also firing: {', '.join(others)}" if others else "")
 
 
 def _t(x: Any) -> dt.time:
@@ -146,6 +150,24 @@ class OpportunityTracker:
         self.items: list[dict[str, Any]] = []
         self.seen: set[tuple[str, str]] = set()  # (strategy, signal ts) already considered
         self.rejected: dict[str, int] = {}  # why fired signals were not opportunities (counts)
+        o = cfg.opt
+        self.costs = CostSchedule(*(float(getattr(o, k)) for k in (
+            "COST_BROKERAGE_PER_ORDER", "COST_STT_SELL_FRAC", "COST_EXCH_TXN_FRAC", "COST_CLEARING_FRAC",
+            "COST_SEBI_FRAC", "COST_IPFT_FRAC", "COST_GST_FRAC", "COST_STAMP_BUY_FRAC")))  # fmt: skip
+        self.capital = float(cfg.risk.PAPER_CAPITAL)
+
+    def _lots(self, entry: float, stop: float) -> int:
+        """The risk code's AFFORD sizing on the PAPER capital (no other position, full limit room)."""
+        r = self.cfg.risk
+        cap = self.capital
+        req = {"premium_per_lot": entry * self.lot, "risk_per_lot": (entry - stop) * self.lot,
+               "round_trip_cost_per_lot": round_trip_cost(entry, stop, self.lot, 0.0, self.costs)}  # fmt: skip
+        room = Room(daily=float(r.DAILY_LOSS_PCT) * cap, weekly=float(r.WEEKLY_LOSS_PCT) * cap,
+                    monthly=float(r.MONTHLY_LOSS_PCT) * cap, drawdown=float(r.MAX_TOLERABLE_DD) * cap)  # fmt: skip
+        try:
+            return int(size_afford(req, Multipliers(), room, cap, cap, 0, self.lot, self.cfg).lots)
+        except ValueError:
+            return 0
 
     def _reject(self, why: str) -> None:
         self.rejected[why] = self.rejected.get(why, 0) + 1
@@ -197,6 +219,10 @@ class OpportunityTracker:
             if len(self.items) >= MAX_PER_DAY:
                 self._reject("MAX_TRADES_DAY")
                 continue
+            lots = self._lots(float(p["entry_premium"]), float(p["stop_premium"]))
+            if lots < 1:
+                self._reject("CAPITAL_INSUFFICIENT")
+                continue
             why = [str(w) for w in p.get("why") or []]
             self.items.append({
                 "kind": "SIGNAL", "ts": now.isoformat(timespec="seconds"), "signal_ts": p["signal_ts"],
@@ -211,7 +237,8 @@ class OpportunityTracker:
                 "agreeing": [a for a in p.get("agreeing") or [] if a != p["strategy"]], "why": why[:4],
                 "exit_rule": p.get("exit_rule"), "lot": self.lot, "status": "OPEN", "mfe": 0.0, "mae": 0.0,
                 "room_pts": p.get("room_pts"), "next_level": p.get("next_level"),
-                "min_target_pts": p.get("min_target_pts"), "confirmation": confirm,
+                "min_target_pts": p.get("min_target_pts"), "confirmation": confirm, "lots": lots,
+                "capital": self.capital,
             })  # fmt: skip
 
     def update(self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None]) -> None:
@@ -241,6 +268,10 @@ class OpportunityTracker:
         if why is not None:
             o.update(status=why, exit_ts=now.isoformat(timespec="seconds"), exit_premium=round(bid, 2),
                      held_min=round(held, 1), pnl_per_lot=round((bid - entry) * self.lot, 2))  # fmt: skip
+            units = int(o.get("lots") or 0) * self.lot
+            cost = round_trip_cost(entry, bid, units, 0.0, self.costs) if units else 0.0
+            o.update(costs=round(cost, 2), pnl_gross=round((bid - entry) * units, 2),
+                     pnl_net=round((bid - entry) * units - cost, 2))  # fmt: skip
         else:
             o["mark"] = round(bid, 2)
             o["pnl_per_lot"] = round((bid - entry) * self.lot, 2)

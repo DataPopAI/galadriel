@@ -40,6 +40,11 @@ def view(now: dt.datetime = NOW, bid: float = 100.0, ask: float = 101.0) -> dict
                          "oi": 1e6, "oi_change": 1e4, "iv": 14.0, "delta": 0.5 if typ == "CE" else -0.5})  # fmt: skip
     return {
         "live": {"ts": now.isoformat(), "price": 25530.0},
+        # price stands at a key support (PDL + IB low) with room above: entries here are allowed
+        "key_levels": [{"price": 25522.0, "low": 25519.0, "high": 25525.0, "role": "SUPPORT", "rank": 1,
+                        "score": 5.0, "sources": ["prev-day low", "IB low"]},
+                       {"price": 25600.0, "low": 25597.0, "high": 25603.0, "role": "RESISTANCE", "rank": 1,
+                        "score": 4.0, "sources": ["prev-day POC"]}],
         "bars": bars,
         "orderbook": {"last_price": 25530.0, "best_bid": 25529.9, "best_ask": 25530.0, "imbalance": {"I5": 0.3},
                       "cvd": {"session": 1200.0, "slope": 3.0}, "per_row": [], "absorption": [

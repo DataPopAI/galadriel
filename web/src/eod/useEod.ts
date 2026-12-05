@@ -131,6 +131,11 @@ export interface Signal {
   readonly exit_ts?: string | null;
   readonly source?: string;
   readonly mode?: string;
+  readonly lots?: number | null;
+  readonly lot?: number | null;
+  readonly costs?: number | null;
+  readonly pnl_gross?: number | null;
+  readonly pnl_net?: number | null;
   readonly room_pts?: number | null;
   readonly next_level?: { readonly price: number; readonly sources: readonly string[] } | null;
 }

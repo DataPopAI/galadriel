@@ -207,7 +207,7 @@ function SignalCard({
     v === null || v === undefined ? "—" : `₹${v.toFixed(2)}`;
   const pnl = s.pnl_per_lot ?? s.pnl ?? null;
   return (
-    <div className={`sig-card ${buy ? "buy" : "sell"}`}>
+    <div className={`sig-card ${buy ? "ce" : "pe"}`}>
       <button type="button" className="close" onClick={onClose} aria-label="Close">
         ×
       </button>
@@ -215,8 +215,9 @@ function SignalCard({
         {s.kind === "TAKEN"
           ? `TAKEN (AI agent, ${s.mode ?? "PAPER"}) · `
           : "REPLAY TRADE · "}
-        {buy ? "BUY" : "SELL"} · buy NIFTY {String(s.strike ?? "—")}{" "}
-        {s.side} at {rupees(s.entry_premium)}
+        BUY NIFTY {String(s.strike ?? "—")} {s.side} at{" "}
+        {rupees(s.entry_premium)}
+        {s.lots ? ` · ${String(s.lots)} lot${s.lots > 1 ? "s" : ""}` : ""}
       </b>
       <div className="muted">
         {s.ts.slice(11, 19)} IST
@@ -258,11 +259,25 @@ function SignalCard({
                 : s.mark !== undefined && s.mark !== null
                   ? ` · now ${rupees(s.mark)}`
                   : ""}
-              {pnl !== null
-                ? ` · ${pnl >= 0 ? "+" : ""}₹${pnl.toLocaleString("en-IN")} per lot${s.kind === "TAKEN" ? "" : " before costs"}`
-                : ""}
             </td>
           </tr>
+          {s.pnl_net !== undefined && s.pnl_net !== null ? (
+            <tr>
+              <td>Result</td>
+              <td>
+                {`${rupees(s.entry_premium)} → ${rupees(s.exit_premium)} = ${(s.exit_premium ?? 0) - (s.entry_premium ?? 0) >= 0 ? "+" : "−"}₹${Math.abs((s.exit_premium ?? 0) - (s.entry_premium ?? 0)).toFixed(2)} × ${String(s.lot ?? 65)} × ${String(s.lots ?? 0)} lots = ₹${(s.pnl_gross ?? 0).toLocaleString("en-IN")} gross − ₹${(s.costs ?? 0).toLocaleString("en-IN")} costs = `}
+                <b>{`${s.pnl_net >= 0 ? "+" : "−"}₹${Math.abs(s.pnl_net).toLocaleString("en-IN")} net`}</b>
+              </td>
+            </tr>
+          ) : pnl !== null ? (
+            <tr>
+              <td>Result</td>
+              <td>
+                <b>{`${pnl >= 0 ? "+" : "−"}₹${Math.abs(pnl).toLocaleString("en-IN")}`}</b>
+                {s.kind === "TAKEN" ? " net (paper book)" : " per lot, before costs"}
+              </td>
+            </tr>
+          ) : null}
         </tbody>
       </table>
       {s.confirmation || s.room_pts !== undefined ? (
@@ -1426,7 +1441,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                     const be = ie === undefined ? undefined : bars[ie];
                     const bx = ix === undefined ? undefined : bars[ix];
                     const buy = sg.side === "CE";
-                    const pnl = sg.pnl_per_lot ?? sg.pnl ?? null;
+                    // the account's result: net of costs on the lots the risk code sizes (TAKEN: the book's)
+                    const pnl = sg.pnl_net ?? sg.pnl ?? null;
                     const tag = (
                       i: number,
                       yTop: number,
@@ -1470,8 +1486,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? tag(
                             ie,
                             buy ? y(be.l) + 8 : y(be.h) - 24,
-                            `${buy ? "BUY" : "SELL"} ${sg.side}`,
-                            buy ? "buy" : "sell",
+                            `BUY ${sg.side}`,
+                            buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
                           )
                         : null;
@@ -1480,7 +1496,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? tag(
                             ix,
                             buy ? y(bx.h) - 24 : y(bx.l) + 8,
-                            `EXIT ${pnl === null ? "" : `${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
+                            `EXIT ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${sg.exit_premium.toFixed(2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
                             `exit ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
                             buy ? y(bx.h) - 1 : y(bx.l) + 1,
                           )
@@ -1786,15 +1802,15 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             if (tr.length === 0) return " No trades this session.";
             const closed = tr.filter((t) => t.exit_ts);
             const pl = closed.reduce(
-              (a, t) => a + (t.pnl_per_lot ?? t.pnl ?? 0),
+              (a, t) => a + (t.pnl_net ?? t.pnl ?? 0),
               0,
             );
-            const won = closed.filter((t) => (t.pnl_per_lot ?? t.pnl ?? 0) > 0);
+            const won = closed.filter((t) => (t.pnl_net ?? t.pnl ?? 0) > 0);
             const src =
               tr[0]?.kind === "TAKEN"
                 ? "trades taken"
                 : "trades the system took in the replay";
-            return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} per lot${tr[0]?.kind === "TAKEN" ? "" : " before costs"}).`;
+            return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} net after costs on the risk code's lots).`;
           })()}
         </div>
       </div>

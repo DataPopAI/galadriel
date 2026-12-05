@@ -15,6 +15,9 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * blocked when the spread is over opt.SPREAD_HARD_MAX or reward/risk is under risk.MIN_RR;
 * blocked as ``LEVEL_TOO_FAR_FROM_PRICE`` when the invalidation is more than ``STOP_MAX_MULT`` × the minimum
   target (≥ ``STOP_MAX_FLOOR_PTS``) from price: the trigger's level is stale, not a trade at the level;
+* blocked as ``NOT_AT_KEY_LEVEL`` unless the futures price is within ``AT_LEVEL_PTS`` of a key support (a CE)
+  or resistance (a PE) as the levels stand now (owner 2026-12-06 03:02: no entries at random price levels);
+  ``at_level`` names the level and its evidence;
 * the nearest opposing key level (engine/ind/key_levels.py: a resistance above for a CE, a support below for a
   PE) and the room to it in index points; ``KEY_LEVEL_BEFORE_MIN_TARGET`` when that level stands before the
   strategy's minimum target (owner 2026-12-06: trade into room, not into a wall);
@@ -34,11 +37,12 @@ from agents.facts import near_atm_quotes
 from engine.strat.guards import Candidate, strategy_exit_plan
 from engine.strat.registry import Registry
 
-__all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "trade_plans"]
+__all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "at_key_level", "trade_plans"]
 
 CANDIDATE_MAX_AGE_SEC = 600.0
 STOP_BUFFER_PTS = 5.0
 STOP_MAX_MULT = 2.0  # the invalidation may be at most this × the strategy's minimum target from price …
+AT_LEVEL_PTS = 8.0  # the entry must be within this of a key support (CE) / resistance (PE)
 STOP_MAX_FLOOR_PTS = 30.0  # … and at least this (2026-12-04 replay: a sweep of the day's low re-fired 260 pts above it)
 DELTA_FLOOR = 0.35
 MIN_STOP_FRAC = 0.05
@@ -154,10 +158,23 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):
             plan["blocked"] = "REWARD_RISK_BELOW_MIN_RR"
         _room(plan, view, fut, up, min_t)
+        plan["at_level"] = at_key_level(view, fut, side)
+        if not plan.get("blocked") and plan["at_level"] is None:
+            plan["blocked"] = "NOT_AT_KEY_LEVEL"
         if not plan.get("blocked") and plan.get("room_pts") is not None and plan["room_pts"] < min_t:
             plan["blocked"] = "KEY_LEVEL_BEFORE_MIN_TARGET"
         plans.append(plan)
     return plans
+
+
+def at_key_level(view: Mapping[str, Any], fut: float, side: str) -> str | None:
+    """The key support (CE) / resistance (PE) price stands at now, with its evidence; None when none."""
+    role = "SUPPORT" if side == "CE" else "RESISTANCE"
+    for lv in view.get("key_levels") or []:
+        if lv.get("role") == role and float(lv["low"]) - AT_LEVEL_PTS <= fut <= float(lv["high"]) + AT_LEVEL_PTS:
+            src = " + ".join(list(lv.get("sources") or [])[:3])
+            return f"at key {role.lower()} {float(lv['price']):.0f} ({src})"
+    return None
 
 
 def _room(plan: dict[str, Any], view: Mapping[str, Any], fut: float, up: float, min_t: float) -> None:
