@@ -99,6 +99,9 @@ export interface KeyLevel {
   readonly sources: readonly string[];
   readonly role: "SUPPORT" | "RESISTANCE";
   readonly rank: number;
+  /** The whole area when weaker levels within 20 pts joined this one (the drawn band is the level's own). */
+  readonly area_low?: number;
+  readonly area_high?: number;
 }
 export interface Signal {
   readonly kind: "SIGNAL" | "TAKEN";

@@ -171,11 +171,12 @@ def key_levels(body: Mapping[str, Any]) -> list[dict[str, Any]]:
         for lv in sorted(side, key=lambda lv: -lv["score"]):
             host = next((c for c in chosen if abs(c["price"] - lv["price"]) < MIN_SEP_PTS), None)
             if host is not None:
-                host.update(low=min(host["low"], lv["low"]), high=max(host["high"], lv["high"]),
+                # the drawn band stays the stronger level's own; the whole area is reported alongside
+                host.update(area_low=min(host["area_low"], lv["low"]), area_high=max(host["area_high"], lv["high"]),
                             score=round(host["score"] + lv["score"], 2),
                             sources=host["sources"] + lv["sources"])  # fmt: skip
             elif len(chosen) < MAX_PER_SIDE:
-                chosen.append(dict(lv))
+                chosen.append({**lv, "area_low": lv["low"], "area_high": lv["high"]})
         for rank, lv in enumerate(sorted(chosen, key=lambda lv: -lv["score"]), 1):
             out.append({**lv, "role": role, "rank": rank})
     return sorted(out, key=lambda lv: lv["price"])

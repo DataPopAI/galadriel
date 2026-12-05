@@ -1232,7 +1232,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       width={plotW}
                       y={top}
                       height={h}
-                      style={{ opacity: 0.1 + 0.05 * Math.min(6, z.score) }}
+                      style={{
+                        opacity:
+                          (fpMode ? 0.4 : 1) *
+                          (0.1 + 0.05 * Math.min(6, z.score)),
+                      }}
                     />
                     <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
                     <text x={6} y={top - 2} className="sr-label">
@@ -1243,7 +1247,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       })}{" "}
                       · {z.sources.join(" + ")}
                     </text>
-                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)} · score ${z.score.toFixed(1)} · ${z.sources.join(", ")}`}</title>
+                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)}${z.area_low !== undefined && (z.area_low < z.low || (z.area_high ?? z.high) > z.high) ? ` (area ${z.area_low.toFixed(0)}–${(z.area_high ?? z.high).toFixed(0)})` : ""} · score ${z.score.toFixed(1)} · ${z.sources.join(", ")}`}</title>
                   </g>
                 );
               })}

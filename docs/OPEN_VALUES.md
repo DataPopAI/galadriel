@@ -34,6 +34,16 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 | Agents on failed data | the desk makes no model call, brief = DATA UPDATE FAILED (invalid); no new entry while Orderbook / Indicators / Options / Strategies data failed; an open position stays under its code stop | Owner 2026-12-04 |
 | Unfinished auctions | no longer drawn on the charts (key lines and zone sources); still computed and archived for the desks | Owner 2026-12-04 |
 
+## Chart: key S/R and opportunity tags (owner 2026-12-06) — values in force
+"Zones" and "S/R" answered the same question from different evidence; they are one list now (`engine/ind/key_levels.py`), and the chart shows Buy / Sell tags only where every code entry gate passed (`engine/plumbing/opportunities.py`). Naked POCs, merged zones, magnets / IB lines and trap zones are no longer drawn; the volume profile shows the previous and current day only.
+| Value | Set to | Basis |
+|---|---|---|
+| Key-level votes (weights) | previous day POC / high / low 3, VAH / VAL 2; today high / low / POC 2, VAH / VAL 1.5; swing S/R 1 + 0.5 × (touches − 2) ≤ 3, × 0.8 per session since touched; option-OI call / put wall (trade expiry, + basis) 2.5 (provisional) | Agreement between independent methods is what makes a level matter; prior-day profile levels are the most cited intraday references |
+| Merge / select | votes within 10 pts (ind.SR_MERGE_PTS) = one level; shown only within 1 × the mean daily range of the last 5 sessions (≥ 60 pts), score ≥ 2, ≤ 3 per side; a level within 20 pts of a stronger one joins it (provisional) | 2026-12-04 chart review: S1/S2 19 pts apart overlapped. Validate after 20 sessions: share of levels price reacted at (≥ 10-pt reversal within ±5 pts) vs random prices |
+| Opportunity gates | fired strategy + complete trade plan (liquid strike in the delta band, spread ≤ 2.5 %, R/R ≥ 1.5, not beyond invalidation) + quote ≤ 10 s + entry window (09:35–15:10) + flat + ≤ 6/day | The same gates the risk code applies before the AI Execution agent can enter |
+| Opportunity outcome | followed on the option's bid: TARGET / STOP / INVALIDATED / TIME_STOP (not paid by the time stop) / HARD_FLAT 15:29; P&L per lot before costs; outcomes never select what is shown | Honest record: wins and losses alike |
+| Footprint | drawn at 1 m with ≤ 60 bars on screen; archived sessions now carry the cells; the Footprint button zooms to 40 bars | Owner: "footprint charts are not visible even when zoomed in" (archived days had no cells) |
+
 ## Resolved
 | Value | Set to | Basis |
 |---|---|---|
