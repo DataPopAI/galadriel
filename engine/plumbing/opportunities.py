@@ -12,7 +12,13 @@ applies before the AI Execution agent can enter passes at that moment:
 4. inside the entry window: not in the first exe.OPEN_BLACKOUT_MIN or the last risk.CLOSE_BLACKOUT_MIN, before
    exe.HARD_FLAT_TIME;
 5. flat: one position at a time, like the trading loop — a signal while a simulated trade is open is not a
-   new opportunity; at most ``MAX_PER_DAY`` (the agents' max_trades_day).
+   new opportunity; at most ``MAX_PER_DAY`` (the agents' max_trades_day);
+6. fresh: the strategy's trigger is ≤ ``FRESH_SEC`` old (not a signal minutes old, re-priced);
+7. not a repeat: the same strategy and side ≥ ``COOLDOWN_MIN`` after its last opportunity (2026-12-04 replay:
+   the same setup re-fired seconds after each exit — churn, not new opportunities);
+8. confirmed: another strategy agrees on the side, or the signal stands at a key level of the right role
+   (a support within ``AT_LEVEL_PTS`` of the signal price for a CE, a resistance for a PE) — a reversal at a
+   level institutions defend, not in the middle of nowhere.
 
 Then each opportunity is followed forward on the same option's bid, the way the risk code manages a position:
 TARGET (bid ≥ target premium), STOP (bid ≤ stop premium), INVALIDATED (futures through the invalidation),
@@ -38,6 +44,9 @@ __all__ = ["OpportunityTracker", "read_signals", "signals_path", "write_signals"
 
 QUOTE_MAX_AGE_SEC = 10.0
 MAX_PER_DAY = 6
+FRESH_SEC = 30.0
+COOLDOWN_MIN = 15.0
+AT_LEVEL_PTS = 8.0
 
 
 def signals_path(day: str) -> Path:
@@ -92,6 +101,20 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
     return out
 
 
+def _confirmation(p: Mapping[str, Any], view: Mapping[str, Any]) -> str | None:
+    """Why the signal is more than one strategy's opinion, or None."""
+    others = [a for a in p.get("agreeing") or [] if a != p["strategy"]]
+    if others:
+        return "also firing: " + ", ".join(others)
+    role = "SUPPORT" if p["side"] == "CE" else "RESISTANCE"
+    px = float(p.get("level_price") or p["signal_price"])
+    for lv in view.get("key_levels") or []:
+        if lv.get("role") == role and float(lv["low"]) - AT_LEVEL_PTS <= px <= float(lv["high"]) + AT_LEVEL_PTS:
+            src = " + ".join(list(lv.get("sources") or [])[:3])
+            return f"at key {role.lower()} {float(lv['price']):.0f} ({src})"
+    return None
+
+
 def _t(x: Any) -> dt.time:
     return dt.time.fromisoformat(str(x))
 
@@ -142,6 +165,21 @@ class OpportunityTracker:
             if self.open_item is not None:
                 self._reject("POSITION_OPEN")
                 continue
+            if float(p.get("age_sec") or 0) > FRESH_SEC:
+                self._reject("TRIGGER_NOT_FRESH")
+                continue
+            last = next((o for o in reversed(self.items)
+                         if o["strategy"] == p["strategy"] and o["side"] == p["side"]), None)  # fmt: skip
+            if (
+                last is not None
+                and (now - dt.datetime.fromisoformat(str(last["ts"]))).total_seconds() < 60 * COOLDOWN_MIN
+            ):
+                self._reject("COOLDOWN_SAME_SETUP")
+                continue
+            confirm = _confirmation(p, view)
+            if confirm is None:
+                self._reject("UNCONFIRMED")
+                continue
             if len(self.items) >= MAX_PER_DAY:
                 self._reject("MAX_TRADES_DAY")
                 continue
@@ -159,7 +197,7 @@ class OpportunityTracker:
                 "agreeing": [a for a in p.get("agreeing") or [] if a != p["strategy"]], "why": why[:4],
                 "exit_rule": p.get("exit_rule"), "lot": self.lot, "status": "OPEN", "mfe": 0.0, "mae": 0.0,
                 "room_pts": p.get("room_pts"), "next_level": p.get("next_level"),
-                "min_target_pts": p.get("min_target_pts"),
+                "min_target_pts": p.get("min_target_pts"), "confirmation": confirm,
             })  # fmt: skip
 
     def update(self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None]) -> None:

@@ -27,7 +27,8 @@ def plan(
          "level_price": 25790.0, "thesis_target": 25840.0, "invalidation": 25785.0, "points_to_invalidation": 15.0,
          "points_to_target": 40.0, "time_stop_min": 20, "strike": 25800, "symbol": "NSE:NIFTY25800CE", "delta": 0.5,
          "entry_premium": 100.0, "stop_premium": 92.5, "target_premium": 120.0, "paid_premium": 107.5,
-         "reward_risk": 2.67, "spread_pct": 0.5, "why": ["swept 25790, reclaimed"], "agreeing": [sid]}  # fmt: skip
+         "reward_risk": 2.67, "spread_pct": 0.5, "why": ["swept 25790, reclaimed"],
+         "agreeing": [sid, "divergence_reversal"]}  # fmt: skip
     p.update(kw)
     return p
 
@@ -103,3 +104,19 @@ def test_signals_file_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert [g["kind"] for g in got] == ["SIGNAL", "TAKEN"]
     assert got[1]["status"] == "TARGET"
     assert got[1]["pnl"] == 1040
+
+
+def test_repeat_stale_and_unconfirmed_signals_are_not_opportunities(tr: Any) -> None:
+    t, q = tr
+    q += [[plan(ts="a")], [plan(ts="b")], [plan(ts="c", age_sec=120)], [plan(ts="d", agreeing=[])],
+          [plan(ts="e", agreeing=[], level_price=25790.0)]]  # fmt: skip
+    t.on_signals(at(10, 0), {}, fresh)
+    t.update(at(10, 2), 25830.0, lambda _: 125.0)  # target hit, flat again
+    t.on_signals(at(10, 5), {}, fresh)  # same setup 5 min later: churn
+    t.on_signals(at(10, 30), {}, fresh)  # 2-minute-old trigger
+    t.on_signals(at(10, 31), {}, fresh)  # one strategy alone, no level
+    kl = [{"price": 25788.0, "low": 25785.0, "high": 25792.0, "role": "SUPPORT", "sources": ["prev-day VAL", "IB low"]}]
+    t.on_signals(at(10, 32), {"key_levels": kl}, fresh)  # alone, but at a key support
+    assert [o["signal_ts"] for o in t.items] == ["a", "e"]
+    assert t.items[1]["confirmation"].startswith("at key support 25788")
+    assert t.rejected == {"COOLDOWN_SAME_SETUP": 1, "TRIGGER_NOT_FRESH": 1, "UNCONFIRMED": 1}

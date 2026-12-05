@@ -127,6 +127,9 @@ export interface Signal {
   readonly mark?: number | null;
   readonly pnl_per_lot?: number | null;
   readonly pnl?: number | null;
+  readonly confirmation?: string | null;
+  readonly room_pts?: number | null;
+  readonly next_level?: { readonly price: number; readonly sources: readonly string[] } | null;
 }
 export interface ExpiryTable {
   readonly expiry: string;

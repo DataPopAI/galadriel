@@ -267,6 +267,16 @@ function SignalCard({
           </tr>
         </tbody>
       </table>
+      {s.confirmation || s.room_pts !== undefined ? (
+        <div className="why">
+          {s.confirmation ? <>Confirmed: {s.confirmation}. </> : null}
+          {s.room_pts !== undefined && s.room_pts !== null
+            ? `Room: ${s.room_pts.toFixed(0)} pts to ${s.next_level ? `${s.next_level.price.toFixed(0)} (${s.next_level.sources.slice(0, 2).join(" + ")})` : "the next level"}.`
+            : s.kind === "SIGNAL"
+              ? "Room: no key level against it within a day's range."
+              : ""}
+        </div>
+      ) : null}
       <div className="why">
         <b>Why:</b>{" "}
         {[...(s.why ?? []), s.reason ?? ""].filter(Boolean).join("; ") ||
@@ -277,9 +287,11 @@ function SignalCard({
       </div>
       {s.kind === "SIGNAL" ? (
         <div className="muted small">
-          Every code entry gate passed: liquid strike in the strategy's delta
-          band, spread ≤ 2.5%, reward/risk ≥ 1.5, fresh quote, entry window,
-          no open position. Live, the AI Execution agent makes the final call.
+          Every code entry gate passed: fresh trigger, confirmed by a second
+          strategy or a key level, no key level before the minimum target,
+          liquid strike in the delta band, spread ≤ 2.5%, reward/risk ≥ 1.5,
+          fresh quote, entry window, no open position, not a repeat within 15
+          min. Live, the AI Execution agent makes the final call.
         </div>
       ) : null}
     </div>
