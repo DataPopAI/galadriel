@@ -404,6 +404,17 @@ def finish_body(body: dict[str, Any]) -> None:
         body["signals"] = trade_tags(taken_trades(str(day)) if day else [])
     else:
         body["signals"] = trade_tags(read_signals(str(day)) if day else [])
+    for sg in body["signals"]:
+        sg["session"] = str(day)
+    # the history sessions drawn left of today carry their own entry / exit tags (owner 2026-12-06 03:47):
+    # a replay's trades where one was run, else the trades the agents took that day
+    for d in sorted({str(b.get("session")) for b in body.get("history") or [] if b.get("session")}):
+        try:
+            tags = trade_tags(read_signals(d)) or trade_tags(taken_trades(d))
+        except Exception:
+            log.exception("history trade tags failed for %s", d)
+            continue
+        body["signals"].extend({**sg, "session": d} for sg in tags)
 
 
 SETTINGS_KEYS = {

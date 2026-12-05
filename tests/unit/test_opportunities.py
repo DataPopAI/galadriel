@@ -145,3 +145,17 @@ def test_tags_are_trades_only_replay_days_show_the_replay() -> None:
     assert trade_tags([sim, taken]) == [taken]  # a live day: only what was really traded
     assert trade_tags([sim]) == []  # no trade, no tag
     assert trade_tags([rep, taken]) == [rep]  # a replayed day: the replay's trades
+
+
+def test_history_sessions_carry_their_own_trade_tags(tmp_path, monkeypatch) -> None:
+    """Owner 2026-12-06 03:47: the history drawn left of today shows its sessions' entry / exit tags."""
+    import gateway.app as ga
+    from engine.plumbing import opportunities as op
+
+    monkeypatch.setattr(op, "read_signals", lambda d: [{"ts": f"{d}T10:07:00+05:30"}] if d == "2026-12-04" else [])
+    monkeypatch.setattr(op, "taken_trades", lambda d: [])
+    monkeypatch.setattr(op, "trade_tags", lambda xs: [dict(x) for x in xs])
+    body = {"session": {"date": "2026-12-05"}, "key_levels": [], "fast_zones": [], "bars": [],
+            "history": [{"session": "2026-12-04"}, {"session": "2026-12-03"}]}  # fmt: skip
+    ga.finish_body(body)
+    assert body["signals"] == [{"ts": "2026-12-04T10:07:00+05:30", "session": "2026-12-04"}]

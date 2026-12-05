@@ -13,9 +13,15 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * stop premium ≈ ask − |delta| × points to the invalidation, clamped to 5 % … opt.PREMIUM_STOP_PCT below
   the ask (the risk code's range); target premium ≈ ask + |delta| × max(min_target_pts, points to target);
 * blocked when the spread is over opt.SPREAD_HARD_MAX or reward/risk is under risk.MIN_RR;
-* blocked as ``LEVEL_TOO_FAR_FROM_PRICE`` when the invalidation is more than ``STOP_MAX_MULT`` × the minimum
-  target (≥ ``STOP_MAX_FLOOR_PTS``) from price: the trigger's level is stale, not a trade at the level;
-* blocked as ``NOT_AT_KEY_LEVEL`` unless the futures price is within ``AT_LEVEL_PTS`` of a key support (a CE)
+* blocked as ``LEVEL_TOO_FAR_FROM_PRICE`` when the invalidation is further from price than the stop allowance
+  max(``STOP_MAX_FLOOR_PTS``, ``STOP_MAX_MULT`` × the minimum target, ``STOP_MAX_ATR`` × ATR): the trigger's
+  level is stale, not a trade at the level;
+* volatility-scaled windows (owner 2026-12-06 03:47: a fixed 8 pts misses sweep reversals): a level is a zone
+  ± max(``LEVEL_TOL_FLOOR_PTS``, ``LEVEL_TOL_ATR`` × the 1-minute ATR(14)) — stop orders cluster just beyond
+  levels (Osler 2003), so a sweep's pool sits a little past the drawn level, by an amount that scales with
+  volatility; a reversal enters after the reclaim bar closes, up to the stop allowance from its level;
+* every scored level counts for location (``trade_levels``), not only the 3 a side the chart draws;
+* blocked as ``NOT_AT_KEY_LEVEL`` unless the futures price is within the level tolerance of a key support (a CE)
   or resistance (a PE) as the levels stand now (owner 2026-12-06 03:02: no entries at random price levels);
   ``at_level`` names the level and its evidence;
 * strategy arbitration (engine/strat/arbitration.py, owner 2026-12-06 03:28): the regime gate (REGIME_*), an
@@ -48,8 +54,12 @@ CANDIDATE_MAX_AGE_SEC = 600.0
 LEARNED = Learned()
 STOP_BUFFER_PTS = 5.0
 STOP_MAX_MULT = 2.0  # the invalidation may be at most this × the strategy's minimum target from price …
-AT_LEVEL_PTS = 8.0  # the entry must be within this of a key support (CE) / resistance (PE)
 STOP_MAX_FLOOR_PTS = 30.0  # … and at least this (2026-12-04 replay: a sweep of the day's low re-fired 260 pts above it)
+STOP_MAX_ATR = 3.0  # … or this × the 1-minute ATR on a volatile day (a reclaim bar can be 2-3 ATR long)
+LEVEL_TOL_FLOOR_PTS = 5.0  # a key level is a zone ± max(this, LEVEL_TOL_ATR × ATR(14) of 1-minute bars)
+LEVEL_TOL_ATR = 1.0
+LEVEL_TOL_CAP_PTS = 25.0
+AT_LEVEL_PTS = 8.0  # used only when no ATR is known yet (first 14 minutes)
 DELTA_FLOOR = 0.35
 MIN_STOP_FRAC = 0.05
 
@@ -137,7 +147,11 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             plan["blocked"] = "PRICE_ALREADY_BEYOND_INVALIDATION"
             plans.append(plan)
             continue
-        if stop_pts > max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t):
+        atr = _f((view.get("orderbook") or {}).get("atr_1m"))
+        allowance = max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t, STOP_MAX_ATR * (atr or 0.0))
+        tol = AT_LEVEL_PTS if atr is None else min(LEVEL_TOL_CAP_PTS, max(LEVEL_TOL_FLOOR_PTS, LEVEL_TOL_ATR * atr))
+        plan.update(atr_1m=atr, level_tol_pts=round(tol, 1), stop_allowance_pts=round(allowance, 1))
+        if stop_pts > allowance:
             # the signal's level is far from where price is now: a stale trigger, not a trade at the level
             plan["blocked"] = "LEVEL_TOO_FAR_FROM_PRICE"
             plans.append(plan)
@@ -164,7 +178,7 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):
             plan["blocked"] = "REWARD_RISK_BELOW_MIN_RR"
         _room(plan, view, fut, up, min_t)
-        hit = key_level_at(view, fut, side, level, max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t))
+        hit = key_level_at(view, fut, side, level, allowance, tol)
         plan["at_level"] = None if hit is None else hit[0]
         plan["level_score"] = None if hit is None else hit[1].get("score")
         if not plan.get("blocked") and plan["at_level"] is None:
@@ -215,27 +229,37 @@ def _arbitrate(  # noqa: PLR0917
         plan["blocked"] = "NO_INDEPENDENT_CONFIRMATION"
 
 
-def at_key_level(
-    view: Mapping[str, Any], fut: float, side: str, defended: float | None = None, max_dist: float | None = None
+def at_key_level(  # noqa: PLR0917
+    view: Mapping[str, Any],
+    fut: float,
+    side: str,
+    defended: float | None = None,
+    max_dist: float | None = None,
+    tol: float = AT_LEVEL_PTS,
 ) -> str | None:
     """The key support (CE) / resistance (PE) the trade stands at, with its evidence; None when none."""
-    hit = key_level_at(view, fut, side, defended, max_dist)
+    hit = key_level_at(view, fut, side, defended, max_dist, tol)
     return None if hit is None else hit[0]
 
 
-def key_level_at(
-    view: Mapping[str, Any], fut: float, side: str, defended: float | None = None, max_dist: float | None = None
+def key_level_at(  # noqa: PLR0917
+    view: Mapping[str, Any],
+    fut: float,
+    side: str,
+    defended: float | None = None,
+    max_dist: float | None = None,
+    tol: float = AT_LEVEL_PTS,
 ) -> tuple[str, Mapping[str, Any]] | None:
-    """(description, level). Either price itself is within ``AT_LEVEL_PTS`` of the level, or — a reversal
+    """(description, level). Either price itself is within ``tol`` of the level, or — a reversal
     (sweep, trap, failed break) — the level the strategy defends (its invalidation sits just beyond it) is that
     key level and price is still within the stop allowance (``max_dist``) of it: a sweep reclaim enters after
     price is back above the swept level, never at it (2026-12-04 10:07, BUY 25600 CE, +₹6,081/lot)."""
     role = "SUPPORT" if side == "CE" else "RESISTANCE"
     up = 1.0 if side == "CE" else -1.0
-    for lv in view.get("key_levels") or []:
+    for lv in view.get("trade_levels") or view.get("key_levels") or []:
         if lv.get("role") != role:
             continue
-        lo, hi = float(lv["low"]) - AT_LEVEL_PTS, float(lv["high"]) + AT_LEVEL_PTS
+        lo, hi = float(lv["low"]) - tol, float(lv["high"]) + tol
         src = " + ".join(list(lv.get("sources") or [])[:3])
         if lo <= fut <= hi:
             return f"at key {role.lower()} {float(lv['price']):.0f} ({src})", lv

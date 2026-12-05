@@ -53,20 +53,71 @@ export interface ObSnap {
   readonly best_ask: N;
   readonly spread: N;
   readonly microprice: N;
-  readonly imbalance: { I1: N; I5: N; I10: N; I20: N; I50: N; flow_FI_60s: N; ofi_window: N; ofi_depth2: N; ofi_depth3: N } | null;
-  readonly cvd: { session: N; rolling: N; slope: N; divergence: unknown; quality: string; cq_joint: N; unclassified_pct: N } | null;
+  readonly imbalance: {
+    I1: N;
+    I5: N;
+    I10: N;
+    I20: N;
+    I50: N;
+    flow_FI_60s: N;
+    ofi_window: N;
+    ofi_depth2: N;
+    ofi_depth3: N;
+  } | null;
+  readonly cvd: {
+    session: N;
+    rolling: N;
+    slope: N;
+    divergence: unknown;
+    quality: string;
+    cq_joint: N;
+    unclassified_pct: N;
+  } | null;
   readonly footprint: Readonly<Record<string, unknown>> | null;
-  readonly profile_passthrough: { available: boolean; poc: N; vah: N; val: N; shape: string | null; hvn: readonly number[]; lvn: readonly number[] };
-  readonly magnets: { buy: { price: number; score: number } | null; sell: { price: number; score: number } | null } | null;
+  readonly profile_passthrough: {
+    available: boolean;
+    poc: N;
+    vah: N;
+    val: N;
+    shape: string | null;
+    hvn: readonly number[];
+    lvn: readonly number[];
+  };
+  readonly magnets: {
+    buy: { price: number; score: number } | null;
+    sell: { price: number; score: number } | null;
+  } | null;
   readonly per_row?: readonly ObRow[];
   readonly per_level?: readonly ObLevel[];
   readonly row_window_sec: N;
-  readonly absorption?: readonly { label: string; side: string; price: number; ts: number }[];
+  readonly absorption?: readonly {
+    label: string;
+    side: string;
+    price: number;
+    ts: number;
+  }[];
   readonly coverage: { depth_low: N; depth_high: N };
-  readonly signals?: readonly { name: string; price_range: readonly number[] }[];
-  readonly trap_zones?: readonly { side: string; low: number; high: number; state: string; source: string }[];
-  readonly fired: readonly { concept: string; band: number; bars_seen: number; state: string }[] | null;
-  readonly confirmed: readonly { concept: string; band: number; bars_seen: number }[] | null;
+  readonly signals?: readonly {
+    name: string;
+    price_range: readonly number[];
+  }[];
+  readonly trap_zones?: readonly {
+    side: string;
+    low: number;
+    high: number;
+    state: string;
+    source: string;
+  }[];
+  readonly fired:
+    | readonly {
+        concept: string;
+        band: number;
+        bars_seen: number;
+        state: string;
+      }[]
+    | null;
+  readonly confirmed:
+    readonly { concept: string; band: number; bars_seen: number }[] | null;
   readonly data_quality_flags: readonly string[] | null;
   readonly spec_gaps: readonly string[] | null;
   readonly data_state: string | null;
@@ -106,6 +157,8 @@ export interface KeyLevel {
 export interface Signal {
   readonly kind: "SIGNAL" | "TAKEN";
   readonly ts: string;
+  /** The session the trade belongs to (gateway finish_body: today's and each drawn history session's). */
+  readonly session?: string;
   readonly side: string;
   readonly strike?: number | null;
   readonly symbol?: string | null;
@@ -142,7 +195,10 @@ export interface Signal {
   readonly at_level?: string | null;
   readonly p_win_shadow?: number | null;
   readonly room_pts?: number | null;
-  readonly next_level?: { readonly price: number; readonly sources: readonly string[] } | null;
+  readonly next_level?: {
+    readonly price: number;
+    readonly sources: readonly string[];
+  } | null;
 }
 export interface ExpiryTable {
   readonly expiry: string;
@@ -180,12 +236,34 @@ export interface OptionsDeskView {
   readonly pcr_vol: number | null;
   readonly pcr_change: number | null;
   readonly max_pain: { price: number; flat: boolean; label: string } | null;
-  readonly gamma: { call_wall: number | null; put_wall: number | null; validated: boolean; convention: string } | null;
-  readonly iv_walls: readonly { strike: number; kind: string; strength: number }[] | null;
-  readonly writers: { nwb: unknown; rr25: number | null; bf25: number | null } | null;
-  readonly oi_walls: readonly { strike: number; role: string; state: string; concentration: number | null }[] | null;
+  readonly gamma: {
+    call_wall: number | null;
+    put_wall: number | null;
+    validated: boolean;
+    convention: string;
+  } | null;
+  readonly iv_walls:
+    readonly { strike: number; kind: string; strength: number }[] | null;
+  readonly writers: {
+    nwb: unknown;
+    rr25: number | null;
+    bf25: number | null;
+  } | null;
+  readonly oi_walls:
+    | readonly {
+        strike: number;
+        role: string;
+        state: string;
+        concentration: number | null;
+      }[]
+    | null;
   readonly straddle_em: unknown;
-  readonly filter: { strikes_requested: number; after_liquidity: number; after_sanity: number; removed: readonly { strike: number; type: string; reason: string }[] } | null;
+  readonly filter: {
+    strikes_requested: number;
+    after_liquidity: number;
+    after_sanity: number;
+    removed: readonly { strike: number; type: string; reason: string }[];
+  } | null;
   readonly quality_flags: readonly string[] | null;
 }
 
@@ -219,12 +297,21 @@ export interface JournalRow {
   readonly description: string;
 }
 export interface Eod {
-  readonly session: { readonly date: string; readonly type: string | null; readonly lot_size: number | null } | null;
+  readonly session: {
+    readonly date: string;
+    readonly type: string | null;
+    readonly lot_size: number | null;
+  } | null;
   readonly reason?: string;
   readonly bars: readonly EodBar[];
   readonly indicators: EodIndicators | null;
   readonly previous: readonly EodIndicators[];
-  readonly profile: readonly { price: number; buy: number; sell: number; uncl: number }[];
+  readonly profile: readonly {
+    price: number;
+    buy: number;
+    sell: number;
+    uncl: number;
+  }[];
   readonly naked_pocs: readonly { origin: string; price: number }[];
   readonly options: {
     readonly snapshot_ts: string | null;
@@ -241,8 +328,16 @@ export interface Eod {
     readonly stalled_reason?: string | null;
   };
   readonly journal: readonly JournalRow[];
-  readonly research: readonly { test: string; run_at: string; sessions: number; verdict: string; window: (string | null)[] }[];
-  readonly settings?: Readonly<Record<string, readonly { key: string; value: unknown }[]>>;
+  readonly research: readonly {
+    test: string;
+    run_at: string;
+    sessions: number;
+    verdict: string;
+    window: (string | null)[];
+  }[];
+  readonly settings?: Readonly<
+    Record<string, readonly { key: string; value: unknown }[]>
+  >;
   readonly vwap_curve?: {
     readonly tier: string;
     readonly method: string;
@@ -253,17 +348,40 @@ export interface Eod {
   /** Live only: Indicators desk fields beyond levels (profile vs prior, auction state, IB, VWAP band state). */
   readonly ind_live?: {
     readonly profile_vs_prior: string | null;
-    readonly rolling: { minutes: number; poc: number | null; vah: number | null; val: number | null } | null;
+    readonly rolling: {
+      minutes: number;
+      poc: number | null;
+      vah: number | null;
+      val: number | null;
+    } | null;
     readonly auction: Readonly<Record<string, unknown>> | null;
     readonly registry: Readonly<Record<string, unknown>> | null;
     readonly vwap: Readonly<Record<string, unknown>> | null;
     readonly quality: Readonly<Record<string, unknown>> | null;
   };
-  readonly profile_prev?: readonly { price: number; buy: number; sell: number; uncl: number }[];
+  readonly profile_prev?: readonly {
+    price: number;
+    buy: number;
+    sell: number;
+    uncl: number;
+  }[];
   readonly levels?: readonly EodZone[];
-  readonly bubbles?: readonly { t: string; price: number; side: string; vol: number }[];
-  readonly ladder?: readonly { price: number; bought: number; sold: number; uncl: number }[];
-  readonly display?: { readonly show_bubbles: boolean; readonly show_cluster_zones: boolean };
+  readonly bubbles?: readonly {
+    t: string;
+    price: number;
+    side: string;
+    vol: number;
+  }[];
+  readonly ladder?: readonly {
+    price: number;
+    bought: number;
+    sold: number;
+    uncl: number;
+  }[];
+  readonly display?: {
+    readonly show_bubbles: boolean;
+    readonly show_cluster_zones: boolean;
+  };
   /** Present only in session: written every second by galadriel-live from the recording (no START needed). */
   readonly live?: {
     readonly ts: string;
@@ -273,21 +391,34 @@ export interface Eod {
     readonly data_state: string | null;
     readonly flags: readonly string[];
     readonly price: number | null;
-    readonly status?: "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
+    readonly status?:
+      "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
     readonly phase?: "PRE_OPEN" | "OPEN" | "CLOSED";
-    readonly desks?: Readonly<Record<string, { ok: boolean; age_sec: number | null; reason: string }>>;
+    readonly desks?: Readonly<
+      Record<string, { ok: boolean; age_sec: number | null; reason: string }>
+    >;
     /** Set by the gateway when the view stopped updating: the view is shown frozen from this time. */
     readonly frozen_since?: string;
   };
   readonly orderbook?: ObSnap;
   /** Live view terminal (UI_SPEC §1.4 FLOW / LEVELS / SYSTEM / ERROR lines; templated). */
-  readonly terminal?: readonly { ts: string; mode: string; category: string; severity: string; message: string }[];
+  readonly terminal?: readonly {
+    ts: string;
+    mode: string;
+    category: string;
+    severity: string;
+    message: string;
+  }[];
   readonly history?: readonly EodBar[];
   readonly sr?: readonly SrZone[];
   /** The chart's support / resistance (engine/ind/key_levels.py): ≤ 3 a side, strongest first by rank. */
   readonly key_levels?: readonly KeyLevel[];
   /** Low-volume nodes near price (previous day, week composite, today): price tends to move fast through them. */
-  readonly fast_zones?: readonly { low: number; high: number; sources: readonly string[] }[];
+  readonly fast_zones?: readonly {
+    low: number;
+    high: number;
+    sources: readonly string[];
+  }[];
   /** Weekly composite volume profile [price low, volume]: the previous calendar week's Monday → yesterday. */
   readonly profile_week?: readonly (readonly [number, number])[];
   /** Buy / Sell tags (engine/plumbing/opportunities.py) and the AI agent's actual PAPER trades (TAKEN). */
@@ -325,7 +456,10 @@ export function useEod(): { eod: Eod | null; error: string | null } {
     let dead = false;
     const load = async (): Promise<void> => {
       try {
-        const r = await fetch("/api/eod", { cache: "no-store", credentials: "same-origin" });
+        const r = await fetch("/api/eod", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
         if (r.status === 401) {
           location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
           return;
@@ -346,7 +480,11 @@ export function useEod(): { eod: Eod | null; error: string | null } {
     let timer = 0;
     const tick = async (): Promise<void> => {
       await load();
-      if (!dead) timer = window.setTimeout(() => void tick(), liveRef.current ? 2_000 : 60_000);
+      if (!dead)
+        timer = window.setTimeout(
+          () => void tick(),
+          liveRef.current ? 2_000 : 60_000,
+        );
     };
     void tick();
     return () => {
@@ -359,7 +497,11 @@ export function useEod(): { eod: Eod | null; error: string | null } {
 
 export function num(v: unknown, dp = 2): string {
   if (v === null || v === undefined) return "—";
-  if (typeof v === "number") return v.toLocaleString("en-IN", { maximumFractionDigits: dp, minimumFractionDigits: 0 });
+  if (typeof v === "number")
+    return v.toLocaleString("en-IN", {
+      maximumFractionDigits: dp,
+      minimumFractionDigits: 0,
+    });
   if (Array.isArray(v)) return v.join(", ");
   if (typeof v === "string" || typeof v === "boolean") return String(v);
   return JSON.stringify(v);

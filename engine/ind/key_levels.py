@@ -35,7 +35,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["MAX_PER_SIDE", "MERGE_PTS", "candidates", "fast_zones", "key_levels", "merge"]
+__all__ = ["MAX_PER_SIDE", "MERGE_PTS", "candidates", "fast_zones", "key_levels", "merge", "trade_levels"]
 
 MERGE_PTS = 10.0
 MIN_HALF_WIDTH = 2.5
@@ -244,6 +244,18 @@ def _day_range(body: Mapping[str, Any]) -> float:
     rs = [float(r["high"]) - float(r["low"]) for r in (body.get("previous") or [])[:5]
           if _f(r.get("high")) is not None and _f(r.get("low")) is not None]  # fmt: skip
     return max(MIN_RANGE_PTS, RANGE_MULT * (sum(rs) / len(rs))) if rs else 2 * MIN_RANGE_PTS
+
+
+def trade_levels(body: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every scored level near price (score ≥ ``MIN_SCORE``, within the day's range) with its role: what the
+    trade plans test location against — the chart draws only the strongest ``MAX_PER_SIDE`` a side."""
+    bars = list(body.get("bars") or [])
+    if not bars:
+        return []
+    last = float(bars[-1]["c"])
+    reach = _day_range(body)
+    near = [lv for lv in merge(candidates(body)) if abs(lv["price"] - last) <= reach and lv["score"] >= MIN_SCORE]
+    return [{**lv, "role": "SUPPORT" if lv["price"] < last else "RESISTANCE"} for lv in near]
 
 
 def key_levels(body: Mapping[str, Any]) -> list[dict[str, Any]]:

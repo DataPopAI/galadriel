@@ -142,3 +142,23 @@ def test_a_reversal_stands_at_the_level_it_defends() -> None:
     assert at_key_level(v, 25607.0, "CE") is None  # price alone is 22 pts away
     assert at_key_level(v, 25640.0, "CE", defended=25582.0, max_dist=40.0) is None  # beyond the stop allowance
     assert at_key_level(v, 25607.0, "CE", defended=25700.0, max_dist=40.0) is None  # defends a non-level
+
+
+def test_level_tolerance_scales_with_volatility() -> None:
+    """Owner 2026-12-06 03:47: a fixed 8 pts misses sweep reversals. A sweep's stop pool sits past the drawn
+    level by an amount that scales with the 1-minute ATR, so the zone is ± max(5, 1 × ATR), capped at 25."""
+    from agents.plans import at_key_level
+
+    v = {"key_levels": [{"price": 25582, "low": 25579, "high": 25585, "role": "SUPPORT", "sources": ["pdl"]}]}
+    assert at_key_level(v, 25599.0, "CE", tol=8.0) is None  # 14 pts above the band: missed at 8
+    assert at_key_level(v, 25599.0, "CE", tol=15.0) is not None  # a 15-pt ATR day: inside the zone
+    assert at_key_level(v, 25640.0, "CE", defended=25582.0, max_dist=60.0, tol=15.0) is not None  # 3 × ATR
+
+
+def test_location_uses_every_scored_level_not_only_the_drawn_three() -> None:
+    from agents.plans import at_key_level
+
+    shown = [{"price": 25900, "low": 25896, "high": 25904, "role": "RESISTANCE", "sources": ["pwh"]}]
+    extra = [*shown, {"price": 25700, "low": 25697, "high": 25703, "role": "SUPPORT", "sources": ["ib low"]}]
+    assert at_key_level({"key_levels": shown}, 25702.0, "CE") is None
+    assert at_key_level({"key_levels": shown, "trade_levels": extra}, 25702.0, "CE") is not None

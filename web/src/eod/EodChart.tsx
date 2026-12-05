@@ -184,7 +184,6 @@ function distToSeg(
 
 const FP_MAX_BARS = 60;
 
-
 const STATUS_TEXT: Readonly<Record<string, string>> = {
   OPEN: "open",
   TARGET: "target hit",
@@ -208,7 +207,12 @@ function SignalCard({
   const pnl = s.pnl_per_lot ?? s.pnl ?? null;
   return (
     <div className={`sig-card ${buy ? "ce" : "pe"}`}>
-      <button type="button" className="close" onClick={onClose} aria-label="Close">
+      <button
+        type="button"
+        className="close"
+        onClick={onClose}
+        aria-label="Close"
+      >
         ×
       </button>
       <b>
@@ -245,8 +249,7 @@ function SignalCard({
             <tr>
               <td>Time stop</td>
               <td>
-                {String(s.time_stop_min)} min unless ≥{" "}
-                {rupees(s.paid_premium)}
+                {String(s.time_stop_min)} min unless ≥ {rupees(s.paid_premium)}
               </td>
             </tr>
           ) : null}
@@ -274,7 +277,9 @@ function SignalCard({
               <td>Result</td>
               <td>
                 <b>{`${pnl >= 0 ? "+" : "−"}₹${Math.abs(pnl).toLocaleString("en-IN")}`}</b>
-                {s.kind === "TAKEN" ? " net (paper book)" : " per lot, before costs"}
+                {s.kind === "TAKEN"
+                  ? " net (paper book)"
+                  : " per lot, before costs"}
               </td>
             </tr>
           ) : null}
@@ -305,8 +310,7 @@ function SignalCard({
       ) : null}
       <div className="why">
         <b>Why:</b>{" "}
-        {[...(s.why ?? []), s.reason ?? ""].filter(Boolean).join("; ") ||
-          "—"}
+        {[...(s.why ?? []), s.reason ?? ""].filter(Boolean).join("; ") || "—"}
         {s.agreeing && s.agreeing.length > 0
           ? ` · also firing: ${s.agreeing.join(", ")}`
           : ""}
@@ -318,8 +322,8 @@ function SignalCard({
           gate passed: fresh trigger, confirmed by a second strategy or a key
           level, no key level before the minimum target, liquid strike in the
           delta band, spread ≤ 2.5%, reward/risk ≥ 1.5, fresh quote, entry
-          window, no open position, not a repeat within 15 min. On live days
-          the tags are the trades actually taken.
+          window, no open position, not a repeat within 15 min. On live days the
+          tags are the trades actually taken.
         </div>
       ) : null}
     </div>
@@ -1807,12 +1811,21 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           weekly-composite and today's volume profile, PDH/PDL/PDC, previous
           week and month high/low, Initial Balance, untouched swing extremes,
           anchored VWAPs, order blocks
-          {eod.options.snapshot_ts ? ", option-OI walls" : ""}; grey = low-volume
-          gaps price crosses fast. Profiles: outline = week, faint = previous
-          day, solid = today.
+          {eod.options.snapshot_ts ? ", option-OI walls" : ""}; grey =
+          low-volume gaps price crosses fast. Profiles: outline = week, faint =
+          previous day, solid = today.
           {(() => {
-            const tr = eod.signals ?? [];
-            if (tr.length === 0) return " No trades this session.";
+            // the footer totals this session only; history sessions' tags are drawn but not summed here
+            const sd = eod.session?.date;
+            const tr = (eod.signals ?? []).filter(
+              (t) => !t.session || t.session === sd,
+            );
+            const nh = (eod.signals ?? []).length - tr.length;
+            const histNote =
+              nh > 0
+                ? ` ${String(nh)} more tagged trades on earlier sessions.`
+                : "";
+            if (tr.length === 0) return ` No trades this session.${histNote}`;
             const closed = tr.filter((t) => t.exit_ts);
             const pl = closed.reduce(
               (a, t) => a + (t.pnl_net ?? t.pnl ?? 0),
@@ -1823,7 +1836,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               tr[0]?.kind === "TAKEN"
                 ? "trades taken"
                 : "trades the system took in the replay";
-            return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} net after costs on the risk code's lots).`;
+            return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} net after costs on the risk code's lots).${histNote}`;
           })()}
         </div>
       </div>

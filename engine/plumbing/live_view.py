@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ind.desk import IndicatorsDesk
-from engine.ind.key_levels import fast_zones, key_levels
+from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
 from engine.opt.desk import OptionsDesk
@@ -228,6 +228,7 @@ class LiveView:
         # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
         # followed to their outcome (owner 2026-12-06)
         self.key_lv: list[dict[str, Any]] = []
+        self.trade_lv: list[dict[str, Any]] = []
         self.fast_lv: list[dict[str, Any]] = []
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.next_eval: int | None = None
@@ -281,9 +282,10 @@ class LiveView:
             self._refresh_levels(bars, today, profile, self._chain_view())
             ind_live = {"auction": self.last_ind.get("auction"),
                         "vwap": (self.last_ind.get("vwap") or {}).get("session")}  # fmt: skip
-            view = {"orderbook": {"last_price": fut, "cvd": self.last_ob.get("cvd")}, "options": self._chain_view(),
+            view = {"orderbook": {"last_price": fut, "cvd": self.last_ob.get("cvd"),
+                                  "atr_1m": self.last_ob.get("atr_1m")}, "options": self._chain_view(),
                     "quotes": self.quotes, "strategies": {"candidates": new, "fired": st.get("fired") or []},
-                    "key_levels": self.key_lv, "ind_live": ind_live}  # fmt: skip
+                    "key_levels": self.key_lv, "trade_levels": self.trade_lv, "ind_live": ind_live}  # fmt: skip
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
         self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns))
 
@@ -740,7 +742,7 @@ class LiveView:
                   "previous": list(self.static.get("previous") or []), "profile": profile,
                   "profile_prev": self.static.get("profile_prev") or [], "sr": self.sr, "history": hist,
                   "options": options, "level_context": self.static.get("level_context") or {}}  # fmt: skip
-            self.key_lv, self.fast_lv = key_levels(kb), fast_zones(kb)
+            self.key_lv, self.fast_lv, self.trade_lv = key_levels(kb), fast_zones(kb), trade_levels(kb)
         except Exception:
             log.exception("key levels failed; previous kept")
 
@@ -836,7 +838,7 @@ class LiveView:
             z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
         snap = self.last_ob
         orderbook = {k: snap.get(k) for k in (
-            "ts_receive", "last_price", "best_bid", "best_ask", "spread", "microprice", "imbalance", "cvd",
+            "ts_receive", "last_price", "best_bid", "best_ask", "spread", "microprice", "imbalance", "cvd", "atr_1m",
             "footprint", "profile_passthrough", "magnets", "per_row", "per_level", "row_window_sec",
             "absorption", "coverage",
             "signals", "fired", "confirmed", "trap_zones", "data_quality_flags", "spec_gaps", "data_state",
@@ -889,6 +891,7 @@ class LiveView:
             "sr": self.sr,
             "strategies": self.strat,
             "key_levels": self.key_lv,
+            "trade_levels": self.trade_lv,
             "fast_zones": self.fast_lv,
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),
