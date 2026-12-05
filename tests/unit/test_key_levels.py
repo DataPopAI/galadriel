@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 from engine.ind.key_levels import MAX_PER_SIDE, key_levels, merge
@@ -57,3 +58,10 @@ def test_no_bars_no_levels_and_no_basis_no_walls() -> None:
     assert key_levels(body(bars=[])) == []
     lv = key_levels(body(options={"rows": []}))
     assert not any("OI wall" in s for x in lv for s in x["sources"])
+
+
+def test_levels_closer_than_min_sep_become_one_area() -> None:
+    lv = key_levels(body())
+    sides = {r: sorted(x["price"] for x in lv if x["role"] == r) for r in ("SUPPORT", "RESISTANCE")}
+    for ps in sides.values():
+        assert all(b - a >= 20 for a, b in itertools.pairwise(ps))

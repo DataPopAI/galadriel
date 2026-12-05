@@ -19,8 +19,9 @@ level's first price; the level's price is the weight-averaged price, its band th
 makes a level important.
 
 select: role by the last price (below = SUPPORT, above = RESISTANCE); only levels within ``RANGE_MULT`` ×
-the mean daily range of the last 5 sessions (at least ``MIN_RANGE_PTS``); score ≥ ``MIN_SCORE``; the
-``MAX_PER_SIDE`` strongest per side. Display only: levels never generate, size or veto a trade. Every
+the mean daily range of the last 5 sessions (at least ``MIN_RANGE_PTS``); score ≥ ``MIN_SCORE``; strongest
+first, a level within ``MIN_SEP_PTS`` of a stronger one joins it (band widened, score and sources added);
+the ``MAX_PER_SIDE`` strongest per side. Display only: levels never generate, size or veto a trade. Every
 constant is provisional (OPEN_VALUES).
 """
 
@@ -37,6 +38,7 @@ MERGE_PTS = 10.0
 MIN_HALF_WIDTH = 2.5
 MIN_SCORE = 2.0
 MAX_PER_SIDE = 3
+MIN_SEP_PTS = 20.0  # two shown levels closer than this are one area to a trader: the weaker joins the stronger
 RANGE_MULT = 1.0
 MIN_RANGE_PTS = 60.0
 RECENCY = 0.8
@@ -165,6 +167,15 @@ def key_levels(body: Mapping[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for role, side in (("SUPPORT", [lv for lv in near if lv["price"] < last]),
                        ("RESISTANCE", [lv for lv in near if lv["price"] >= last])):  # fmt: skip
-        for rank, lv in enumerate(sorted(side, key=lambda lv: -lv["score"])[:MAX_PER_SIDE], 1):
+        chosen: list[dict[str, Any]] = []
+        for lv in sorted(side, key=lambda lv: -lv["score"]):
+            host = next((c for c in chosen if abs(c["price"] - lv["price"]) < MIN_SEP_PTS), None)
+            if host is not None:
+                host.update(low=min(host["low"], lv["low"]), high=max(host["high"], lv["high"]),
+                            score=round(host["score"] + lv["score"], 2),
+                            sources=host["sources"] + lv["sources"])  # fmt: skip
+            elif len(chosen) < MAX_PER_SIDE:
+                chosen.append(dict(lv))
+        for rank, lv in enumerate(sorted(chosen, key=lambda lv: -lv["score"]), 1):
             out.append({**lv, "role": role, "rank": rank})
     return sorted(out, key=lambda lv: lv["price"])

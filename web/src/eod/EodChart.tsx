@@ -182,6 +182,8 @@ function distToSeg(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+const FP_MAX_BARS = 60;
+
 /** The 1-minute bar a timestamp falls in, as the bars' own ISO keys ("…T10:01:00+05:30"). */
 function minuteKey(ts: string): string {
   return `${ts.slice(0, 16)}:00${ts.slice(19)}`;
@@ -837,7 +839,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const fpMode =
     fpOn &&
     tf === 1 &&
-    span <= 60 &&
+    span <= FP_MAX_BARS &&
     vis.some((b) => (b.cells?.length ?? 0) > 0);
   const cellMax = fpMode
     ? Math.max(
@@ -1067,7 +1069,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "Footprint",
                   fpOn,
                   setFpOn,
-                  "footprint cells (sold × bought per 5 pts) at 1 m when ≤ 60 bars are visible",
+                  "footprint cells (sold × bought per 5 pts) at 1 m when ≤ 60 bars are visible — click to zoom there",
                 ],
               ] as const
             ).map(([label, on, set, tip]) => (
@@ -1077,7 +1079,24 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 title={tip}
                 className={on ? "on" : ""}
                 onClick={() => {
-                  set((v: boolean) => !v);
+                  // the footprint needs ≤ 60 one-minute bars on screen: turning it on (or clicking it while
+                  // zoomed out) zooms there directly instead of leaving the owner to find the zoom
+                  const fpZoom =
+                    label === "Footprint" && (!on || span > FP_MAX_BARS);
+                  if (!(label === "Footprint" && on && fpZoom)) {
+                    set((v: boolean) => !v);
+                  }
+                  if (fpZoom) {
+                    if (tf !== 1) {
+                      setTf(1);
+                      setViewKey(`1|${String(showHist)}`); // keep this zoom, not the re-homed view
+                    }
+                    setView((v) => {
+                      // a 5 m view's centre is 5 one-minute bars per index
+                      const c = Math.min(n - 1, (v.i0 + v.i1) / 2) * tf;
+                      return { i0: c - 20, i1: c + 20, ylo: null, yhi: null };
+                    });
+                  }
                 }}
               >
                 {label}
@@ -1331,8 +1350,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 <polyline points={vwapPath} className="vwap-curve" />
               ) : null}
               {lvl(eod.indicators?.poc, "lvl poc", "POC")}
-              {lvl(eod.indicators?.vah, "lvl va", "VAH")}
-              {lvl(eod.indicators?.val, "lvl va", "VAL")}
               {showBubbles
                 ? (eod.bubbles ?? []).map((bb) => {
                     const i = tIndex.get(bb.t);
