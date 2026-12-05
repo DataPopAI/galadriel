@@ -184,10 +184,6 @@ function distToSeg(
 
 const FP_MAX_BARS = 60;
 
-/** The 1-minute bar a timestamp falls in, as the bars' own ISO keys ("…T10:01:00+05:30"). */
-function minuteKey(ts: string): string {
-  return `${ts.slice(0, 16)}:00${ts.slice(19)}`;
-}
 
 const STATUS_TEXT: Readonly<Record<string, string>> = {
   OPEN: "open",
@@ -700,6 +696,16 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     }
     return m;
   }, [bars, eod.bars, tf]);
+  // the bar a trade's entry / exit falls in, by its IST minute (archived bars may carry another offset than
+  // the trade times, so ISO strings are never compared)
+  const barPos = useMemo(
+    () => new Map(bars.map((b, i) => [`${b.day}@${String(b.min)}`, i])),
+    [bars],
+  );
+  const barAt = (ts: string): number | undefined => {
+    const { day, min } = istParts(ts);
+    return barPos.get(`${day}@${String(bucketMin(min, tf))}`);
+  };
   // session CVD: cumulative bar delta, reset at each session open
   const cvdLine = useMemo(() => {
     const out: (number | null)[] = [];
@@ -1412,10 +1418,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 ? (eod.signals ?? []).map((sg) => {
                     // a trade: its entry tag, and its exit tag with the result once closed (owner 2026-12-06:
                     // tags only for trades entered and exited)
-                    const ie = tIndex.get(minuteKey(sg.ts));
+                    const ie = barAt(sg.ts);
                     const ix =
                       sg.exit_ts !== undefined && sg.exit_ts !== null
-                        ? tIndex.get(minuteKey(sg.exit_ts))
+                        ? barAt(sg.exit_ts)
                         : undefined;
                     const be = ie === undefined ? undefined : bars[ie];
                     const bx = ix === undefined ? undefined : bars[ix];
