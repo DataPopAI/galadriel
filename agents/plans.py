@@ -13,6 +13,8 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * stop premium ≈ ask − |delta| × points to the invalidation, clamped to 5 % … opt.PREMIUM_STOP_PCT below
   the ask (the risk code's range); target premium ≈ ask + |delta| × max(min_target_pts, points to target);
 * blocked when the spread is over opt.SPREAD_HARD_MAX or reward/risk is under risk.MIN_RR;
+* blocked as ``LEVEL_TOO_FAR_FROM_PRICE`` when the invalidation is more than ``STOP_MAX_MULT`` × the minimum
+  target (≥ ``STOP_MAX_FLOOR_PTS``) from price: the trigger's level is stale, not a trade at the level;
 * the nearest opposing key level (engine/ind/key_levels.py: a resistance above for a CE, a support below for a
   PE) and the room to it in index points; ``KEY_LEVEL_BEFORE_MIN_TARGET`` when that level stands before the
   strategy's minimum target (owner 2026-12-06: trade into room, not into a wall);
@@ -36,6 +38,8 @@ __all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "trade_plans"]
 
 CANDIDATE_MAX_AGE_SEC = 600.0
 STOP_BUFFER_PTS = 5.0
+STOP_MAX_MULT = 2.0  # the invalidation may be at most this × the strategy's minimum target from price …
+STOP_MAX_FLOOR_PTS = 30.0  # … and at least this (2026-12-04 replay: a sweep of the day's low re-fired 260 pts above it)
 DELTA_FLOOR = 0.35
 MIN_STOP_FRAC = 0.05
 
@@ -121,6 +125,11 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         }  # fmt: skip
         if stop_pts <= 0:
             plan["blocked"] = "PRICE_ALREADY_BEYOND_INVALIDATION"
+            plans.append(plan)
+            continue
+        if stop_pts > max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t):
+            # the signal's level is far from where price is now: a stale trigger, not a trade at the level
+            plan["blocked"] = "LEVEL_TOO_FAR_FROM_PRICE"
             plans.append(plan)
             continue
         leg = _pick_strike([q for q in quotes if q.get("type") == side], tuple(ep["delta_band"]))

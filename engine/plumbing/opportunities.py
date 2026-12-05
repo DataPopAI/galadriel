@@ -121,7 +121,7 @@ def _confirmation(p: Mapping[str, Any], view: Mapping[str, Any]) -> str | None:
     if others:
         return "also firing: " + ", ".join(others)
     role = "SUPPORT" if p["side"] == "CE" else "RESISTANCE"
-    px = float(p.get("level_price") or p["signal_price"])
+    px = float(p.get("nifty_fut") or p["signal_price"])  # where price is now, not the signal's own level
     for lv in view.get("key_levels") or []:
         if lv.get("role") == role and float(lv["low"]) - AT_LEVEL_PTS <= px <= float(lv["high"]) + AT_LEVEL_PTS:
             src = " + ".join(list(lv.get("sources") or [])[:3])
