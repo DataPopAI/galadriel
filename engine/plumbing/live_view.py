@@ -224,6 +224,14 @@ class LiveView:
         ev = dict(cfg.opt.EVENT_CALENDAR or {})
         self.asm = InputAssembler(int(cfg.exe.PCTILE_MIN_SAMPLES), self.t_open, self.t_close, events=ev,
                                   adx_period=int(cfg.opt.ADX_PERIOD))  # fmt: skip
+        # ADX(14) is a continuous 1-minute series, as on any chart: warm it on the previous sessions' bars so it
+        # exists from 09:15. Without this it needed ~28 of today's bars (until ~09:43), and the divergence
+        # strategies — blocked while ADX is unknown (divergence_in_strong_trend, fail closed) — could not fire
+        # before ~09:45 even though entries open at 09:25 (owner 2026-12-07)
+        if self.asm.adx is not None:
+            for hb in list(self.static.get("history") or [])[-120:]:
+                if hb.get("h") is not None and hb.get("l") is not None and hb.get("c") is not None:
+                    self.asm.adx.update(float(hb["h"]), float(hb["l"]), float(hb["c"]))
         self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
         # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
         # followed to their outcome (owner 2026-12-06)

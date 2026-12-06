@@ -1,7 +1,8 @@
 """Wilder ADX on 1-minute bars — the fund's only trend-strength measure (Options §5.7).
 
-Defined after ~2·period bars (one period for the DI smoothing, one for the DX smoothing): at 1-minute
-bars that is ~09:43, alongside ER. Null before then — never a partial value — and consumers evaluate
+Defined after ~2·period bars (one period for the DI smoothing, one for the DX smoothing): from today's bars
+alone that is ~09:43; the live view warms the strategy-input instance on the previous sessions' bars so it
+exists from 09:15 (2026-12-07). Null before then — never a partial value — and consumers evaluate
 gate 4 and the sideways detector in three-valued logic while it is null (SYSTEM_ARCHITECTURE §3.B.3a).
 """
 

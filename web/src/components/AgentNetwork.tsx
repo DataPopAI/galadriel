@@ -1,3 +1,4 @@
+import "@fontsource/great-vibes/400.css";
 import { useEffect, useRef } from "react";
 import { mountAgentMesh, type Rung } from "../agentMesh";
 import type { DeskHealth } from "../types";
@@ -7,24 +8,27 @@ import type { DeskHealth } from "../types";
  * block, over the moving point mesh (motion tied to the readiness rung).
  */
 
+// The AI agent layer as it runs (AI_AGENTS_SPEC; owner 2026-12-07): five desk agents brief independently and
+// each feeds the Execution agent directly; Execution decides and the Risk code checks and enforces. The IT
+// desk is the system-health ring only (no agent), so it has no edge.
 const NODES: readonly { id: string; x: number; y: number }[] = [
-  { id: "Orderbook", x: 0.12, y: 0.3 },
-  { id: "Indicators", x: 0.38, y: 0.15 },
-  { id: "Options", x: 0.38, y: 0.45 },
-  { id: "Strategies", x: 0.38, y: 0.75 },
-  { id: "Execution", x: 0.64, y: 0.45 },
-  { id: "Risk", x: 0.86, y: 0.45 },
-  { id: "Memory", x: 0.64, y: 0.85 },
-  { id: "IT", x: 0.12, y: 0.8 },
+  { id: "Orderbook", x: 0.13, y: 0.14 },
+  { id: "Indicators", x: 0.13, y: 0.32 },
+  { id: "Options", x: 0.13, y: 0.5 },
+  { id: "Strategies", x: 0.13, y: 0.68 },
+  { id: "Memory", x: 0.13, y: 0.86 },
+  { id: "Execution", x: 0.52, y: 0.5 },
+  { id: "Risk", x: 0.84, y: 0.5 },
+  { id: "IT", x: 0.84, y: 0.86 },
 ];
 
 const EDGES: readonly [string, string][] = [
-  ["Orderbook", "Indicators"],
+  ["Orderbook", "Execution"],
   ["Indicators", "Execution"],
   ["Options", "Execution"],
   ["Strategies", "Execution"],
+  ["Memory", "Execution"],
   ["Execution", "Risk"],
-  ["Execution", "Memory"],
 ];
 
 /** Owner request 2026-12-02: green blinks while the session is live and the desks are working
@@ -64,6 +68,10 @@ export function AgentNetwork({
   return (
     <div className="agents">
       <h3 className="agents-title">AI Agents</h3>
+      <div className="brand">
+        <div className="brand-name">Galadriel</div>
+        <div className="brand-sub">Created by Rushiraj Mungase</div>
+      </div>
       <canvas ref={canvas} className="mesh" />
       <svg className="graph" viewBox="0 0 100 100" preserveAspectRatio="none">
         {EDGES.map(([a, b]) => (

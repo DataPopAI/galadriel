@@ -26,6 +26,7 @@
     "vite": "7.3.8"
   },
   "dependencies": {
+    "@fontsource/great-vibes": "^5.0.18",
     "react": "19.2.0",
     "react-dom": "19.2.0"
   }
