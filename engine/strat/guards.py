@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from engine.strat.arbitration import ARCHETYPE
 from engine.strat.registry import Entry, Registry
 from engine.strat.triggers import NOT_BUILT, TriggerResult, run_trigger
 
@@ -243,7 +244,11 @@ def book_exclusions(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
             blocks.append("expiry_day_long_premium: EXPIRY_PIN_TOL_PTS or max_pain unknown")
         elif abs(c.signal_price - float(basis or 0.0) - float(mp)) <= float(tol):  # max pain is a spot strike
             blocks.append("expiry_day_long_premium: pinned near max pain")
-    shape = _v(x, "profile_shape")
+    # balanced_profile_long_premium applies to setups that need directional travel (continuations, magnets).
+    # A reversal at an extreme is how a balanced day rotates; and the shape is read intraday, where it flips
+    # D → B → b → P within a session (2026-12-03/04 replays: both days ended P, yet the rule as written
+    # removed every Dec 3 winner). Provisional, owner to confirm; reviewed after the PAPER month (OPEN_VALUES).
+    shape = _v(x, "profile_shape") if ARCHETYPE.get(c.strategy_id) != "REVERSAL" else "n/a"
     if shape is None:
         blocks.append("balanced_profile_long_premium: profile_shape unknown")
     elif shape == "D":

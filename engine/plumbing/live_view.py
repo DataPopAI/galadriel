@@ -264,7 +264,7 @@ class LiveView:
         for c in cs:
             why_x = book_exclusions(c, x, self.reg, self.cfg)
             if why_x:
-                k = f"{c.strategy_id}: {why_x[0].split(':')[0]}"
+                k = f"{c.strategy_id}: {why_x[0]}"
                 excl[k] = excl.get(k, 0) + 1
             else:
                 kept.append(c)
