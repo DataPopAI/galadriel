@@ -12,14 +12,14 @@ import type { DeskHealth } from "../types";
 // each feeds the Execution agent directly; Execution decides and the Risk code checks and enforces. The IT
 // desk is the system-health ring only (no agent), so it has no edge.
 const NODES: readonly { id: string; x: number; y: number }[] = [
-  { id: "Orderbook", x: 0.13, y: 0.14 },
-  { id: "Indicators", x: 0.13, y: 0.32 },
-  { id: "Options", x: 0.13, y: 0.5 },
-  { id: "Strategies", x: 0.13, y: 0.68 },
-  { id: "Memory", x: 0.13, y: 0.86 },
-  { id: "Execution", x: 0.52, y: 0.5 },
-  { id: "Risk", x: 0.84, y: 0.5 },
-  { id: "IT", x: 0.84, y: 0.86 },
+  { id: "Orderbook", x: 0.09, y: 0.33 },
+  { id: "Indicators", x: 0.09, y: 0.6 },
+  { id: "Options", x: 0.09, y: 0.87 },
+  { id: "Strategies", x: 0.29, y: 0.46 },
+  { id: "Memory", x: 0.29, y: 0.76 },
+  { id: "Execution", x: 0.57, y: 0.6 },
+  { id: "Risk", x: 0.84, y: 0.6 },
+  { id: "IT", x: 0.84, y: 0.88 },
 ];
 
 const EDGES: readonly [string, string][] = [
