@@ -18,7 +18,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from engine.strat.arbitration import ARCHETYPE
 from engine.strat.registry import Entry, Registry
 from engine.strat.triggers import NOT_BUILT, TriggerResult, run_trigger
 
@@ -230,7 +229,8 @@ def book_exclusions(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
     setup failures) are not built yet and fail it closed, so it was never wired into the live evaluation —
     and with it these four rules silently never ran (audit 2026-12-06): long premium on expiry day after
     EXPIRY_CUTOFF_TIME or pinned at max pain, the D-shaped balanced day, divergence in a strong trend, and
-    absorption in the last 15 minutes. A null input blocks with its name (fail closed)."""
+    absorption in the last 15 minutes. A null input blocks with its name (fail closed). The fourth rule, the
+    D-shaped balanced day, halves the size instead (engine/risk/regime.py, owner 2026-12-06 12:03)."""
     blocks: list[str] = []
     now, expiry_day = _v(x, "now_ist"), _v(x, "expiry_day")
     if expiry_day is None or now is None:
@@ -244,23 +244,8 @@ def book_exclusions(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
             blocks.append("expiry_day_long_premium: EXPIRY_PIN_TOL_PTS or max_pain unknown")
         elif abs(c.signal_price - float(basis or 0.0) - float(mp)) <= float(tol):  # max pain is a spot strike
             blocks.append("expiry_day_long_premium: pinned near max pain")
-    # balanced_profile_long_premium applies to setups that need directional travel (continuations, magnets).
-    # A reversal at an extreme is how a balanced day rotates; and the shape is read intraday, where it flips
-    # D → B → b → P within a session (2026-12-03/04 replays: both days ended P, yet the rule as written
-    # removed every Dec 3 winner). Provisional, owner to confirm; reviewed after the PAPER month (OPEN_VALUES).
-    shape = _v(x, "profile_shape") if ARCHETYPE.get(c.strategy_id) != "REVERSAL" else "n/a"
-    if shape is None:
-        blocks.append("balanced_profile_long_premium: profile_shape unknown")
-    elif shape == "D":
-        pvah, pval = _v(x, "prior_vah"), _v(x, "prior_val")
-        clears = (
-            c.strategy_id == "vp_value_area_acceptance"
-            and pvah is not None
-            and pval is not None
-            and (c.signal_price > float(pvah) if c.direction == "CE" else c.signal_price < float(pval))
-        )
-        if not clears:
-            blocks.append("balanced_profile_long_premium: D-shaped day")
+    # balanced_profile_long_premium is a size multiplier now, not a block (owner 2026-12-06 12:03):
+    # engine/risk/regime.py halves the lots on a D-shaped (ranging) day.
     book = {b["id"]: b for b in reg.book_exclusions}
     if c.strategy_id == "divergence_reversal":
         adx, strong = _v(x, "adx"), float(book["divergence_in_strong_trend"]["params"]["TREND_STRONG"])

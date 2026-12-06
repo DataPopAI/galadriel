@@ -20,6 +20,7 @@ from typing import Any
 
 from agents.settings import Settings
 from engine.opt.economics import CostSchedule, round_trip_cost
+from engine.risk.regime import apply_size_mult
 from engine.risk.sizing import Multipliers, Room, size_afford
 from engine.strat.runner_exit import RUNNER_STRATEGIES, runner_step
 
@@ -222,7 +223,7 @@ class RiskGuard:
 
     def check_entry(  # noqa: PLR0917
         self, d: Mapping[str, Any], q: Quote | None, book: PaperBook, now: dt.datetime, t_open: dt.time,
-        t_close: dt.time, armed: bool, plan: Mapping[str, Any] | None = None,
+        t_close: dt.time, armed: bool, plan: Mapping[str, Any] | None = None, size_mult: float = 1.0,
     ) -> Verdict:  # fmt: skip
         if not armed:
             return Verdict(False, "TRADING_STOPPED")
@@ -274,7 +275,8 @@ class RiskGuard:
                "round_trip_cost_per_lot": self.costs(entry, stop, units, spread)}  # fmt: skip
         cap = float(book.st["capital"])
         res = size_afford(req, Multipliers(), self.rooms(book), cap, cap, 0, self.lot, self.cfg)
-        lots = res.lots if d.get("lots") is None else min(res.lots, int(d["lots"]))
+        sized = apply_size_mult(res.lots, size_mult)  # ×0.5 on a ranging (D-shaped) day, engine/risk/regime.py
+        lots = sized if d.get("lots") is None else min(sized, int(d["lots"]))
         if lots < 1:
             return Verdict(False, res.reason, detail={"message": res.message, **res.steps})
         return Verdict(True, "APPROVED", lots, entry, stop, target, detail={"binding": res.binding, **res.steps})

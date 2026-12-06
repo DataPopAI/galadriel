@@ -45,6 +45,7 @@ from typing import Any
 from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
+from engine.risk.regime import apply_size_mult, profile_shape, regime_size_mult
 from engine.risk.sizing import Multipliers, Room, size_afford
 from engine.strat.runner_exit import RUNNER_STRATEGIES, describe, runner_start, runner_step, scale_lots
 
@@ -168,7 +169,7 @@ class OpportunityTracker:
             "COST_SEBI_FRAC", "COST_IPFT_FRAC", "COST_GST_FRAC", "COST_STAMP_BUY_FRAC")))  # fmt: skip
         self.capital = float(cfg.risk.PAPER_CAPITAL)
 
-    def _lots(self, entry: float, stop: float) -> int:
+    def _lots(self, entry: float, stop: float, mult: float = 1.0) -> int:
         """The risk code's AFFORD sizing on the PAPER capital (no other position, full limit room)."""
         r = self.cfg.risk
         cap = self.capital
@@ -177,7 +178,8 @@ class OpportunityTracker:
         room = Room(daily=float(r.DAILY_LOSS_PCT) * cap, weekly=float(r.WEEKLY_LOSS_PCT) * cap,
                     monthly=float(r.MONTHLY_LOSS_PCT) * cap, drawdown=float(r.MAX_TOLERABLE_DD) * cap)  # fmt: skip
         try:
-            return int(size_afford(req, Multipliers(), room, cap, cap, 0, self.lot, self.cfg).lots)
+            full = int(size_afford(req, Multipliers(), room, cap, cap, 0, self.lot, self.cfg).lots)
+            return apply_size_mult(full, mult)
         except ValueError:
             return 0
 
@@ -240,7 +242,8 @@ class OpportunityTracker:
             if len(self.items) >= MAX_PER_DAY:
                 self._reject("MAX_TRADES_DAY", p, now)
                 continue
-            lots = self._lots(float(p["entry_premium"]), float(p["stop_premium"]))
+            mult = regime_size_mult(view)
+            lots = self._lots(float(p["entry_premium"]), float(p["stop_premium"]), mult)
             if lots < 1:
                 self._reject("CAPITAL_INSUFFICIENT", p, now)
                 continue
@@ -265,7 +268,7 @@ class OpportunityTracker:
                 "at_level": p.get("at_level"), "p_win_shadow": p.get("p_win"),
                 "weight_shadow": p.get("strategy_weight"), "atr_1m": p.get("atr_1m"),
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
-                "capital": self.capital,
+                "capital": self.capital, "size_mult": mult, "profile_shape": profile_shape(view),
             })  # fmt: skip
 
     def update(

@@ -35,11 +35,11 @@ def test_expiry_day_after_cutoff_and_pinned() -> None:
     assert book_exclusions(_c("sweep_reversal", px=25700.0), pin, REG, CFG) == []
 
 
-def test_d_day_blocks_long_premium_except_a_break_clearing_the_prior_value_area() -> None:
+def test_d_day_is_not_a_block_any_more() -> None:
+    """Owner 2026-12-06 12:03: a ranging (D) day trades at half size (engine/risk/regime.py), never blocked."""
     d = _x(profile_shape="D", prior_vah=25650.0, prior_val=25550.0)
-    assert book_exclusions(_c("vp_ib_extension"), d, REG, CFG)
-    assert book_exclusions(_c("sweep_reversal"), d, REG, CFG) == []  # reversals rotate a balanced day
-    assert book_exclusions(_c("vp_value_area_acceptance", px=25660.0), d, REG, CFG) == []
+    assert book_exclusions(_c("vp_ib_extension"), d, REG, CFG) == []
+    assert book_exclusions(_c("sweep_reversal"), _x(profile_shape=None), REG, CFG) == []
 
 
 def test_divergence_in_a_strong_trend_and_late_absorption() -> None:
@@ -50,4 +50,3 @@ def test_divergence_in_a_strong_trend_and_late_absorption() -> None:
 
 def test_unknown_inputs_fail_closed() -> None:
     assert book_exclusions(_c("sweep_reversal"), _x(expiry_day=None), REG, CFG)
-    assert book_exclusions(_c("vp_ib_extension"), _x(profile_shape=None), REG, CFG)

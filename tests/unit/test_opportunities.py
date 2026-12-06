@@ -190,3 +190,15 @@ def test_a_small_trap_reversal_gives_the_runner_back_at_breakeven(tr: Any) -> No
     t.update(at(10, 8), 25800.0, lambda _: 99.0, 10.0)  # back to entry: the runner closes at breakeven
     assert o["status"] == "TRAIL"
     assert o["legs"][0]["why"] in {"FIRST_TARGET", "TRAIL"}
+
+
+def test_a_ranging_day_trades_half_the_lots(tr: Any) -> None:
+    t, q = tr
+    q += [[plan(ts="p")], [plan(ts="d")]]
+    t.on_signals(at(10, 0), V, fresh)
+    full = int(t.items[0]["lots"])
+    t.update(at(10, 2), 25830.0, lambda _: 125.0)  # flat again
+    t.on_signals(at(10, 30), {**V, "ind_live": {"auction": {"profile_shape": "D"}}}, fresh)
+    o = t.items[1]
+    assert (o["size_mult"], o["profile_shape"]) == (0.5, "D")
+    assert o["lots"] == max(1, full // 2)

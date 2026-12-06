@@ -36,6 +36,7 @@ from agents.settings import Settings
 from engine.plumbing.clock import IST
 from engine.plumbing.live_view import failed_desks, read_live_view
 from engine.plumbing.paths import state_dir
+from engine.risk.regime import regime_size_mult
 from engine.strat.registry import load_registry
 from engine.strat.runner_exit import runner_start, scale_lots
 
@@ -203,7 +204,8 @@ class AgentRuntime:
             plan = next(
                 (p for p in trade_plans(v, self.reg, self.cfg, now) if p["strategy"] == d.get("strategy")), None
             )
-            res = self.guard.check_entry(d, q, self.book, now, self.t_open, self.t_close, self.armed, plan)
+            res = self.guard.check_entry(d, q, self.book, now, self.t_open, self.t_close, self.armed, plan,
+                                         regime_size_mult(self.view or {}))  # fmt: skip
             verdict = res.reason
             if res.ok and q is not None:
                 p = self.book.open(now, q, res, d, self.lot, plan)
