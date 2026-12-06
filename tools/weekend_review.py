@@ -30,6 +30,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from engine.mem.approvals import file_proposals
 from engine.mem.review import counterfactual, dedupe_rejects, gate_stats, grade_trade, lessons
 from engine.plumbing.paths import state_dir
 from engine.strat.learned import refit, review_signals_dir
@@ -139,9 +140,30 @@ def _md(rep: dict[str, Any]) -> str:
         if g["verdict"] != "COLLECTING":
             lines.append(f"- {g['gate']} / {g['strategy']}: {g['verdict']} — n {g['n']}, blocked wins "
                          f"{g['blocked_wins']}, saved losses {g['saved_losses']}, CI {g['ci95']}")  # fmt: skip
+    if rep.get("new_proposals"):
+        lines += ["", "## New rule proposals (approve or reject on the dashboard: Risk & Settings → Rule proposals)"]
+        lines += [f"- #{p['id']}: {p['change']} — evidence {p['evidence']}" for p in rep["new_proposals"]]
     lines += ["", "## Lessons (the agents read these)"] + [f"{i}. {x}" for i, x in enumerate(rep["lessons"], 1)]
     lines += ["", f"Learned layers refitted on {rep['learned_trades']} closed trades (decide only after 2027-01-04)."]
     return "\n".join(lines) + "\n"
+
+
+def _notify(props: list[dict[str, Any]], now: dt.datetime) -> None:
+    """Each new rule proposal → one Telegram message through the durable outbox (best effort)."""
+    dsn = os.environ.get("ENGINE_DSN") or os.environ.get("GATEWAY_DSN")
+    if not props or not dsn:
+        return
+    try:
+        import psycopg  # noqa: PLC0415
+
+        from gateway.telegram.outbox import Outbox  # noqa: PLC0415
+        from gateway.telegram.render import approval  # noqa: PLC0415
+
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            for p in props:
+                Outbox(conn, 0.0).enqueue("APPROVAL", approval(p), None, now)
+    except Exception as exc:
+        print(f"telegram notify failed: {exc}", file=sys.stderr)
 
 
 def main() -> int:
@@ -175,10 +197,14 @@ def main() -> int:
             c = refused_week.setdefault(f"{r['why']} / {r['strategy']}", {"WIN": 0, "LOSS": 0, "TIMEOUT": 0})
             c[r["cf"]] += 1
     doc = refit(today)
+    now = dt.datetime.now(IST)
+    new_props = file_proposals(gates, now)
+    _notify(new_props, now)
     rep = {"date": today.isoformat(), "commit": commit, "sessions": status, "trades": trades,
            "week": {"trades": len(trades), "wins": sum(1 for t in trades if t["win"]),
                     "net": round(sum(float(t["net"]) for t in trades), 2)},
-           "refused_week": refused_week, "gates": gates, "lessons": les, "learned_trades": doc["trades"]}  # fmt: skip
+           "refused_week": refused_week, "gates": gates, "lessons": les, "learned_trades": doc["trades"],
+           "new_proposals": new_props}  # fmt: skip
     out = state_dir() / "reviews"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{today.isoformat()}.json").write_text(json.dumps(rep, default=str, indent=1))

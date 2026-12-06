@@ -108,7 +108,37 @@ async function post(url: string, body: unknown): Promise<string> {
     : `Refused: ${b.error ?? String(r.status)}`;
 }
 
+interface Proposal {
+  id: number;
+  gate: string;
+  strategy: string;
+  change: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "REVOKED";
+  created: string;
+  evidence: {
+    n: number;
+    blocked_wins: number;
+    saved_losses: number;
+    timeouts: number;
+    win_rate: number | null;
+    ci95: [number, number];
+  };
+  history?: { ts: string; decision: string; source: string }[];
+}
+
+async function decideProposal(id: number, decision: string): Promise<string> {
+  const r = await fetch(`/api/proposals/${String(id)}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, confirm: true }),
+  });
+  const b = (await r.json()) as { error?: string; note?: string };
+  return r.ok ? (b.note ?? "Done") : `Refused: ${b.error ?? String(r.status)}`;
+}
+
 export function SettingsPage(): React.JSX.Element {
+  const [props, setProps] = useState<Proposal[]>([]);
   const [d, setD] = useState<Risk | null>(null);
   const [note, setNote] = useState("");
   const [pending, setPending] = useState<{
@@ -124,6 +154,17 @@ export function SettingsPage(): React.JSX.Element {
   const [veto, setVeto] = useState("SHADOW");
   const [q, setQ] = useState("");
   const load = useCallback(() => {
+    void fetch("/api/proposals", {
+      credentials: "same-origin",
+      cache: "no-store",
+    })
+      .then(async (r) =>
+        r.ok ? ((await r.json()) as { proposals: Proposal[] }).proposals : [],
+      )
+      .then(setProps)
+      .catch(() => {
+        setProps([]);
+      });
     void fetch("/api/risk", { credentials: "same-origin", cache: "no-store" })
       .then(async (r) => (r.ok ? ((await r.json()) as Risk) : null))
       .then(setD)
@@ -173,6 +214,86 @@ export function SettingsPage(): React.JSX.Element {
         </div>
       ) : null}
       {note ? <div className="eod-banner">{note}</div> : null}
+
+      <h3>Rule proposals (weekend review)</h3>
+      <p className="muted">
+        Each weekend the system replays the week and checks every setup a gate
+        refused against what price did next. When a gate clearly blocks winners
+        (≥ 30 refusals, 95% interval of their win rate above the 40%
+        break-even), it proposes relaxing it here. Nothing changes until you
+        approve; an approval applies from the next plan and can be revoked.
+        Telegram announces proposals and can reject, never approve.
+      </p>
+      {props.length === 0 ? (
+        <p className="muted">No proposals yet.</p>
+      ) : (
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Change</th>
+              <th>Evidence</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {[...props].reverse().map((p) => (
+              <tr key={p.id}>
+                <td>{p.id}</td>
+                <td>{p.change}</td>
+                <td>
+                  {`${String(p.evidence.n)} refused: ${String(p.evidence.blocked_wins)} would have won, ${String(p.evidence.saved_losses)} lost, ${String(p.evidence.timeouts)} no result; win rate ${String(p.evidence.win_rate)} (95% ${String(p.evidence.ci95[0])}–${String(p.evidence.ci95[1])})`}
+                </td>
+                <td>
+                  {p.status}
+                  {(() => {
+                    const h = p.history?.at(-1);
+                    return h ? ` · ${h.source} ${h.ts.slice(0, 16)}` : "";
+                  })()}
+                </td>
+                <td>
+                  {p.status === "PENDING" ? (
+                    <>
+                      <button
+                        className="btn start"
+                        onClick={() => {
+                          ask(`Approve #${String(p.id)}: ${p.change}`, () =>
+                            decideProposal(p.id, "APPROVE"),
+                          );
+                        }}
+                      >
+                        Approve
+                      </button>{" "}
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          ask(`Reject #${String(p.id)}`, () =>
+                            decideProposal(p.id, "REJECT"),
+                          );
+                        }}
+                      >
+                        Reject
+                      </button>
+                    </>
+                  ) : p.status === "APPROVED" ? (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        ask(`Revoke #${String(p.id)}: ${p.change}`, () =>
+                          decideProposal(p.id, "REVOKE"),
+                        );
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
 
       <h3>Risk state</h3>
       {!d ? (

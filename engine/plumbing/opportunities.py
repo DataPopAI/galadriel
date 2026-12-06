@@ -272,6 +272,7 @@ class OpportunityTracker:
                 "weight_shadow": p.get("strategy_weight"), "atr_1m": p.get("atr_1m"),
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
                 "capital": self.capital, "size_mult": mult, "profile_shape": profile_shape(view),
+                "relaxed": p.get("relaxed") or [],
             })  # fmt: skip
 
     def update(

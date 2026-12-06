@@ -19,7 +19,7 @@ from typing import Any
 
 __all__ = ["HANDLERS", "Reply", "Router", "parse_command"]
 
-HANDLERS = ("start", "stop", "update", "status", "position", "pnl", "help")
+HANDLERS = ("start", "stop", "update", "status", "position", "pnl", "help", "approvals", "reject", "revoke")
 ALIASES = {"positions": "position", "p&l": "pnl", "pl": "pnl", "updates": "update", "menu": "help"}
 
 
@@ -50,6 +50,9 @@ class Router:
     render: Mapping[str, Callable[[], str]]  # read-only views: status, update, position, pnl, help
     clock: Callable[[], dt.datetime]
     log: Callable[[int, int, str, bool, str], None]  # (from_id, chat_id, command, accepted, result)
+    # weekend-review proposals: (proposal id, "REJECT" | "REVOKE") -> reply. Both reduce risk; there is no
+    # approve here by design (engine/mem/approvals.py)
+    decide: Callable[[int, str], str] | None = None
     pending_stop: dict[str, dt.datetime] = field(default_factory=dict)
     _unauth_last: dict[int, dt.datetime] = field(default_factory=dict)
 
@@ -72,7 +75,9 @@ class Router:
         cmd = parse_command(text)
         if cmd is None:
             self.log(fid, cid, text[:64], True, "unknown")
-            return Reply("I understand: Start, Stop, Update, Status, Position, PnL, Help.")
+            return Reply(
+                "I understand: Start, Stop, Update, Status, Position, PnL, Approvals, Reject N, Revoke N, Help."
+            )
         if cmd == "start":
             cid_ = self.enqueue_command("START", "TELEGRAM")
             self.log(fid, cid, "start", True, f"queued #{cid_}")
@@ -85,6 +90,13 @@ class Router:
             self.pending_stop = {token: self.clock()}  # only the newest request can be confirmed
             self.log(fid, cid, "stop", True, "confirm requested")
             return Reply(self.render["stop_confirm"](), confirm_token=token)
+        if cmd in ("reject", "revoke"):
+            parts = text.strip().split()
+            if self.decide is None or len(parts) < 2 or not parts[1].lstrip("#").isdigit():
+                return Reply(f"Usage: {cmd.capitalize()} N (the proposal number from Approvals).")
+            res = self.decide(int(parts[1].lstrip("#")), cmd.upper())
+            self.log(fid, cid, f"{cmd} {parts[1]}", True, res[:64])
+            return Reply(res)
         self.log(fid, cid, cmd, True, "shown")
         return Reply(self.render[cmd]())
 

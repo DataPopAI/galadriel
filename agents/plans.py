@@ -43,6 +43,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from agents.facts import near_atm_quotes
+from engine.mem.approvals import relaxed
 from engine.strat.arbitration import ARCHETYPE, evidence, family_of, regime_block, two_sided
 from engine.strat.guards import Candidate, strategy_exit_plan
 from engine.strat.learned import Learned
@@ -182,10 +183,10 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         plan["at_level"] = None if hit is None else hit[0]
         plan["level_score"] = None if hit is None else hit[1].get("score")
         if not plan.get("blocked") and plan["at_level"] is None:
-            plan["blocked"] = "NOT_AT_KEY_LEVEL"
+            _block(plan, "NOT_AT_KEY_LEVEL")
         _arbitrate(plan, c, e, reg, view, now, float(cfg.exe.RESPONSIVE_MIN_Z))
         if not plan.get("blocked") and plan.get("room_pts") is not None and plan["room_pts"] < min_t:
-            plan["blocked"] = "KEY_LEVEL_BEFORE_MIN_TARGET"
+            _block(plan, "KEY_LEVEL_BEFORE_MIN_TARGET")
         # D / E (engine/strat/learned.py): shadow values until the PAPER month ends, then they gate
         p, w, why = LEARNED.score(plan, now.date())
         plan.update(p_win=None if p is None else round(p, 3), strategy_weight=w,
@@ -227,12 +228,22 @@ def _arbitrate(  # noqa: PLR0917
     if plan.get("blocked"):
         return
     rb = regime_block(arch, side, regime, vz, min_z)
-    if rb is not None:
-        plan["blocked"] = rb
-    elif both is not None:
-        plan["blocked"] = "TWO_SIDED_MARKET"
-    elif not ev:
-        plan["blocked"] = "NO_INDEPENDENT_CONFIRMATION"
+    if rb is not None and _block(plan, rb):
+        return
+    if both is not None and _block(plan, "TWO_SIDED_MARKET"):
+        return
+    if not ev:
+        _block(plan, "NO_INDEPENDENT_CONFIRMATION")
+
+
+def _block(plan: dict[str, Any], gate: str) -> bool:
+    """Block the plan on ``gate`` unless the owner approved relaxing that gate for this strategy (weekend-review
+    proposal, engine/mem/approvals.py); a relaxed gate is recorded on the plan instead. True when blocked."""
+    if (gate, str(plan.get("strategy"))) in relaxed():
+        plan["relaxed"] = [*plan.get("relaxed", []), gate]
+        return False
+    plan["blocked"] = gate
+    return True
 
 
 def at_key_level(  # noqa: PLR0917

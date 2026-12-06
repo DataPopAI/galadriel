@@ -507,6 +507,36 @@ def api_review(request: Request) -> Response:
     return JSONResponse({"review": body}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/proposals")
+def api_proposals(request: Request) -> Response:
+    """Weekend-review rule proposals and their state (engine/mem/approvals.py)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.mem.approvals import load  # noqa: PLC0415
+
+    return JSONResponse({"proposals": load()}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/proposals/{pid}")
+async def api_proposal_decide(pid: int, request: Request) -> Response:
+    """Approve / reject a pending proposal or revoke an approved one (dashboard login; needs confirm: true)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.mem.approvals import decide  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "bad request"}, status_code=400)
+    if not isinstance(body, dict) or body.get("confirm") is not True:
+        return JSONResponse({"error": "confirm: true required"}, status_code=400)
+    try:
+        r = decide(pid, str(body.get("decision", "")), "DASHBOARD", dt.datetime.now(IST))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "proposal": r, "note": f"#{pid} {r['status']} — in force from the next plan"})
+
+
 @app.get("/api/agents")
 def api_agents(request: Request) -> Response:
     """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk

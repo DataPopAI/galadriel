@@ -146,7 +146,8 @@ class TelegramService:
             self.api.set_commands(
                 [("start", "Prepare today's session"), ("stop", "Stop: flatten everything (confirm)"),
                  ("update", "Session update and opportunities"), ("status", "Readiness and mode"),
-                 ("position", "Open positions"), ("pnl", "Today's P&L per mode"), ("help", "Commands")]
+                 ("position", "Open positions"), ("pnl", "Today's P&L per mode"),
+                 ("approvals", "Rule proposals from the weekend review"), ("help", "Commands")]
             )  # fmt: skip
         except (TelegramError, OSError) as exc:
             log.error("TELEGRAM_DOWN at startup: %s", exc)
@@ -177,6 +178,15 @@ class TelegramService:
                 (fid, cid, cmd, ok, res),
             )
 
+        def decide(pid: int, decision: str) -> str:
+            from engine.mem.approvals import decide as _decide  # noqa: PLC0415
+
+            try:
+                r = _decide(pid, decision, "TELEGRAM", self._now())
+            except ValueError as exc:
+                return f"Not done: {exc}"
+            return f"Proposal #{pid} {r['status']} — {r['change']}."
+
         def view(kind: str) -> Callable[[], str]:
             def f() -> str:
                 now = self._now()
@@ -193,6 +203,10 @@ class TelegramService:
                     return "\n".join(
                         [render._pnl_line("LIVE", p.get("LIVE")), render._pnl_line("PAPER", p.get("PAPER"))]
                     )
+                if kind == "approvals":
+                    from engine.mem.approvals import load  # noqa: PLC0415
+
+                    return render.approvals_text(load())
                 if kind == "stop_confirm":
                     return render.stop_confirm_text(now, int(sysc.TG_STOP_CONFIRM_SEC))
                 return render.HELP
@@ -204,9 +218,10 @@ class TelegramService:
             self.owner_chat_id,
             int(sysc.TG_STOP_CONFIRM_SEC),
             enqueue,
-            {k: view(k) for k in ("status", "update", "position", "pnl", "help", "stop_confirm")},
+            {k: view(k) for k in ("status", "update", "position", "pnl", "help", "stop_confirm", "approvals")},
             self._now,
             logrow,
+            decide,
         )
 
     def _reply(self, text: str, token: str | None = None) -> None:
@@ -267,7 +282,8 @@ class TelegramService:
 
     def _schedule_loop(self) -> None:
         with self._conn() as conn:
-            ob = Outbox(conn, float(self.cfg.tg.TG_ERROR_DEDUP_SEC))
+            gap = max(0.0, float(self.cfg.tg.TG_UPDATE_EVERY_MIN) * 60 - 90)  # the cadence, less a minute's jitter
+            ob = Outbox(conn, float(self.cfg.tg.TG_ERROR_DEDUP_SEC), gap)
             sch = Scheduler(self.cfg, self._latest, recorder_status)
             while not self.stop.is_set():
                 now = self._now()

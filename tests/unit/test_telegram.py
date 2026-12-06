@@ -94,7 +94,8 @@ def test_start_queues_and_update_is_read_only() -> None:
 
 def test_no_risk_increasing_handler_exists() -> None:
     """Test 4: the closed handler list."""
-    assert cm.HANDLERS == ("start", "stop", "update", "status", "position", "pnl", "help")
+    assert cm.HANDLERS == ("start", "stop", "update", "status", "position", "pnl", "help", "approvals", "reject",
+                           "revoke")  # fmt: skip
 
 
 def test_paper_label_and_html_escaping() -> None:
@@ -166,3 +167,98 @@ def test_scheduler_event_auth_update_and_opportunity_dedup() -> None:
     snap["opportunities"] = [{**opp, "id": "c"}]
     out = s2.tick(t2 + dt.timedelta(minutes=30))
     assert [c for c, _, _ in out] == ["UPDATE", "OPPORTUNITY"]
+
+
+def test_proposals_can_be_rejected_on_telegram_but_never_approved() -> None:
+    """Owner 2026-12-07: Telegram announces weekend-review proposals; approving stays on the dashboard."""
+    clock = Clock()
+    seen: list[tuple[int, str]] = []
+    views = {k: (lambda k=k: f"<{k}>") for k in ("status", "update", "position", "pnl", "help", "stop_confirm",
+                                                 "approvals")}  # fmt: skip
+    r = cm.Router(OWNER, CHAT, 30, lambda c, s: 1, views, clock, lambda *a: None,
+                  lambda pid, d: (seen.append((pid, d)), f"#{pid} {d}")[1])  # fmt: skip
+    assert r.on_message(_msg("reject 3")).text == "#3 REJECT"
+    assert r.on_message(_msg("/revoke #4")).text == "#4 REVOKE"
+    assert r.on_message(_msg("approve 3")).text.startswith("I understand")  # no such command
+    assert r.on_message(_msg("Approvals")).text == "<approvals>"
+    assert seen == [(3, "REJECT"), (4, "REVOKE")]
+
+
+class FakeConn:
+    """Enough of a connection for the outbox: rows are (category, text, created_ts)."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, str, dt.datetime]] = []
+        self._last: Any = None
+
+    def execute(self, q: str, p: Any = ()) -> FakeConn:
+        if q.startswith("SELECT 1"):
+            if "category = 'UPDATE'" in q:
+                hit = any(c == "UPDATE" and t > p[0] for c, _x, t in self.rows)
+            elif "text = %s" in q:
+                hit = any(c == p[0] and x == p[1] and t >= p[2] for c, x, t in self.rows)
+            else:
+                hit = any(c == p[0] and t >= p[1] for c, _x, t in self.rows)
+            self._last = (1,) if hit else None
+        elif q.startswith("INSERT"):
+            self.rows.append((p[0], p[3], self.now))
+            self._last = (len(self.rows),)
+        else:
+            self._last = None
+        return self
+
+    def fetchone(self) -> Any:
+        return self._last
+
+
+def test_a_gateway_restart_cannot_repeat_the_days_messages() -> None:
+    """Owner 2026-12-07: the same message arrived several times a day — each deploy restarted the gateway and the
+    scheduler's in-memory 'already sent' state with it. The outbox is now the memory."""
+    from gateway.telegram.outbox import Outbox
+
+    c = FakeConn()
+    ob = Outbox(c, 300.0, 28 * 60)
+    t = dt.datetime(2026, 12, 7, 8, 40, tzinfo=IST)
+    for i in range(3):  # three restarts in one morning
+        c.now = t + dt.timedelta(minutes=i * 7)
+        ob.enqueue("EVENT", f"alert {i}", None, c.now)
+        ob.enqueue("AUTH", "login needed", None, c.now)
+        ob.enqueue("OPPORTUNITY", "sweep CE 25600", None, c.now)
+        ob.enqueue("UPDATE", f"update {i}", None, c.now)
+    assert [r[0] for r in c.rows] == ["EVENT", "AUTH", "OPPORTUNITY", "UPDATE"]
+    c.now = t + dt.timedelta(minutes=30)
+    ob.enqueue("UPDATE", "update later", None, c.now)  # the cadence still runs
+    c.now = t + dt.timedelta(days=1)
+    ob.enqueue("EVENT", "tomorrow's alert", None, c.now)  # a new day
+    assert [r[1] for r in c.rows][-2:] == ["update later", "tomorrow's alert"]
+
+
+def test_a_retried_long_message_resumes_after_the_parts_already_sent() -> None:
+    from gateway.telegram.api import TelegramError
+    from gateway.telegram.outbox import Sender
+
+    sent: list[str] = []
+    calls = {"n": 0}
+
+    def send(text: str, silent: bool) -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise TelegramError("429", retry_after=1)
+        sent.append(text[:5])
+        return calls["n"]
+
+    class OB:
+        done = False
+
+        def next_unsent(self, m: int) -> Any:
+            return None if self.done else (7, "UPDATE", "A" * 4000 + "\n" + "B" * 4000, Clock()(), 0)
+
+        def mark_sent(self, *a: Any) -> None:
+            self.done = True
+
+        def mark_failed_attempt(self, *a: Any) -> None: ...
+
+    snd = Sender(OB(), send, Pacer(0.0, lambda s: None), Clock(), lambda s: None, 20, 1e9, frozenset(), lambda s: None)  # type: ignore[arg-type]
+    snd.step()  # part 1 sent, part 2 hits a 429
+    snd.step()  # resumes with part 2 only
+    assert sent == ["AAAAA", "BBBBB"]

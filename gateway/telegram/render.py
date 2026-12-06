@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 __all__ = [
     "HELP",
+    "approval",
+    "approvals_text",
     "event_alert",
     "mode_tag",
     "opportunity",
@@ -24,12 +27,37 @@ __all__ = [
 ]
 
 MAX_LEN = 4096
+
+
+def approval(r: Mapping[str, Any]) -> str:
+    """A new rule proposal from the weekend review: what would change, the evidence, where to decide."""
+    ev = r.get("evidence") or {}
+    base = os.environ.get("APP_BASE_URL", "https://trade.blemai.app")
+    return (
+        f"🧪 <b>Rule proposal #{r['id']}</b> — {html.escape(str(r['change']))}\n"
+        f"Evidence (weekend replays): {ev.get('n')} refused setups, {ev.get('blocked_wins')} would have won, "
+        f"{ev.get('saved_losses')} would have lost (win rate {ev.get('win_rate')}, 95% CI {ev.get('ci95')}; "
+        f"break-even 0.40).\n"
+        f"Approve or reject on the dashboard: {base} → Risk &amp; Settings → Rule proposals.\n"
+        f"Reply <code>reject {r['id']}</code> here to reject (Telegram cannot approve: no command here may "
+        "increase risk)."
+    )
+
+
+def approvals_text(rows: Sequence[Mapping[str, Any]]) -> str:
+    live = [r for r in rows if r.get("status") in ("PENDING", "APPROVED")]
+    if not live:
+        return "No rule proposals pending or in force."
+    return "\n".join(f"#{r['id']} {r['status']}: {html.escape(str(r['change']))}" for r in live)
+
+
 HELP = (
     "<b>Galadriel</b> — owner commands (type the word or use /command)\n"
     "Start — prepare today's session (entries still need the dashboard open)\n"
     "Stop — no new entries, flatten everything, cancel orders (asks to confirm)\n"
     "Update — state, positions, today's P&amp;L, opportunities and today's events\n"
     "Status · Position · PnL · Help\n"
+    "Approvals — weekend-review rule proposals · Reject N — reject proposal N · Revoke N — undo an approved one\n"
     "No command here can increase risk: PAPER/LIVE, kill switch and halts stay on the dashboard."
 )
 
