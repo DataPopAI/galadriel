@@ -71,3 +71,10 @@ def test_a_refuted_opposite_signal_is_not_a_two_sided_market() -> None:
     assert two_sided(fired, "CE", NOW, 25690.0) is None  # 95 pts through its level: refuted
     assert two_sided(fired, "CE", NOW, 25600.0) is not None  # still around its level: two-sided
     assert two_sided(fired, "CE", NOW) is not None  # no price: unchanged behaviour
+
+
+def test_refutation_distance_is_the_volatility_scaled_tolerance() -> None:
+    fired = [{"ts": "2026-12-04T11:27:00+05:30", "strategy": "flow_ofi_thin_book", "dir": "PE", "price": 25680.0,
+              "level_price": None}]  # fmt: skip
+    assert two_sided(fired, "CE", NOW, 25700.0, refuted_pts=25.0) is not None  # 20 pts on a fast day: alive
+    assert two_sided(fired, "CE", NOW, 25700.0, refuted_pts=12.0) is None  # 20 pts on a quiet day: refuted

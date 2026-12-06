@@ -91,6 +91,22 @@ def _none(e: Entry) -> TriggerResult:
     return TriggerResult(e.id, "NONE")
 
 
+# A trap is traded on the bars after it confirms, not hours later: the trapped participants unwind within
+# one minimum holding period (exe.MIN_TIME_STOP_MIN 15 min). An ACTIVE zone stays ACTIVE for the rest of the
+# session until it is tested or released, so without this the reversal re-fired on every bar with the
+# right delta all day (2026-12-04: a 10:05 sweep of 25,583 still fired at 12:00 with price 200 pts away).
+TRAP_FRESH_MIN = 15.0
+
+
+def _trap_fresh(t: Mapping[str, Any], x: Mapping[str, Any]) -> bool:
+    """True while ``now`` is within TRAP_FRESH_MIN of the trap's confirmation (a null time is not fresh)."""
+    now, at = x.get("now_ist"), t.get("confirmed_at")
+    if now is None or now is NOT_BUILT or at is None:
+        return False
+    age_min = (now.timestamp() - float(at) / 1e9) / 60.0
+    return bool(0.0 <= age_min <= TRAP_FRESH_MIN)
+
+
 # --- Family A — order flow -----------------------------------------------------------------------
 
 
@@ -162,10 +178,16 @@ def trigger_vp_lvn_traversal(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     zone = next(((lo, hi) for lo, hi in lvns if lo - buf <= px <= hi + buf), None)
     if zone is None:
         return _none(e)
+    # regime filter: an LVN narrower than the minimum target leaves no room to pay the trade's costs
+    if zone[1] - zone[0] < float(e.min_target_pts or 0.0):
+        return _none(e)
+    # the near edge is where the thesis fails (price stalls back into the node's entry side); the far
+    # edge is the target. (Was: the far edge as the level, so the stop sat beyond price and every plan
+    # was PRICE_ALREADY_BEYOND_INVALIDATION.)
     if slope > 0 and ofi > 0:
-        return _fire(e, "CE", px, "in LVN, flow up", level_price=zone[1], level_id="LVN")
+        return _fire(e, "CE", px, "in LVN, flow up", level_price=zone[0], level_id="LVN", target_price=zone[1])
     if slope < 0 and ofi < 0:
-        return _fire(e, "PE", px, "in LVN, flow down", level_price=zone[0], level_id="LVN")
+        return _fire(e, "PE", px, "in LVN, flow down", level_price=zone[1], level_id="LVN", target_price=zone[0])
     return _none(e)
 
 
@@ -189,7 +211,8 @@ def trigger_fp_unfinished_auction_return(e: Entry, x: Mapping[str, Any]) -> Trig
     """Nearest unfinished auction within UA_MAX_DIST_ATR·ATR; CVD slope toward it (UA_REQUIRE_FLOW)."""
     px, levels, atr, slope = _need(x, "price", "unfinished_levels", "atr", "cvd_slope")
     reach = float(e.param("UA_MAX_DIST_ATR")) * atr
-    near = [p for p in levels if 0 < abs(p - px) <= reach]
+    # regime filter: an unfinished level closer than the minimum target is not worth the costs
+    near = [p for p in levels if float(e.min_target_pts or 0.0) <= abs(p - px) <= reach]
     if not near:
         return _none(e)
     tgt = min(near, key=lambda p: abs(p - px))
@@ -201,9 +224,8 @@ def trigger_fp_unfinished_auction_return(e: Entry, x: Mapping[str, Any]) -> Trig
         "CE" if toward > 0 else "PE",
         px,
         f"unfinished at {tgt}",
-        level_price=tgt,
         level_id="UNFINISHED",
-        target_price=tgt,
+        target_price=tgt,  # the level is the target, not the invalidation (it lies ahead of price)
     )
 
 
@@ -251,17 +273,22 @@ def trigger_seas_intraday_momentum(e: Entry, x: Mapping[str, Any]) -> TriggerRes
 
 def trigger_opt_oi_wall_break(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     """A wall with concentration ≥ WALL_MIN_CONCENTRATION, break_confirm == BROKEN, CVD toward the break."""
-    px, walls, slope = _need(x, "price", "oi_walls", "cvd_slope")
+    px, walls, slope, basis = _need(x, "price", "oi_walls", "cvd_slope", "basis")
     cmin = float(e.param("WALL_MIN_CONCENTRATION"))
     confirm = bool(e.param("WALL_FLOW_CONFIRM"))
     for w in walls:
         if w.get("state") != "BROKEN" or w.get("concentration") is None or float(w["concentration"]) < cmin:
             continue
+        # strikes are index (spot) prices and ``price`` is the future: compare in futures terms
+        # (was strike vs future: wrong side whenever price was within the basis, ~50-150 pts, of the wall)
         k = float(w["strike"])
-        side = _sign(px - k)
+        kf = k + float(basis)
+        side = _sign(px - kf)
         if side == 0 or (confirm and _sign(slope) != side):
             continue
-        return _fire(e, "CE" if side > 0 else "PE", px, f"wall {k:g} broken", level_price=k, level_id=f"OI_WALL_{k:g}")
+        if (w.get("role") == "RESISTANCE" and side < 0) or (w.get("role") == "SUPPORT" and side > 0):
+            continue  # a call wall breaks upward, a put wall downward; the other side is not this setup
+        return _fire(e, "CE" if side > 0 else "PE", px, f"wall {k:g} broken", level_price=kf, level_id=f"OI_WALL_{k:g}")
     return _none(e)
 
 
@@ -392,7 +419,7 @@ def trigger_trapped_reversal(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     if not partner:
         return _none(e)
     for t in traps:
-        if t.get("source") != "trapped_trader" or t.get("state") != "ACTIVE":
+        if t.get("source") != "trapped_trader" or t.get("state") != "ACTIVE" or not _trap_fresh(t, x):
             continue
         d = "PE" if t["side"] == "TRAPPED_BUYERS" else "CE"
         lvl = float(t["high"] if d == "PE" else t["low"])
@@ -404,11 +431,15 @@ def trigger_sweep_reversal(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     """Sweep of a pool confirmed as a trap, delta turned with the reversal, bar closed back inside."""
     px, traps, bar_delta, close = _need(x, "price", "active_traps", "bar_delta", "bar_close")
     for t in traps:
-        if t.get("source") != "liquidity_sweep" or t.get("state") != "ACTIVE":
+        if t.get("source") != "liquidity_sweep" or t.get("state") != "ACTIVE" or not _trap_fresh(t, x):
             continue
-        if t["side"] == "TRAPPED_SELLERS" and bar_delta > 0 and close > float(t["low"]):
+        # zone = swept level → sweep extreme (engine/ob/liquidity.py): a downside sweep's zone is
+        # (extreme, level), an upside sweep's (level, extreme). "Bar closes back above the pool level" is
+        # tested against the LEVEL (was the extreme, which nearly every later bar satisfies); the level_price
+        # stays the extreme, where the stop goes ("beyond the sweep extreme").
+        if t["side"] == "TRAPPED_SELLERS" and bar_delta > 0 and close > float(t["high"]):
             return _fire(e, "CE", px, "downside sweep reclaimed", level_price=float(t["low"]), level_id="SWEPT_POOL")
-        if t["side"] == "TRAPPED_BUYERS" and bar_delta < 0 and close < float(t["high"]):
+        if t["side"] == "TRAPPED_BUYERS" and bar_delta < 0 and close < float(t["low"]):
             return _fire(e, "PE", px, "upside sweep rejected", level_price=float(t["high"]), level_id="SWEPT_POOL")
     return _none(e)
 

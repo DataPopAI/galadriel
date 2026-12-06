@@ -6,6 +6,7 @@ and the mirror fires the other side. A missing input is FIELD_NOT_BUILT or INPUT
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import pytest
@@ -17,6 +18,10 @@ from engine.strat.triggers import NOT_BUILT, run_trigger
 @pytest.fixture(scope="module")
 def reg() -> Registry:
     return load_registry(15, 15)
+
+
+NOW = dt.datetime(2026, 12, 4, 10, 10, tzinfo=dt.timezone(dt.timedelta(hours=5, minutes=30)))
+CONF_NS = int((NOW - dt.timedelta(minutes=3)).timestamp() * 1e9)
 
 
 def fire(reg: Registry, sid: str, **x: Any) -> str | None:
@@ -118,7 +123,7 @@ def test_intraday_momentum(reg: Registry) -> None:
 
 def test_oi_wall_break(reg: Registry) -> None:
     w = {"strike": 25000.0, "role": "RESISTANCE", "state": "BROKEN", "concentration": 2.0}
-    base = {"price": 25015.0, "oi_walls": [w], "cvd_slope": 1.0}
+    base = {"price": 25015.0, "oi_walls": [w], "cvd_slope": 1.0, "basis": 0.0}
     assert fire(reg, "opt_oi_wall_break", **base) == "CE"
     assert fire(reg, "opt_oi_wall_break", **{**base, "oi_walls": [{**w, "state": "PIERCED_NOT_BROKEN"}]}) is None
     assert fire(reg, "opt_oi_wall_break", **{**base, "oi_walls": [{**w, "concentration": 1.9}]}) is None
@@ -163,11 +168,14 @@ def test_book_setups(reg: Registry) -> None:
     dv = {"price": 1.0, **bar, "prior_session_high": 110.0, "prior_session_low": 99.0}
     assert fire(reg, "divergence_reversal", **dv) == "CE"  # equal low, positive delta, closed up
     assert fire(reg, "divergence_reversal", **{**dv, "prior_session_low": 98.0}) is None
-    trap = {"side": "TRAPPED_BUYERS", "low": 101.0, "high": 103.0, "source": "trapped_trader", "state": "ACTIVE"}
-    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[trap], trap_confluence=True) == "PE"
-    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[trap], trap_confluence=False) is None
-    sweep = {"side": "TRAPPED_SELLERS", "low": 98.0, "high": 99.0, "source": "liquidity_sweep", "state": "ACTIVE"}
-    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sweep], bar_delta=5.0, bar_close=98.5) == "CE"
+    trap = {"side": "TRAPPED_BUYERS", "low": 101.0, "high": 103.0, "source": "trapped_trader", "state": "ACTIVE",
+            "confirmed_at": CONF_NS}  # fmt: skip
+    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[trap], trap_confluence=True, now_ist=NOW) == "PE"
+    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[trap], trap_confluence=False, now_ist=NOW) is None
+    sweep = {"side": "TRAPPED_SELLERS", "low": 98.0, "high": 99.0, "source": "liquidity_sweep", "state": "ACTIVE",
+             "confirmed_at": CONF_NS}  # fmt: skip
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sweep], bar_delta=5.0, bar_close=99.5,
+                now_ist=NOW) == "CE"  # fmt: skip
     rt = {"price": 120.0, "break_confirmed": True, "retest_confirmed": True, "failed": False, "direction": "UP"}
     assert fire(reg, "retest_entry", price=1.0, level_retest=rt, cvd_slope=1.0) == "CE"
 
@@ -180,3 +188,63 @@ def test_missing_inputs_are_named_never_guessed(reg: Registry) -> None:
                                                     "depth_pctile": 10.0})  # fmt: skip
     assert r.status == "INPUT_NULL"
     assert r.missing == ("ofi_multilevel",)
+
+
+# --- audit 2026-12-06: one regression test per bug found -------------------------------------------------
+
+
+def test_sweep_reclaim_is_judged_at_the_pool_level_not_the_extreme(reg: Registry) -> None:
+    """Zone (extreme 98, level 99): a close at 98.5 is still below the swept level — no reclaim yet."""
+    sw = {"side": "TRAPPED_SELLERS", "low": 98.0, "high": 99.0, "source": "liquidity_sweep", "state": "ACTIVE",
+          "confirmed_at": CONF_NS}  # fmt: skip
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sw], bar_delta=5.0, bar_close=98.5, now_ist=NOW) is None
+    up = {"side": "TRAPPED_BUYERS", "low": 101.0, "high": 103.0, "source": "liquidity_sweep", "state": "ACTIVE",
+          "confirmed_at": CONF_NS}  # fmt: skip
+    assert (
+        fire(reg, "sweep_reversal", price=1.0, active_traps=[up], bar_delta=-5.0, bar_close=102.0, now_ist=NOW) is None
+    )
+    r = run_trigger(reg.get("sweep_reversal"), {"price": 1.0, "active_traps": [up], "bar_delta": -5.0,
+                                                "bar_close": 100.5, "now_ist": NOW})  # fmt: skip
+    assert r.direction == "PE"
+    assert r.level_price == 103.0  # the stop goes beyond the sweep extreme
+
+
+def test_a_trap_is_traded_only_while_fresh(reg: Registry) -> None:
+    """An ACTIVE zone lives all session; the reversal fires only within TRAP_FRESH_MIN of confirmation."""
+    old = int((NOW - dt.timedelta(minutes=16)).timestamp() * 1e9)
+    sw = {"side": "TRAPPED_SELLERS", "low": 98.0, "high": 99.0, "source": "liquidity_sweep", "state": "ACTIVE",
+          "confirmed_at": old}  # fmt: skip
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sw], bar_delta=5.0, bar_close=99.5, now_ist=NOW) is None
+    tr = {"side": "TRAPPED_BUYERS", "low": 101.0, "high": 103.0, "source": "trapped_trader", "state": "ACTIVE",
+          "confirmed_at": old}  # fmt: skip
+    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[tr], trap_confluence=True, now_ist=NOW) is None
+
+
+def test_lvn_level_is_the_near_edge_and_the_target_the_far_edge(reg: Registry) -> None:
+    r = run_trigger(reg.get("vp_lvn_traversal"), {"price": 25052.0, "lvn_zones": [(25040.0, 25060.0)],
+                                                  "cvd_slope": 1.0, "ofi_multilevel": 3.0})  # fmt: skip
+    assert (r.direction, r.level_price, r.target_price) == ("CE", 25040.0, 25060.0)
+    r = run_trigger(reg.get("vp_lvn_traversal"), {"price": 25052.0, "lvn_zones": [(25040.0, 25060.0)],
+                                                  "cvd_slope": -1.0, "ofi_multilevel": -3.0})  # fmt: skip
+    assert (r.direction, r.level_price, r.target_price) == ("PE", 25060.0, 25040.0)
+    narrow = {"price": 25045.0, "lvn_zones": [(25040.0, 25050.0)], "cvd_slope": 1.0, "ofi_multilevel": 3.0}
+    assert fire(reg, "vp_lvn_traversal", **narrow) is None  # 10 pts < the 15-pt minimum target
+
+
+def test_unfinished_auction_needs_room_and_never_uses_its_target_as_the_stop(reg: Registry) -> None:
+    base = {"price": 25000.0, "unfinished_levels": [25010.0], "atr": 40.0, "cvd_slope": 1.0}
+    assert fire(reg, "fp_unfinished_auction_return", **base) is None  # 10 pts < minimum target
+    r = run_trigger(reg.get("fp_unfinished_auction_return"), {**base, "unfinished_levels": [25030.0]})
+    assert r.level_price is None
+    assert r.target_price == 25030.0
+
+
+def test_oi_wall_is_compared_in_futures_terms(reg: Registry) -> None:
+    """Strike 25,000 (spot), basis +80: the future at 25,050 is still 30 pts BELOW the wall."""
+    w = {"strike": 25000.0, "role": "RESISTANCE", "state": "BROKEN", "concentration": 2.0}
+    assert fire(reg, "opt_oi_wall_break", price=25050.0, oi_walls=[w], cvd_slope=1.0, basis=80.0) is None
+    r = run_trigger(reg.get("opt_oi_wall_break"), {"price": 25095.0, "oi_walls": [w], "cvd_slope": 1.0,
+                                                   "basis": 80.0})  # fmt: skip
+    assert (r.direction, r.level_price) == ("CE", 25080.0)
+    put = {"strike": 25000.0, "role": "SUPPORT", "state": "BROKEN", "concentration": 2.0}
+    assert fire(reg, "opt_oi_wall_break", price=25095.0, oi_walls=[put], cvd_slope=1.0, basis=80.0) is None

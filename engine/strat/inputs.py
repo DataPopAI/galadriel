@@ -201,6 +201,7 @@ class InputAssembler:
         # --- Options
         lv = opt.get("levels") or {}
         x["oi_walls"] = opt.get("oi_walls") if opt else None
+        x["basis"] = opt.get("basis") if opt else None  # future − spot: strikes are spot prices
         x["max_pain"] = (lv.get("max_pain") or {}).get("price") if lv.get("max_pain") else None
         x["nwb"] = (opt.get("writers") or {}).get("nwb")
         x["oi_age_min"] = opt.get("oi_age_min")

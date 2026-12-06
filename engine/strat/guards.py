@@ -25,6 +25,7 @@ __all__ = [
     "Candidate",
     "ConflictResult",
     "SizeModifiers",
+    "book_exclusions",
     "candidates",
     "conflicting_triggers",
     "exclusion_guard",
@@ -218,6 +219,54 @@ def exclusion_guard(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
         blocks.append("consecutive_setup_failures: count unknown")
     elif int(fails) >= limit:
         blocks.append(f"consecutive_setup_failures: {int(fails)} >= {limit}, stand down")
+    return blocks
+
+
+def book_exclusions(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any) -> list[str]:
+    """The negative-registry and book exclusions whose inputs are published today, as BLOCKs on a candidate.
+
+    ``exclusion_guard`` is the full set, but four of its inputs (IVP, the suspension list, the trend regime,
+    setup failures) are not built yet and fail it closed, so it was never wired into the live evaluation —
+    and with it these four rules silently never ran (audit 2026-12-06): long premium on expiry day after
+    EXPIRY_CUTOFF_TIME or pinned at max pain, the D-shaped balanced day, divergence in a strong trend, and
+    absorption in the last 15 minutes. A null input blocks with its name (fail closed)."""
+    blocks: list[str] = []
+    now, expiry_day = _v(x, "now_ist"), _v(x, "expiry_day")
+    if expiry_day is None or now is None:
+        blocks.append("expiry_day_long_premium: expiry_day/now unknown")
+    elif expiry_day:
+        if now.time() >= _clock(str(cfg.exe.EXPIRY_CUTOFF_TIME)):
+            blocks.append("expiry_day_long_premium: after EXPIRY_CUTOFF_TIME")
+        tol, mp = cfg.strat.EXPIRY_PIN_TOL_PTS, _v(x, "max_pain")
+        basis = _v(x, "basis")
+        if tol is None or mp is None:
+            blocks.append("expiry_day_long_premium: EXPIRY_PIN_TOL_PTS or max_pain unknown")
+        elif abs(c.signal_price - float(basis or 0.0) - float(mp)) <= float(tol):  # max pain is a spot strike
+            blocks.append("expiry_day_long_premium: pinned near max pain")
+    shape = _v(x, "profile_shape")
+    if shape is None:
+        blocks.append("balanced_profile_long_premium: profile_shape unknown")
+    elif shape == "D":
+        pvah, pval = _v(x, "prior_vah"), _v(x, "prior_val")
+        clears = (
+            c.strategy_id == "vp_value_area_acceptance"
+            and pvah is not None
+            and pval is not None
+            and (c.signal_price > float(pvah) if c.direction == "CE" else c.signal_price < float(pval))
+        )
+        if not clears:
+            blocks.append("balanced_profile_long_premium: D-shaped day")
+    book = {b["id"]: b for b in reg.book_exclusions}
+    if c.strategy_id == "divergence_reversal":
+        adx, strong = _v(x, "adx"), float(book["divergence_in_strong_trend"]["params"]["TREND_STRONG"])
+        if adx is None:
+            blocks.append("divergence_in_strong_trend: ADX unknown")
+        elif float(adx) > strong:
+            blocks.append(f"divergence_in_strong_trend: ADX {float(adx):.0f} > {strong:.0f}")
+    if c.strategy_id in ("conf_absorption_at_naked_poc", "absorption_breakout"):
+        left = _v(x, "session_minutes_remaining")
+        if left is None or float(left) <= 15:
+            blocks.append("end_of_session_absorption: absorption invalid in the last 15 minutes")
     return blocks
 
 

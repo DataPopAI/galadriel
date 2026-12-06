@@ -39,7 +39,7 @@ from engine.plumbing.opportunities import OpportunityTracker, write_rejects, wri
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
-from engine.strat.guards import candidates, conflicting_triggers
+from engine.strat.guards import book_exclusions, candidates, conflicting_triggers
 from engine.strat.inputs import InputAssembler
 from engine.strat.ready import eligibility
 from engine.strat.registry import load_registry
@@ -257,8 +257,19 @@ class LiveView:
             else:
                 eligible.append(e)
         cs, _results = candidates(eligible, x, now.isoformat(timespec="seconds"))
-        res = conflicting_triggers(cs)
         st = self.strat
+        # negative-registry / book exclusions whose inputs exist (guards.book_exclusions; audit 2026-12-06)
+        excl = st.setdefault("excluded", {})
+        kept = []
+        for c in cs:
+            why_x = book_exclusions(c, x, self.reg, self.cfg)
+            if why_x:
+                k = f"{c.strategy_id}: {why_x[0].split(':')[0]}"
+                excl[k] = excl.get(k, 0) + 1
+            else:
+                kept.append(c)
+        cs = kept
+        res = conflicting_triggers(cs)
         st["eval_ts"] = now.isoformat(timespec="seconds")
         st["evaluations"] += 1
         st["eligible"] = [e.id for e in eligible]
@@ -1028,6 +1039,7 @@ def run(
     write_signals(today.isoformat(), list(lv.opps.items), "REPLAY" if check_only else "LIVE_SIM")
     write_rejects(today.isoformat(), list(lv.opps.reject_log))
     log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
+    log.info("book exclusions %s: %s", today, json.dumps(lv.strat.get("excluded") or {}))
     try:  # D / E refitted on every closed trade so far (shadow until the PAPER month ends)
         from engine.strat.learned import refit  # noqa: PLC0415
 

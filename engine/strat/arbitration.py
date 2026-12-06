@@ -40,7 +40,7 @@ from typing import Any
 __all__ = ["ARCHETYPE", "FAMILY", "evidence", "family_of", "regime_block", "two_sided"]
 
 TWO_SIDED_MIN = 10.0
-REFUTED_PTS = 15.0  # = the smallest strategy minimum target (provisional)
+REFUTED_PTS = 8.0  # fallback only (no ATR yet: the first 14 minutes) = agents.plans.AT_LEVEL_PTS
 OI_WINDOW_STRIKES = 2
 
 ARCHETYPE = {
@@ -120,13 +120,21 @@ def evidence(side: str, family: str, agreeing: Sequence[tuple[str, str]], view: 
     return out
 
 
-def two_sided(fired: Sequence[Mapping[str, Any]], side: str, now: dt.datetime, fut: float | None = None) -> str | None:
+def two_sided(
+    fired: Sequence[Mapping[str, Any]],
+    side: str,
+    now: dt.datetime,
+    fut: float | None = None,
+    refuted_pts: float = REFUTED_PTS,
+) -> str | None:
     """C: the opposite-side strategy that fired within TWO_SIDED_MIN minutes and is still alive, or None.
 
     An opposite signal that price has since refuted — moved past its own level by more than
-    ``REFUTED_PTS`` in our direction — is no longer a second opinion: it is the trapped side a reversal
-    feeds on (2026-12-04 10:07: the sweep of 25,583 reclaimed to 25,690 was blocked by a PE that fired
-    at the low, −₹6,081 per lot missed)."""
+    ``refuted_pts`` in our direction — is no longer a second opinion: it is the trapped side a reversal
+    feeds on. ``refuted_pts`` is the caller's level tolerance τ = min(25, max(5, ATR(14) of 1-minute
+    bars)) (agents/plans.py): the same distance that decides whether price is "at" a level decides whether
+    it is through one, so the rule widens on fast days and tightens on quiet ones; ``REFUTED_PTS`` only
+    when no ATR is known yet."""
     up = 1.0 if side == "CE" else -1.0
     for c in reversed(list(fired)):
         try:
@@ -137,7 +145,7 @@ def two_sided(fired: Sequence[Mapping[str, Any]], side: str, now: dt.datetime, f
             continue
         if c.get("dir") in {"CE", "PE"} and c.get("dir") != side and age >= 0:
             ref = c.get("level_price") if c.get("level_price") is not None else c.get("price")
-            if fut is not None and ref is not None and (fut - float(ref)) * up > REFUTED_PTS:
+            if fut is not None and ref is not None and (fut - float(ref)) * up > refuted_pts:
                 continue  # price has run through the opposite signal's level: refuted, not two-sided
             return f"{c.get('strategy')} fired {c.get('dir')} {age:.0f} min ago"
     return None
