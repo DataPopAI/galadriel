@@ -414,7 +414,9 @@ export function Dashboard({
                   : `Engine not running — the terminal fills when it starts. Recorder ${frame?.recorder.active ? "recording" : "idle"}.`}
               </div>
             ) : (
-              lines.slice(-200).map((l, i) => (
+              // newest lines only, so the panel never needs a scrollbar; the full event log is on the
+              // Journal and IT Desk pages
+              lines.slice(-12).map((l, i) => (
                 <div
                   key={`${l.ts}-${String(i)}`}
                   className={`t-line ${(l.severity ?? "INFO").toLowerCase()}`}

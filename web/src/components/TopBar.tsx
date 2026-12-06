@@ -1,3 +1,4 @@
+import "@fontsource/great-vibes/400.css";
 import { useEffect, useState } from "react";
 import type { Frame } from "../types";
 
@@ -7,11 +8,13 @@ import type { Frame } from "../types";
  * The PAPER/LIVE switch is display-only until the engine (Phase 10) exposes its confirmed switch.
  */
 
+// owner 2026-12-06 / 07: entries from 09:25; MIS square-off 15:20, so last entry 14:54, flat by 15:15
 const DEADLINES: readonly [string, string][] = [
   ["09:15", "open"],
-  ["09:35", "arming"],
-  ["15:23", "flat start"],
-  ["15:29", "hard flat"],
+  ["09:25", "entries open"],
+  ["14:54", "last entry"],
+  ["15:09", "flat start"],
+  ["15:15", "hard flat"],
 ];
 
 function nextDeadline(now: Date): string {
@@ -207,6 +210,10 @@ export function TopBar({
         <span className={`dot ${connected ? "green" : "amber"}`} />
       </div>
       {note ? <div className="note">{note}</div> : null}
+      <div className="brand">
+        <div className="brand-name">Galadriel</div>
+        <div className="brand-sub">Created by Rushiraj Mungase</div>
+      </div>
     </header>
   );
 }

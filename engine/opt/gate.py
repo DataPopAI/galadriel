@@ -55,7 +55,7 @@ def g2_session_window(
 
 @gate(on_null=OnNull.REFUSE)
 def g2b_hard_flat(now: dt.time | None, hard_flat: dt.time) -> Tri:
-    """Owner rule: no entry at or after 15:29:00 IST."""
+    """Owner rule: no entry at or after HARD_FLAT_TIME (15:15 IST)."""
     return None if now is None else now < hard_flat
 
 
@@ -161,7 +161,7 @@ def clearance(response: Mapping[str, Any] | None) -> tuple[int | None, str | Non
 WHAT_WOULD_CHANGE = {
     "1_DATA_QUALITY": "A fresh chain (< CHAIN_STALE_SEC) and a clean Orderbook snapshot.",
     "2_SESSION_WINDOW": "The window opens 20 minutes after the open and closes 20 minutes before the close.",
-    "2b_HARD_FLAT": "Nothing: no entry at or after 15:29:00 IST.",
+    "2b_HARD_FLAT": "Nothing: no entry at or after HARD_FLAT_TIME (15:15 IST).",
     "3_NOT_SIDEWAYS": "A break out of the band with volume, ADX rising past ADX_CHOP, or RV expanding.",
     "4_TREND": "Two of: ADX ≥ ADX_MIN, range expansion, Orderbook CVD and FI agreeing.",
     "5_VOLATILITY": "IV percentile back under the cap, no crush risk, VRP under +6 points.",

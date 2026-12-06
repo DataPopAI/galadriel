@@ -94,6 +94,7 @@ class ExecutionConfig(_Desk):
     BLIND_HOLD_SEC: int  # set; EXE §13.2, §14
     BROKER_DEAD_SEC: int  # set; EXE §13.1, §14
     BROKER_RETRY_MAX: int  # set; EXE §13.1, §14
+    BROKER_SQUAREOFF_TIME: dt.time  # set; Owner 2026-12-07: intraday (MIS) positions in equity and F&O are auto squared off at 15:20. HARD_FLAT_TIME must be ≥ 5 min earlier (tested)
     CALIB_SESSIONS: int  # set; EXE §3, §8.4A.6, §14, §15.12
     CHAIN_SUB_WEIGHTS: Mapping[str, float]  # set; EXE §14
     CHASE_ABORT_PTS: float  # set; EXE §7.1E.3, §7.2, §14
@@ -145,7 +146,7 @@ class ExecutionConfig(_Desk):
     F_MIN: float  # set; EXE §2, §5.1, §14
     HALVE_MIN_GAIN_R: float  # set; EXE §8.5A.6b, §8.5A.9
     HALVE_MIN_RUNWAY_MIN: int  # set; EXE §8.5A.6b, §8.5A.9
-    HARD_FLAT_TIME: dt.time  # set; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11
+    HARD_FLAT_TIME: dt.time  # set; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)
     IV_COLLAPSE_PCT: float  # set; EXE §8.5A.9, §9.2, §9.2C
     IV_TIGHTEN_TRIGGER: float  # set; EXE §8.5B.5, §8.5B.8
     IV_WIDEN_TRIGGER: float  # set; EXE §8.5B.5, §8.5B.8
@@ -180,7 +181,7 @@ class ExecutionConfig(_Desk):
     NORM_CALIB_SESSIONS: int  # set; EXE §3, §6.2B.1.1, §14
     NO_GREEKS_HOLD_MIN: int  # set; EXE §13.2, §14
     OFI_SCALE: float | None  # calibrated; EXE §3.1, §14
-    OPEN_BLACKOUT_MIN: int  # set; EXE §3.A.1a, §3.A.7
+    OPEN_BLACKOUT_MIN: int  # set; EXE §3.A.1a, §3.A.7. Owner 2026-12-06 11:32: entries from 09:25 IST (was 20 min = 09:35) to catch the opening moves
     OPPOSITE_SIDE_POLICY: str  # set; EXE §6.2C.3, §6.2C.6, §7.4A.5
     ORDER_TAG_FIELD: str | None  # runtime; EXE §7.4A.6
     PAPER_FILL_MODEL: str  # set; EXE §6.2B.7.2, §6.2B.8; M27.5
@@ -268,7 +269,7 @@ class ExecutionConfig(_Desk):
 
 class IndicatorsConfig(_Desk):
     BAND_MULTIPLES: tuple[int, ...]  # set; IND §4.3, §12
-    BOUNDARY_SEC: int  # provisional; IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 20, so no entry decision is affected
+    BOUNDARY_SEC: int  # provisional; IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 10 (09:15–09:25), so no entry decision is affected
     BUCKET_RETENTION_SESSIONS: int  # set; IND §8.2, §12
     CALC_VERSION: int  # set; IND §12
     CANDLE_PROFILE_METHOD: Literal['TYPICAL', 'UNIFORM', 'TRIANGULAR']  # set; IND §5.1.1, §12
@@ -383,7 +384,7 @@ class OptionsConfig(_Desk):
     GEX_POSITIVE_THRESHOLD: float | None  # calibrated; OPT §4.4, §5.8, §11
     GEX_SIGN_CONVENTION: Literal['DEALER_LONG_CALLS_SHORT_PUTS', 'DEALER_SHORT_BOTH', 'DEALER_LONG_BOTH', 'NONE']  # set; OPT §4.4, §11; M (opt_gamma_regime)
     GREEK_TOLERANCE: float  # set; OPT §6.6, §11
-    HARD_FLAT_TIME: dt.time  # ref exe.HARD_FLAT_TIME; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11
+    HARD_FLAT_TIME: dt.time  # ref exe.HARD_FLAT_TIME; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)
     IVP_MAX_FOR_BUYING: int  # set; OPT §5.4, §7, §11
     IV_BACKFILL_YEARS: int  # set; OPT §11
     IV_EWMA_SEC: int  # set; OPT §3.4, §11
@@ -433,7 +434,7 @@ class OptionsConfig(_Desk):
     OI_SIGNIFICANCE: float  # set; OPT §4.3, §4.9, §4.11.1, §11; FUNCTION_CATALOG §13
     OI_UNIT: Literal['CONTRACTS', 'UNITS']  # set; OPT §4.4, §4.11.1, §11; verified 2026-12-02 12:51 IST on a live optionchain (NIFTY 08-Dec, strikecount 5): 22/22 non-zero oi, and every volume, divisible by LOT 65 (e.g. 25500PE oi 6,931,340 = 106,636 contracts); matches Fyers community 24815
     OI_WINDOW_MIN: int  # set; OPT §3.4, §4.11.1, §11
-    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
+    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7. Owner 2026-12-06 11:32: entries from 09:25 IST (was 20 min = 09:35) to catch the opening moves
     ORB_MIN: int  # set; OPT §8, §11
     PCP_IV_TOL: float  # provisional; OPT §4.12.1, §11
     PCR_HIGH: float  # set; OPT §4.6, §11
@@ -535,7 +536,7 @@ class OrderbookConfig(_Desk):
     MAX_UNCLASSIFIED_PCT: float  # set; OB §5.2, §6.5.6, §12.2, §14; FUNCTION_CATALOG §13
     MIN_COVERAGE_PTS: float  # provisional; OB §12.2, §14; measured: p5 of min(depth reach below/above mid) over 25,183 published seconds, 2026-12-02 replay (p50 13.6)
     OFI_WINDOW_SEC: int  # provisional; OB §6.4, §14; measured: best Spearman ρ of summed level-1 OFI vs next-window mid change over {5,10,15,30,60} s, 2026-12-02: 0.101/0.144/0.133/0.113/0.028
-    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
+    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7. Owner 2026-12-06 11:32: entries from 09:25 IST (was 20 min = 09:35) to catch the opening moves
     PERSIST_MIN_SCORE: float  # provisional; OB §8.2, §14 (not stated: SPEC_GAP). 2026-12-04 audit: = MAGNET_MIN_SCORE 0.5 — a level counts as present while it scores as a magnet candidate. Calibrate after the PAPER month with MAGNET_HOLD_SEC
     PERSIST_WINDOW_SEC: int  # set; OB §8.2, §14
     POC_MIG_BARS: int  # set; OB §6.5.3d, §6.5.7; orderflow_knowledge v7 bar_poc_migration
@@ -620,7 +621,7 @@ class RiskConfig(_Desk):
     MIN_SAMPLE: int  # set; RISK §3.2, §3.3, §5.4, §11, §12
     MIN_WEEK_TRADES: int  # set; RISK §5.2, §11
     MONTHLY_LOSS_PCT: float  # set; RISK §7.1, §11. Raised to MAX_TOLERABLE_DD with the 15% daily rule (Owner decision 2026-12-02 23:14) — at 0.12 it would stop trading before the owner's daily limit could ever bind
-    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7
+    OPEN_BLACKOUT_MIN: int  # ref exe.OPEN_BLACKOUT_MIN; EXE §3.A.1a, §3.A.7. Owner 2026-12-06 11:32: entries from 09:25 IST (was 20 min = 09:35) to catch the opening moves
     PACE_BEHIND: float  # set; RISK §6.5, §11
     PAPER_CAPITAL: int  # set; Owner decision 2026-12-02 23:14: the PAPER ledger capital (the Fyers balance read ₹0.18 on 2026-12-02); LIVE always reads the broker balance (RISK §2.3)
     PERF_MAX: float  # set; RISK §4.2, §5.2, §11, §13

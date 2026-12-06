@@ -27,7 +27,7 @@ pay the spread). ``pnl_per_lot`` stays the gross per-lot figure; ``pnl_net`` is 
 
 Then each opportunity is followed forward on the same option's bid, the way the risk code manages a position:
 TARGET (bid ≥ target premium), STOP (bid ≤ stop premium), INVALIDATED (futures through the invalidation),
-TIME_STOP (time stop reached without the minimum-target premium), HARD_FLAT (15:29). Outcomes are never used
+TIME_STOP (time stop reached without the minimum-target premium), HARD_FLAT (15:15). Outcomes are never used
 to choose which opportunities are shown — the record is honest, wins and losses alike. P&L per lot is before
 costs. The AI Execution agent still makes the final call live; its actual PAPER fills are added as TAKEN by the
 gateway (``agents_journal.jsonl``).
@@ -42,6 +42,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from engine.exe.session import last_entry_time
 from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
@@ -160,7 +161,7 @@ class OpportunityTracker:
         e, r = cfg.exe, cfg.risk
         self.win_open = dt.datetime.combine(day, t_open, IST) + dt.timedelta(minutes=int(e.OPEN_BLACKOUT_MIN))
         self.win_close = min(dt.datetime.combine(day, t_close, IST) - dt.timedelta(minutes=int(r.CLOSE_BLACKOUT_MIN)),
-                             dt.datetime.combine(day, _t(e.HARD_FLAT_TIME), IST))  # fmt: skip
+                             dt.datetime.combine(day, last_entry_time(e), IST))  # fmt: skip
         self.hard_flat = dt.datetime.combine(day, _t(e.HARD_FLAT_TIME), IST)
         self.items: list[dict[str, Any]] = []
         self.seen: set[tuple[str, str]] = set()  # (strategy, signal ts) already considered

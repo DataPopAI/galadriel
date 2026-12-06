@@ -25,7 +25,7 @@ def _minus(t: dt.time, minutes: float) -> dt.time:
 def flat_schedule(cfg_exe: Any, expiring_contract: bool) -> dict[str, dt.time]:
     """§6.2A.1 / §6.2B.3 — orderly start, market escalation and must-be-flat, per CONTRACT.
 
-    Normal: 15:23 orderly · 15:27 market · 15:29 flat. Expiring contracts: 14:50 orderly · 14:58 market
+    Normal (owner 2026-12-07, MIS square-off 15:20): 15:09 orderly · 15:13 market · 15:15 flat. Expiring contracts: 14:50 orderly · 14:58 market
     · 15:00 flat (EXPIRY_FLAT_TIME), which also keeps them out of the 15:00–15:30 settlement VWAP."""
     if expiring_contract:
         flat = _t(cfg_exe.EXPIRY_FLAT_TIME)
@@ -34,6 +34,14 @@ def flat_schedule(cfg_exe: Any, expiring_contract: bool) -> dict[str, dt.time]:
         flat = _t(cfg_exe.HARD_FLAT_TIME)
         start = _minus(flat, float(cfg_exe.FLAT_START_MIN))
     return {"orderly": start, "market": _minus(flat, float(cfg_exe.FLAT_MARKET_MIN)), "flat": flat}
+
+
+def last_entry_time(cfg_exe: Any) -> dt.time:
+    """The last moment a NEW entry may open: the orderly flatten start (HARD_FLAT_TIME − FLAT_START_MIN) less
+    MIN_TIME_STOP_MIN, so every entry can reach its own time stop (F20). 15:15 flat → 14:54 (owner 2026-12-07:
+    MIS square-off at 15:20)."""
+    start = _minus(_t(cfg_exe.HARD_FLAT_TIME), float(cfg_exe.FLAT_START_MIN))
+    return _minus(start, float(cfg_exe.MIN_TIME_STOP_MIN))
 
 
 def flat_phase(now: dt.time, sched: Mapping[str, dt.time]) -> str:

@@ -16,31 +16,31 @@ END_NORMAL = T(15, 30)  # until 7 Dec; 15:45 after (read from the calendar, neve
 
 def test_flat_schedule_normal_and_expiring() -> None:
     n = s.flat_schedule(CFG.exe, expiring_contract=False)
-    assert (n["orderly"], n["market"], n["flat"]) == (T(15, 23), T(15, 27), T(15, 29))
+    assert (n["orderly"], n["market"], n["flat"]) == (T(15, 9), T(15, 13), T(15, 15))  # MIS square-off 15:20
     e = s.flat_schedule(CFG.exe, expiring_contract=True)
     assert (e["orderly"], e["market"], e["flat"]) == (T(14, 50), T(14, 58), T(15, 0))
-    assert s.flat_phase(T(15, 22, 59), n) == "OPEN"
-    assert s.flat_phase(T(15, 23), n) == "ORDERLY_EXIT"
-    assert s.flat_phase(T(15, 27), n) == "MARKET_EXIT"
-    assert s.flat_phase(T(15, 29), n) == "MUST_BE_FLAT"
+    assert s.flat_phase(T(15, 8, 59), n) == "OPEN"
+    assert s.flat_phase(T(15, 9), n) == "ORDERLY_EXIT"
+    assert s.flat_phase(T(15, 13), n) == "MARKET_EXIT"
+    assert s.flat_phase(T(15, 15), n) == "MUST_BE_FLAT"
 
 
 def test_hard_flat_breach_is_per_contract() -> None:
     pos = [{"group_id": "g1", "expiring": True}, {"group_id": "g2", "expiring": False}]
     assert s.hard_flat_breach(T(15, 0), pos, CFG.exe) == ["HARD_FLAT_BREACH:g1"]
-    assert s.hard_flat_breach(T(15, 29), pos, CFG.exe) == ["HARD_FLAT_BREACH:g1", "HARD_FLAT_BREACH:g2"]
+    assert s.hard_flat_breach(T(15, 15), pos, CFG.exe) == ["HARD_FLAT_BREACH:g1", "HARD_FLAT_BREACH:g2"]
 
 
-def test_entry_clock_last_entry_is_1508_and_close_blackout_binds_first() -> None:
-    assert s.entry_clock(T(15, 7), CFG, False, T(15, 45)) == []
-    assert "CANNOT_REACH_TIME_STOP" in s.entry_clock(T(15, 8), CFG, False, T(15, 45))
-    # with a 15:30 end the 20-min close blackout starts at 15:10 — after 15:08, so 15:08 still binds
-    assert s.entry_clock(T(15, 9), CFG, False, END_NORMAL) == ["CANNOT_REACH_TIME_STOP"]
+def test_entry_clock_last_entry_is_1454() -> None:
+    """Owner 2026-12-07: MIS square-off 15:20 → hard flat 15:15, orderly 15:09, last entry 14:54."""
+    assert s.entry_clock(T(14, 53), CFG, False, T(15, 45)) == []
+    assert "CANNOT_REACH_TIME_STOP" in s.entry_clock(T(14, 54), CFG, False, T(15, 45))
+    assert s.last_entry_time(CFG.exe) == T(14, 54)
     assert "CLOSE_BLACKOUT" in s.entry_clock(T(15, 10), CFG, False, END_NORMAL)
     assert "EXPIRY_CUTOFF" in s.entry_clock(T(14, 0), CFG, True, END_NORMAL)
     # expiring contract: flat 15:00, orderly 14:50 → last entry 14:35, but the 14:00 cutoff is stricter
     assert s.entry_clock(T(13, 59), CFG, True, END_NORMAL) == []
-    assert "HARD_FLAT_TIME" in s.entry_clock(T(15, 29), CFG, False, T(15, 45))
+    assert "HARD_FLAT_TIME" in s.entry_clock(T(15, 15), CFG, False, T(15, 45))
 
 
 def test_anti_scalping_worked_example() -> None:

@@ -28,7 +28,9 @@ def test_real_config_loads_and_types() -> None:
     cfg = startup()
     assert len(cfg.config_hash) == 64
     assert cfg.exe.ECS_MIN == 0.70
-    assert dt.time(15, 29, 0) == cfg.exe.HARD_FLAT_TIME
+    assert dt.time(15, 15, 0) == cfg.exe.HARD_FLAT_TIME  # owner 2026-12-07: MIS square-off at 15:20
+    sq = dt.datetime.combine(dt.date.today(), cfg.exe.BROKER_SQUAREOFF_TIME)
+    assert dt.datetime.combine(dt.date.today(), cfg.exe.HARD_FLAT_TIME) <= sq - dt.timedelta(minutes=5)
 
 
 def test_hash_is_deterministic() -> None:

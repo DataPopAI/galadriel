@@ -25,7 +25,7 @@ The rule (futures points; ATR = Wilder ATR(14) of 1-minute bars, the same one th
    underlying), then trails the best futures price since entry by k × ATR, ratcheting only in the trade's
    favour:  k = 3.0 below 2R and 4 ATR of open profit;  2.0 from 2R or 4 ATR;  1.5 from 4R.
    (R = the trade's initial risk in futures points, entry to invalidation.)
-4. No time stop once the first target has paid; hard flat 15:29 still closes everything.
+4. No time stop once the first target has paid; hard flat 15:15 still closes everything.
 
 A small sweep ends at step 2/3 near breakeven on the runner and the scaled half is the profit; a big one is
 held by the trail until the move stops. Every trade also records the fixed-target arm (all lots at the first

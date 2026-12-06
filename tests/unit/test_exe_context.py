@@ -61,9 +61,9 @@ def test_arming_names_every_blocking_condition() -> None:
     r = cx.arming_state({**ok, "er_bars": 25}, cfg, dt.time(9, 46), dt.time(9, 15))
     assert r["blocking"] == ["ER_BARS_25_OF_30"]
     assert "OPEN_BLACKOUT" in cx.arming_state(ok, cfg, dt.time(9, 20), dt.time(9, 15))["blocking"]
-    # 15:23 flat start − 15 min time stop = 15:08: no arming at or after it
-    assert "TOO_LATE_FOR_TIME_STOP" in cx.arming_state(ok, cfg, dt.time(15, 8), dt.time(9, 15))["blocking"]
-    assert cx.arming_state(ok, cfg, dt.time(15, 7), dt.time(9, 15))["arm_state"] == "ARMED"
+    # 15:09 flat start − 15 min time stop = 14:54: no arming at or after it (hard flat 15:15, 2026-12-07)
+    assert "TOO_LATE_FOR_TIME_STOP" in cx.arming_state(ok, cfg, dt.time(14, 54), dt.time(9, 15))["blocking"]
+    assert cx.arming_state(ok, cfg, dt.time(14, 53), dt.time(9, 15))["arm_state"] == "ARMED"
 
 
 def test_gate_stats_health() -> None:

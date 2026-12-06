@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.settings import Settings
+from engine.exe.session import last_entry_time
 from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.risk.regime import apply_size_mult
 from engine.risk.sizing import Multipliers, Room, size_afford
@@ -199,6 +200,7 @@ class RiskGuard:
         e, r = self.cfg.exe, self.cfg.risk
         o = dt.datetime.combine(now.date(), t_open, now.tzinfo) + dt.timedelta(minutes=int(e.OPEN_BLACKOUT_MIN))
         c = dt.datetime.combine(now.date(), t_close, now.tzinfo) - dt.timedelta(minutes=int(r.CLOSE_BLACKOUT_MIN))
+        c = min(c, dt.datetime.combine(now.date(), last_entry_time(e), now.tzinfo))
         if now < o:
             return "OPEN_BLACKOUT"
         if now >= c or now.time() >= _t(e.HARD_FLAT_TIME):

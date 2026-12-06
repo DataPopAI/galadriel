@@ -190,7 +190,7 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
   STOP: "stopped out",
   INVALIDATED: "thesis invalidated (futures through the level)",
   TIME_STOP: "time stop (minimum target not reached)",
-  HARD_FLAT: "closed at 15:29 hard flat",
+  HARD_FLAT: "closed at the 15:15 hard flat",
   TRAIL: "runner closed on its trail (half sold at the first target)",
 };
 

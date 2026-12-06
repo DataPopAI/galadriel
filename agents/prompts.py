@@ -87,7 +87,7 @@ EXEC_SYSTEM = (
     "LOWER the target to a nearer key level; never widen the stop. lots null = the risk code sizes it "
     "(recommended); give a smaller number only to reduce size on lower confidence.\n"
     "5. confidence = your probability the trade reaches its target before its stop. Below 0.55 -> STAND_ASIDE.\n"
-    "MANAGING A POSITION (risk code already enforces stop, target, the time stop and 15:29 flat every second):\n"
+    "MANAGING A POSITION (risk code already enforces stop, target, the time stop and 15:15 hard flat every second):\n"
     "- EXIT when the strategy's exit_rule is met, when price crosses position.invalidation, or when the desks "
     "that justified the entry flip against it with conviction >= 0.6.\n"
     "- ADJUST_STOP (only higher) to lock in profit once the premium is well past paid_premium, e.g. to entry "

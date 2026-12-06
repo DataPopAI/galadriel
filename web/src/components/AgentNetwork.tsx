@@ -1,4 +1,3 @@
-import "@fontsource/great-vibes/400.css";
 import { useEffect, useRef } from "react";
 import { mountAgentMesh, type Rung } from "../agentMesh";
 import type { DeskHealth } from "../types";
@@ -70,10 +69,6 @@ export function AgentNetwork({
   return (
     <div className="agents">
       <h3 className="agents-title">AI Agents</h3>
-      <div className="brand">
-        <div className="brand-name">Galadriel</div>
-        <div className="brand-sub">Created by Rushiraj Mungase</div>
-      </div>
       <canvas ref={canvas} className="mesh" />
       <svg className="graph" viewBox="0 0 100 100" preserveAspectRatio="none">
         {EDGES.map(([a, b]) => (

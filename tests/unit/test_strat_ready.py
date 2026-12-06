@@ -174,7 +174,7 @@ def test_exit_plan_floors_and_targets(reg: Registry, cfg: Any) -> None:
     e = reg.get("seas_intraday_momentum")
     plan = strategy_exit_plan(_cand(e.id, "CE"), e, cfg)
     assert plan is not None
-    assert plan["clock_exit"] == "15:23"
+    assert plan["clock_exit"] == "15:09"
     assert plan["time_stop_min"] == 25.0
     assert plan["delta_band"] == [0.45, 0.65]
     assert plan["min_target_pts"] == 15.0

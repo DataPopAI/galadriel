@@ -152,7 +152,8 @@ exe:
   F_MIN: {value: 0.5, unit: ratio, src: "EXE §2, §5.1, §14"}
   HALVE_MIN_GAIN_R: {value: 1.0, unit: R, src: "EXE §8.5A.6b, §8.5A.9"}
   HALVE_MIN_RUNWAY_MIN: {value: 60, unit: min, src: "EXE §8.5A.6b, §8.5A.9"}
-  HARD_FLAT_TIME: {value: "15:29:00", unit: time, src: "EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11"}
+  HARD_FLAT_TIME: {value: "15:15:00", unit: time, src: "EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)"}
+  BROKER_SQUAREOFF_TIME: {value: "15:20:00", unit: time, src: "Owner 2026-12-07: intraday (MIS) positions in equity and F&O are auto squared off at 15:20. HARD_FLAT_TIME must be ≥ 5 min earlier (tested)"}
   IV_COLLAPSE_PCT: {value: 0.15, unit: frac, src: "EXE §8.5A.9, §9.2, §9.2C"}
   IV_TIGHTEN_TRIGGER: {value: 0.8, unit: ratio, src: "EXE §8.5B.5, §8.5B.8"}
   IV_WIDEN_TRIGGER: {value: 1.25, unit: ratio, src: "EXE §8.5B.5, §8.5B.8"}

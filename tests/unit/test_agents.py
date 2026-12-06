@@ -460,3 +460,11 @@ def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) 
     rt.tick(t2)
     assert rt.book.position is None
     assert rt.book.st["trades_today"][-1]["reason"] == "TRAIL"
+
+
+def test_no_new_entry_after_1454_and_flat_by_1515(tmp_path: Path) -> None:
+    """Owner 2026-12-07: MIS square-off at 15:20 → last entry 14:54, hard flat 15:15 (5 min before the broker)."""
+    rt = runtime(tmp_path)
+    t = NOW.replace(hour=14, minute=53)
+    assert rt.guard.window(t, dt.time(9, 15), dt.time(15, 30)) is None
+    assert rt.guard.window(t.replace(minute=54), dt.time(9, 15), dt.time(15, 30)) == "CLOSE_BLACKOUT"
