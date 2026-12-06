@@ -53,7 +53,7 @@ def test_hash_changes_with_a_value() -> None:
         ("exe.EV_MIN_R", 0.25),
         ("exe.SCALE_OUT_R", 2.0),  # owner rule, M32
         ("exe.SCALE_OUT_PCT", 0.50),
-        ("exe.OPEN_BLACKOUT_MIN", 20),  # owner rule; FUNCTION_CATALOG collision table
+        ("exe.OPEN_BLACKOUT_MIN", 10),  # owner 2026-12-06: entries from 09:25 (was 20)
         ("exe.CALIB_SESSIONS", 60),
         ("exe.NORM_CALIB_SESSIONS", 20),
         ("exe.MIN_TIME_STOP_MIN", 15),
@@ -97,7 +97,7 @@ def test_refs_resolve_to_the_owner_value() -> None:
         c = t.get(desk, "OPEN_BLACKOUT_MIN")
         assert c.is_ref
         assert c.owner == "exe"
-        assert c.value == 20
+        assert c.value == 10
     assert t["opt.MIN_RR"] == t["risk.MIN_RR"] == 1.5
     assert t["opt.HARD_FLAT_TIME"] == t["exe.HARD_FLAT_TIME"]
     assert t["ind.MAX_UNCLASSIFIED_PCT"] == t["ob.MAX_UNCLASSIFIED_PCT"]

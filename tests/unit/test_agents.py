@@ -169,7 +169,7 @@ def test_risk_refusals(tmp_path: Path) -> None:
          "target_premium": 140.0, "confidence": 0.7, "lots": None}  # fmt: skip
     q = quote_for(rt.view or {}, "CE", 25500, NOW)
     assert g.check_entry(d, q, book, NOW, rt.t_open, rt.t_close, armed=False).reason == "TRADING_STOPPED"
-    early = NOW.replace(hour=9, minute=25)
+    early = NOW.replace(hour=9, minute=20)  # entries from 09:25 (owner 2026-12-06)
     assert g.check_entry(d, q, book, early, rt.t_open, rt.t_close, armed=True).reason == "OPEN_BLACKOUT"
     late = NOW.replace(hour=15, minute=15)
     assert g.check_entry(d, q, book, late, rt.t_open, rt.t_close, armed=True).reason == "CLOSE_BLACKOUT"

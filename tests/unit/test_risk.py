@@ -333,7 +333,7 @@ def test_21_no_configuration_blocking() -> None:
 
 
 def test_full_breakdown_on_refusal_and_blackout() -> None:
-    r = c.clearance_respond(req(), desk(2_000_000), ctx(now=T(9, 30)), CFG)
+    r = c.clearance_respond(req(), desk(2_000_000), ctx(now=T(9, 20)), CFG)
     assert r["reason"] == "BLACKOUT_WINDOW"
     assert set(r) >= {"multipliers", "limits_remaining", "rr_checked", "flags"}
     assert c.clearance_respond(req(), desk(2_000_000), ctx(now=T(15, 10)), CFG)["reason"] == "BLACKOUT_WINDOW"

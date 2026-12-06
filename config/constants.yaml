@@ -187,7 +187,7 @@ exe:
   NORM_CALIB_SESSIONS: {value: 20, unit: sessions, src: "EXE §3, §6.2B.1.1, §14"}
   NO_GREEKS_HOLD_MIN: {value: 10, unit: min, src: "EXE §13.2, §14"}
   OFI_SCALE: {value: null, unit: ratio, status: calibrated, src: "EXE §3.1, §14"}
-  OPEN_BLACKOUT_MIN: {value: 20, unit: min, src: "EXE §3.A.1a, §3.A.7"}
+  OPEN_BLACKOUT_MIN: {value: 10, unit: min, src: "EXE §3.A.1a, §3.A.7. Owner 2026-12-06 11:32: entries from 09:25 IST (was 20 min = 09:35) to catch the opening moves"}
   OPPOSITE_SIDE_POLICY: {value: BLOCK, unit: str, src: "EXE §6.2C.3, §6.2C.6, §7.4A.5"}
   ORDER_TAG_FIELD: {value: null, unit: str, status: runtime, src: "EXE §7.4A.6"}
   PAPER_FILL_MODEL: {value: PAPER_V1, unit: str, src: "EXE §6.2B.7.2, §6.2B.8; M27.5"}
@@ -281,7 +281,7 @@ ind:
   SR_MIN_TOUCHES: {value: 2, unit: count, status: provisional, src: "owner 2026-12-03"}
   SR_MAX_PER_SIDE: {value: 4, unit: count, status: provisional, src: "owner 2026-12-03"}
   BAND_MULTIPLES: {value: [1, 2, 3], unit: list, src: "IND §4.3, §12"}
-  BOUNDARY_SEC: {value: 300, unit: s, status: provisional, src: "IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 20, so no entry decision is affected"}
+  BOUNDARY_SEC: {value: 300, unit: s, status: provisional, src: "IND §10. Flag-only (degraded, never blocks): the first 5 minutes after the open, while VWAP/profile accumulators are thin. Inside OPEN_BLACKOUT_MIN 10 (09:15–09:25), so no entry decision is affected"}
   BUCKET_RETENTION_SESSIONS: {value: 90, unit: sessions, src: "IND §8.2, §12"}
   CALC_VERSION: {value: 1, unit: count, src: "IND §12"}
   CANDLE_PROFILE_METHOD: {value: TYPICAL, unit: enum, choices: [TYPICAL, UNIFORM, TRIANGULAR], src: "IND §5.1.1, §12"}
