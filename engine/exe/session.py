@@ -25,7 +25,8 @@ def _minus(t: dt.time, minutes: float) -> dt.time:
 def flat_schedule(cfg_exe: Any, expiring_contract: bool) -> dict[str, dt.time]:
     """§6.2A.1 / §6.2B.3 — orderly start, market escalation and must-be-flat, per CONTRACT.
 
-    Normal (owner 2026-12-07, MIS square-off 15:20): 15:09 orderly · 15:13 market · 15:15 flat. Expiring contracts: 14:50 orderly · 14:58 market
+    Normal (owner 2026-12-07, MIS square-off 15:20): 15:09 orderly · 15:13 market · 15:15 flat.
+    Expiring contracts: 14:50 orderly · 14:58 market
     · 15:00 flat (EXPIRY_FLAT_TIME), which also keeps them out of the 15:00–15:30 settlement VWAP."""
     if expiring_contract:
         flat = _t(cfg_exe.EXPIRY_FLAT_TIME)
