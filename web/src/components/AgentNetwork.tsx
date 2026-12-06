@@ -19,7 +19,7 @@ const NODES: readonly { id: string; x: number; y: number }[] = [
   { id: "Memory", x: 0.29, y: 0.76 },
   { id: "Execution", x: 0.57, y: 0.6 },
   { id: "Risk", x: 0.84, y: 0.6 },
-  { id: "IT", x: 0.84, y: 0.88 },
+  { id: "IT", x: 0.84, y: 0.85 },
 ];
 
 const EDGES: readonly [string, string][] = [
