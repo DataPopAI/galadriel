@@ -40,6 +40,7 @@ from typing import Any
 __all__ = ["ARCHETYPE", "FAMILY", "evidence", "family_of", "regime_block", "two_sided"]
 
 TWO_SIDED_MIN = 10.0
+REFUTED_PTS = 15.0  # = the smallest strategy minimum target (provisional)
 OI_WINDOW_STRIKES = 2
 
 ARCHETYPE = {
@@ -119,8 +120,14 @@ def evidence(side: str, family: str, agreeing: Sequence[tuple[str, str]], view: 
     return out
 
 
-def two_sided(fired: Sequence[Mapping[str, Any]], side: str, now: dt.datetime) -> str | None:
-    """C: the opposite-side strategy that fired within TWO_SIDED_MIN minutes, or None."""
+def two_sided(fired: Sequence[Mapping[str, Any]], side: str, now: dt.datetime, fut: float | None = None) -> str | None:
+    """C: the opposite-side strategy that fired within TWO_SIDED_MIN minutes and is still alive, or None.
+
+    An opposite signal that price has since refuted — moved past its own level by more than
+    ``REFUTED_PTS`` in our direction — is no longer a second opinion: it is the trapped side a reversal
+    feeds on (2026-12-04 10:07: the sweep of 25,583 reclaimed to 25,690 was blocked by a PE that fired
+    at the low, −₹6,081 per lot missed)."""
+    up = 1.0 if side == "CE" else -1.0
     for c in reversed(list(fired)):
         try:
             age = (now - dt.datetime.fromisoformat(str(c["ts"]))).total_seconds() / 60
@@ -129,5 +136,8 @@ def two_sided(fired: Sequence[Mapping[str, Any]], side: str, now: dt.datetime) -
         if age > TWO_SIDED_MIN:
             continue
         if c.get("dir") in {"CE", "PE"} and c.get("dir") != side and age >= 0:
+            ref = c.get("level_price") if c.get("level_price") is not None else c.get("price")
+            if fut is not None and ref is not None and (fut - float(ref)) * up > REFUTED_PTS:
+                continue  # price has run through the opposite signal's level: refuted, not two-sided
             return f"{c.get('strategy')} fired {c.get('dir')} {age:.0f} min ago"
     return None

@@ -215,7 +215,7 @@ def _arbitrate(  # noqa: PLR0917
     agreeing = [(a, family_of(a, reg.get(a).raw.get("family"))) for a in c.get("agreeing") or []
                 if a != sid and a in reg.entries]  # fmt: skip
     ev = evidence(side, fam, agreeing, view)
-    both = two_sided((view.get("strategies") or {}).get("fired") or [], side, now)
+    both = two_sided((view.get("strategies") or {}).get("fired") or [], side, now, _f(plan.get("nifty_fut")))
     vz = _f(((view.get("ind_live") or {}).get("vwap") or {}).get("z_at_snapshot"))
     plan.update(archetype=arch, family=fam, regime=regime, evidence=ev, two_sided=both, vwap_z=vz)
     if plan.get("blocked"):

@@ -62,3 +62,12 @@ def test_two_sided_market() -> None:
     assert two_sided(fired, "CE", NOW) == "sweep_reversal fired PE 6 min ago"
     assert two_sided(fired, "PE", NOW) == "vp_lvn_traversal fired CE 1 min ago"
     assert two_sided(fired, "CE", NOW + dt.timedelta(minutes=10)) is None
+
+
+def test_a_refuted_opposite_signal_is_not_a_two_sided_market() -> None:
+    """2026-12-04 10:07: a PE fired at the low before the sweep reclaimed; price then ran 100 pts up."""
+    fired = [{"ts": "2026-12-04T11:27:00+05:30", "strategy": "divergence_reversal", "dir": "PE",
+              "price": 25590.0, "level_price": 25595.0}]  # fmt: skip
+    assert two_sided(fired, "CE", NOW, 25690.0) is None  # 95 pts through its level: refuted
+    assert two_sided(fired, "CE", NOW, 25600.0) is not None  # still around its level: two-sided
+    assert two_sided(fired, "CE", NOW) is not None  # no price: unchanged behaviour

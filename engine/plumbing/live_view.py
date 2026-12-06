@@ -266,7 +266,8 @@ class LiveView:
         st["conflicts"] = (st["conflicts"] + list(res.log))[-20:]
         # every strategy that fired, before conflict resolution: the two-sided-market rule reads it
         fired = st.setdefault("fired", [])
-        fired.extend({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction} for c in cs)
+        fired.extend({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction, "price": c.signal_price,
+                      "level_price": c.level_price} for c in cs)  # fmt: skip
         st["fired"] = fired[-STRAT_KEEP:]
         for c in res.candidates:
             st["candidates"].append({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction,

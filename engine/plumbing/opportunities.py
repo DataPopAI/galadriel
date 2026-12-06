@@ -189,7 +189,7 @@ class OpportunityTracker:
                 "fut": p.get("nifty_fut"), "level_price": p.get("level_price"), "invalidation": p.get("invalidation"),
                 "strike": p.get("strike"), "reward_risk": p.get("reward_risk"), "atr_1m": p.get("atr_1m"),
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
-                "detail": p.get("block_detail") or p.get("at_level"),
+                "detail": p.get("two_sided") if why == "TWO_SIDED_MARKET" else p.get("at_level"),
             })  # fmt: skip
 
     @property
