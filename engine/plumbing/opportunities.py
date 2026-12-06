@@ -59,7 +59,10 @@ REJECT_LOG_MAX = 20000
 
 
 def signals_path(day: str) -> Path:
-    p = state_dir() / "signals"
+    """``signals/<day>.json`` in the state dir; ``GALADRIEL_SIGNALS_DIR`` redirects it (the weekend review's
+    replays write there, so a replay never replaces the chart's record of the trades actually taken)."""
+    over = os.environ.get("GALADRIEL_SIGNALS_DIR")
+    p = Path(over) if over else state_dir() / "signals"
     p.mkdir(parents=True, exist_ok=True)
     return p / f"{day}.json"
 

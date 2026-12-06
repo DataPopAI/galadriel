@@ -33,6 +33,7 @@ from agents.plans import trade_plans
 from agents.prompts import strategy_cards
 from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.settings import Settings
+from engine.mem.lessons import weekend_lessons
 from engine.plumbing.clock import IST
 from engine.plumbing.live_view import failed_desks, read_live_view
 from engine.plumbing.paths import state_dir
@@ -121,6 +122,8 @@ class AgentRuntime:
                 for x in self.recent[-6:]],
             "previous_sessions": [{k: p.get(k) for k in ("session_date", "high", "low", "close", "poc", "vah", "val")}
                                   for p in ((self.view or {}).get("previous") or [])[:2]],
+            # the weekend review's lessons (engine/mem/review.py): evidence from replaying every past week
+            "lessons": weekend_lessons(),
         }  # fmt: skip
 
     def exec_context(self, now: dt.datetime) -> dict[str, Any]:

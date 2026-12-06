@@ -489,6 +489,24 @@ async def api_refresh(request: Request) -> Response:
     return JSONResponse({"ok": True, "id": rid})
 
 
+@app.get("/api/review")
+def api_review(request: Request) -> Response:
+    """The latest weekend review (tools/weekend_review.py): this week's graded trades, refused setups and their
+    simulated outcomes, gate statistics over all reviews, the lessons the agents read. Null before the first."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+
+    files = sorted((state_dir() / "reviews").glob("????-??-??.json")) if (state_dir() / "reviews").is_dir() else []
+    body = None
+    if files:
+        try:
+            body = json.loads(files[-1].read_text())
+        except (OSError, ValueError):
+            body = None
+    return JSONResponse({"review": body}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/agents")
 def api_agents(request: Request) -> Response:
     """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk

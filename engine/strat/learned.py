@@ -140,12 +140,29 @@ def models_path() -> Path:
     return p / "learned.json"
 
 
-def training_items() -> list[dict[str, Any]]:
-    from engine.plumbing.opportunities import read_signals, signals_path  # noqa: PLC0415
+def review_signals_dir() -> Path:
+    """Where the weekend review's replays (on the newest code) keep each day's simulated trades."""
+    return state_dir() / "learning" / "replays" / "signals"
 
+
+def training_items() -> list[dict[str, Any]]:
+    """Every closed trade: per day, the weekend review's replay on the newest code when there is one, else the
+    day's own record (live simulation / replay); plus the trades the agents actually took."""
+    from engine.plumbing.opportunities import taken_trades  # noqa: PLC0415
+
+    days: dict[str, Path] = {}
+    for d in (state_dir() / "signals", review_signals_dir()):  # later directories win per day
+        for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+            if not f.name.endswith(".rejects.json"):
+                days[f.stem] = f
     out: list[dict[str, Any]] = []
-    for f in sorted(signals_path("x").parent.glob("*.json")):
-        out.extend(i for i in read_signals(f.stem) if i.get("status") not in (None, "OPEN"))
+    for day, f in sorted(days.items()):
+        try:
+            rows = json.loads(f.read_text())
+        except (OSError, ValueError):
+            rows = []
+        out.extend(r for r in rows if r.get("status") not in (None, "OPEN"))
+        out.extend(t for t in taken_trades(day) if t.get("status") not in (None, "OPEN"))
     return out
 
 

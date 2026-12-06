@@ -1,0 +1,11 @@
+# Saturdays and Sundays 07:13 IST (NSE closed). Sunday's run replays only what Saturday's code changes touched.
+[Unit]
+Description=Run the Galadriel weekend review
+
+[Timer]
+OnCalendar=Sat,Sun 07:13 Asia/Kolkata
+Persistent=true
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

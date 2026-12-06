@@ -1,0 +1,15 @@
+# Weekend review (owner 2026-12-06): replay the week's sessions on the current code, grade every trade and every
+# refused setup, accumulate learning/history.jsonl, refit the learned layers, write reviews/<date>.md.
+[Unit]
+Description=Galadriel weekend review (replay, grade, learn)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+ExecStart=/home/galadriel/galadriel/.venv/bin/python tools/weekend_review.py --days 7 --parallel 2
+Nice=10
+TimeoutStartSec=6h

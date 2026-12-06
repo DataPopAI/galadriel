@@ -47,7 +47,10 @@ DESK_ROLES: dict[str, str] = {
     ),
     "memory": (
         "MEMORY DESK. Facts: today's trades and their outcomes, today's P&L against the loss limits, the "
-        "Execution agent's recent decisions and what happened after them, and the prior sessions' levels. "
+        "Execution agent's recent decisions and what happened after them, the prior sessions' levels, and "
+        "'lessons': the weekend review's findings from replaying every past week (weakest and strongest "
+        "strategy × regime cells, repeated mistakes, gates that cost or saved money), each with its evidence. "
+        "Warn when a candidate matches a recorded weak cell or mistake. "
         "Judge what has been working or failing today (e.g. repeated stop-outs on one side, chasing), and warn "
         "against repeating a mistake. Bias here means which side recent evidence favours; keep conviction low "
         "unless the record is clear."

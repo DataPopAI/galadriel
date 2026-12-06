@@ -7,7 +7,10 @@ set -euo pipefail
 {
 REPO=/home/galadriel/galadriel
 now=$((10#$(TZ=Asia/Kolkata date +%H%M)))  # base 10: "0900" is not octal
-if (( now >= 900 && now < 1545 )) && [[ "${FORCE_DEPLOY:-}" != "yes" ]]; then
+dow=$(TZ=Asia/Kolkata date +%u)  # 6 = Saturday, 7 = Sunday: NSE is closed (owner 2026-12-06)
+weekend=0
+if (( dow >= 6 )) && ! systemctl is-active --quiet galadriel-recorder.service; then weekend=1; fi  # special session guard
+if (( now >= 900 && now < 1545 )) && (( weekend == 0 )) && [[ "${FORCE_DEPLOY:-}" != "yes" ]]; then
   echo "deploy refused: market window 09:00-15:45 IST" >&2; exit 1
 fi
 sudo -u galadriel bash -lc "cd $REPO && git pull --ff-only && uv sync --locked"
@@ -19,10 +22,10 @@ install -m 644 "$REPO"/ops/caddy/Caddyfile /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile >/dev/null
 systemctl daemon-reload
 systemctl enable --now galadriel-gateway.service galadriel-recorder.timer galadriel-postsession.timer galadriel-live.timer galadriel-token.timer galadriel-agents.timer galadriel-refresh.path \
-  galadriel-watchdog.timer
+  galadriel-watchdog.timer galadriel-review.timer
 systemctl restart galadriel-gateway.service
 # a deploy during a session (FORCE_DEPLOY) restarts the live view on the new code; it catches up from the recording
-if (( now >= 850 && now < 1545 )); then systemctl restart galadriel-live.service galadriel-agents.service; fi
+if (( now >= 850 && now < 1545 && weekend == 0 )); then systemctl restart galadriel-live.service galadriel-agents.service; fi
 systemctl reload caddy
 echo "deployed $(sudo -u galadriel git -C $REPO log --oneline -1)"
 exit 0
