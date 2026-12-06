@@ -11,15 +11,17 @@ import type { DeskHealth } from "../types";
 // The AI agent layer as it runs (AI_AGENTS_SPEC; owner 2026-12-07): five desk agents brief independently and
 // each feeds the Execution agent directly; Execution decides and the Risk code checks and enforces. The IT
 // desk is the system-health ring only (no agent), so it has no edge.
+// desks on an arc centred on Execution, so every desk → Execution line is radial and none passes behind
+// another desk's circle
 const NODES: readonly { id: string; x: number; y: number }[] = [
-  { id: "Orderbook", x: 0.09, y: 0.33 },
-  { id: "Indicators", x: 0.09, y: 0.6 },
-  { id: "Options", x: 0.09, y: 0.87 },
-  { id: "Strategies", x: 0.29, y: 0.46 },
-  { id: "Memory", x: 0.29, y: 0.76 },
-  { id: "Execution", x: 0.57, y: 0.6 },
-  { id: "Risk", x: 0.84, y: 0.6 },
-  { id: "IT", x: 0.84, y: 0.85 },
+  { id: "Orderbook", x: 0.27, y: 0.28 },
+  { id: "Indicators", x: 0.17, y: 0.42 },
+  { id: "Options", x: 0.13, y: 0.58 },
+  { id: "Strategies", x: 0.17, y: 0.74 },
+  { id: "Memory", x: 0.27, y: 0.88 },
+  { id: "Execution", x: 0.6, y: 0.58 },
+  { id: "Risk", x: 0.86, y: 0.58 },
+  { id: "IT", x: 0.86, y: 0.86 },
 ];
 
 const EDGES: readonly [string, string][] = [

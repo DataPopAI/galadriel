@@ -187,7 +187,7 @@ main { display: flex; flex-direction: column; min-width: 0; }
 .agents .brand-sub { font-size: 10px; letter-spacing: 0.06em; color: #94a3b8; }
 .agents .graph { position: absolute; inset: 0; width: 100%; height: 100%; }
 .agents .graph line { stroke: #7dd3fc; stroke-opacity: 0.55; stroke-width: 0.6; }
-.node { position: absolute; transform: translate(-50%, -50%); width: 54px; height: 54px; border-radius: 50%; border: 2px solid #475569; display: grid; place-items: center; background: rgba(11, 18, 32, 0.85); font-size: 9px; text-align: center; }
+.node { position: absolute; transform: translate(-50%, -50%); width: 50px; height: 50px; border-radius: 50%; border: 2px solid #475569; display: grid; place-items: center; background: rgba(11, 18, 32, 0.85); font-size: 9px; text-align: center; }
 .node.green { border-color: var(--buy); } .node.red { border-color: var(--sell); } .node.amber { border-color: var(--pull); }
 .node.green { box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35); }
 .node.green.blink { animation: blink-green 1.2s ease-in-out infinite; }
