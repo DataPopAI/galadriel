@@ -91,20 +91,14 @@ def _none(e: Entry) -> TriggerResult:
     return TriggerResult(e.id, "NONE")
 
 
-# A trap is traded on the bars after it confirms, not hours later: the trapped participants unwind within
-# one minimum holding period (exe.MIN_TIME_STOP_MIN 15 min). An ACTIVE zone stays ACTIVE for the rest of the
-# session until it is tested or released, so without this the reversal re-fired on every bar with the
-# right delta all day (2026-12-04: a 10:05 sweep of 25,583 still fired at 12:00 with price 200 pts away).
-TRAP_FRESH_MIN = 15.0
-
-
-def _trap_fresh(t: Mapping[str, Any], x: Mapping[str, Any]) -> bool:
-    """True while ``now`` is within TRAP_FRESH_MIN of the trap's confirmation (a null time is not fresh)."""
-    now, at = x.get("now_ist"), t.get("confirmed_at")
-    if now is None or now is NOT_BUILT or at is None:
-        return False
-    age_min = (now.timestamp() - float(at) / 1e9) / 60.0
-    return bool(0.0 <= age_min <= TRAP_FRESH_MIN)
+# A trap stays tradable while its thesis holds, not for a fixed time (owner 2026-12-06 10:52): it is in
+# force (ACTIVE, or TESTED — re-entered and held on the trap side, a retest), and it has not been RELEASED
+# (closed back through the sweep extreme on opposing delta: the trap reading was wrong). How far price may
+# have travelled from the level before the entry is stale is the plan's stop allowance
+# max(30, 2 × min target, 3 × ATR) (agents/plans.py), which scales with volatility. (Before 2026-12-06 an
+# ACTIVE zone had neither limit, so a 10:05 sweep of 25,583 still fired at 12:00 with price 200 pts away;
+# the plan's allowance now blocks that.)
+TRAP_LIVE_STATES = ("ACTIVE", "TESTED")
 
 
 # --- Family A — order flow -----------------------------------------------------------------------
@@ -419,7 +413,7 @@ def trigger_trapped_reversal(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     if not partner:
         return _none(e)
     for t in traps:
-        if t.get("source") != "trapped_trader" or t.get("state") != "ACTIVE" or not _trap_fresh(t, x):
+        if t.get("source") != "trapped_trader" or t.get("state") not in TRAP_LIVE_STATES:
             continue
         d = "PE" if t["side"] == "TRAPPED_BUYERS" else "CE"
         lvl = float(t["high"] if d == "PE" else t["low"])
@@ -431,7 +425,7 @@ def trigger_sweep_reversal(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     """Sweep of a pool confirmed as a trap, delta turned with the reversal, bar closed back inside."""
     px, traps, bar_delta, close = _need(x, "price", "active_traps", "bar_delta", "bar_close")
     for t in traps:
-        if t.get("source") != "liquidity_sweep" or t.get("state") != "ACTIVE" or not _trap_fresh(t, x):
+        if t.get("source") != "liquidity_sweep" or t.get("state") not in TRAP_LIVE_STATES:
             continue
         # zone = swept level → sweep extreme (engine/ob/liquidity.py): a downside sweep's zone is
         # (extreme, level), an upside sweep's (level, extreme). "Bar closes back above the pool level" is

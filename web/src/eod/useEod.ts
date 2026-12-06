@@ -189,6 +189,20 @@ export interface Signal {
   readonly costs?: number | null;
   readonly pnl_gross?: number | null;
   readonly pnl_net?: number | null;
+  /** Trap reversals (runner exit): each sale — half at the first target, the runner on its trail. */
+  readonly legs?: readonly {
+    readonly lots: number;
+    readonly exit_premium: number;
+    readonly why: string;
+    readonly ts?: string;
+  }[];
+  /** The same trade with every lot sold at the first target, for the exit comparison. */
+  readonly fixed_arm?: {
+    readonly status: string;
+    readonly exit_premium: number;
+    readonly pnl_net: number;
+  } | null;
+  readonly runner_view?: string | null;
   readonly regime?: string | null;
   readonly archetype?: string | null;
   readonly evidence?: readonly string[];

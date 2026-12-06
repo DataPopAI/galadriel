@@ -295,11 +295,13 @@ class LiveView:
             ind_live = {"auction": self.last_ind.get("auction"),
                         "vwap": (self.last_ind.get("vwap") or {}).get("session")}  # fmt: skip
             view = {"orderbook": {"last_price": fut, "cvd": self.last_ob.get("cvd"),
-                                  "atr_1m": self.last_ob.get("atr_1m")}, "options": self._chain_view(),
+                                  "atr_1m": self.last_ob.get("atr_1m"),
+                                  "ofi": (self.last_ob.get("imbalance") or {}).get("ofi_depth3")},
+                    "options": self._chain_view(),
                     "quotes": self.quotes, "strategies": {"candidates": new, "fired": st.get("fired") or []},
                     "key_levels": self.key_lv, "trade_levels": self.trade_lv, "ind_live": ind_live}  # fmt: skip
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
-        self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns))
+        self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns), self.last_ob.get("atr_1m"))
 
     def _fut_price(self) -> float | None:
         p = self.last_ob.get("last_price")

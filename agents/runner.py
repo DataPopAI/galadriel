@@ -37,6 +37,7 @@ from engine.plumbing.clock import IST
 from engine.plumbing.live_view import failed_desks, read_live_view
 from engine.plumbing.paths import state_dir
 from engine.strat.registry import load_registry
+from engine.strat.runner_exit import runner_start, scale_lots
 
 __all__ = ["AgentRuntime", "agents_dir", "agents_view_path", "main", "read_armed"]
 
@@ -230,6 +231,23 @@ class AgentRuntime:
         self.recent = [*self.recent, d][-50:]
         self.book.log({"event": "DECISION", **d})
 
+    def first_target(self, now: dt.datetime, price: float, q: Any) -> None:
+        """Trap reversal at its first target: sell half, trail the rest (engine/strat/runner_exit.py)."""
+        pos = self.book.position
+        assert pos is not None
+        k = scale_lots(int(pos["lots"]))
+        if k:
+            spread = 0.0 if q is None or q.ask is None or q.bid is None else q.ask - q.bid
+            cost = self.guard.costs(float(pos["entry"]), price, k * self.lot, spread)
+            self.book.scale_out(now, price, k, self.lot, cost)
+        fut = self.price()
+        risk = abs(float(pos["entry_fut"]) - float(pos["invalidation"]))
+        pos["runner"] = runner_start(str(pos["side"]), float(pos["entry_fut"]), risk,
+                                     float(fut if fut is not None else pos["entry_fut"]))  # fmt: skip
+        self.book.save()
+        self.alert(now, "SCALE_OUT", f"PAPER SELL {k}×{int(pos['strike'])}{pos['side']} @ {price:.2f} (first target); "
+                                     f"{pos['lots']} lot(s) run on a breakeven → ATR trail")  # fmt: skip
+
     def close(self, now: dt.datetime, price: float, reason: str, q: Any) -> None:
         pos = self.book.position
         assert pos is not None
@@ -269,8 +287,11 @@ class AgentRuntime:
         pos = self.book.position
         if pos is not None and self.view is not None:
             q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
-            hit = self.guard.manage(self.book, q, now, self.price())
-            if hit:
+            atr = (self.view or {}).get("orderbook", {}).get("atr_1m") if isinstance(self.view, dict) else None
+            hit = self.guard.manage(self.book, q, now, self.price(), None if atr is None else float(atr))
+            if hit and hit[0] == "FIRST_TARGET":
+                self.first_target(now, hit[1], q)
+            elif hit:
                 self.close(now, hit[1], hit[0], q)
         while True:
             try:

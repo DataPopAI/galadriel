@@ -78,3 +78,12 @@ def test_refutation_distance_is_the_volatility_scaled_tolerance() -> None:
               "level_price": None}]  # fmt: skip
     assert two_sided(fired, "CE", NOW, 25700.0, refuted_pts=25.0) is not None  # 20 pts on a fast day: alive
     assert two_sided(fired, "CE", NOW, 25700.0, refuted_pts=12.0) is None  # 20 pts on a quiet day: refuted
+
+
+def test_a_level_less_flow_signal_expires_when_its_flow_turns() -> None:
+    """Owner 2026-12-06 11:03: an OFI burst PE is a second opinion only while OFI still points down."""
+    fired = [{"ts": "2026-12-04T11:28:00+05:30", "strategy": "flow_ofi_thin_book", "dir": "PE", "price": 25680.0,
+              "level_price": None}]  # fmt: skip
+    assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": 120.0, "cvd_slope": 3.0}) is None  # flow turned up
+    assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": -80.0, "cvd_slope": 3.0}) is not None  # still down
+    assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": None}) is not None  # unknown: price test (6 < 25)

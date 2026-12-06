@@ -217,7 +217,11 @@ def _arbitrate(  # noqa: PLR0917
     ev = evidence(side, fam, agreeing, view)
     fired = (view.get("strategies") or {}).get("fired") or []
     tol = _f(plan.get("level_tol_pts"))
-    both = two_sided(fired, side, now, _f(plan.get("nifty_fut")), tol if tol is not None else AT_LEVEL_PTS)
+    ob = view.get("orderbook") or {}
+    cvd = ob.get("cvd")
+    ofi = ob.get("ofi") if ob.get("ofi") is not None else (ob.get("imbalance") or {}).get("ofi_depth3")
+    flow = {"ofi": _f(ofi), "cvd_slope": _f(cvd.get("slope")) if isinstance(cvd, Mapping) else None}
+    both = two_sided(fired, side, now, _f(plan.get("nifty_fut")), tol if tol is not None else AT_LEVEL_PTS, flow)
     vz = _f(((view.get("ind_live") or {}).get("vwap") or {}).get("z_at_snapshot"))
     plan.update(archetype=arch, family=fam, regime=regime, evidence=ev, two_sided=both, vwap_z=vz)
     if plan.get("blocked"):

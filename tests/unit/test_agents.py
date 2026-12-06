@@ -434,3 +434,29 @@ def test_no_view_in_session_fails_every_desk(tmp_path: Path) -> None:
     for a in rt.desks.values():
         assert a.brief is not None
         assert a.brief["warnings"][0].startswith("DATA UPDATE FAILED")
+
+
+def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) -> None:
+    """runner_exit in the agents' PAPER book: half at the first target, the runner closes on its trail."""
+    rt = runtime(tmp_path)
+    rt.think(NOW)
+    rt.tick(NOW)
+    pos = rt.book.position
+    assert pos is not None
+    lots = int(pos["lots"])
+    t = NOW + dt.timedelta(minutes=3)
+    v = view(t, bid=float(pos["target"]) + 1.0, ask=float(pos["target"]) + 2.0)
+    v["orderbook"]["last_price"] = float(pos["entry_fut"]) + 30.0
+    rt.view = v
+    rt.tick(t)
+    pos = rt.book.position
+    assert pos is not None
+    assert pos["runner"]["stop_fut"] == float(pos["entry_fut"])  # breakeven on the futures
+    assert int(pos["lots"]) == lots - lots // 2
+    t2 = t + dt.timedelta(minutes=2)
+    v2 = view(t2, bid=101.0, ask=102.0)
+    v2["orderbook"]["last_price"] = float(pos["entry_fut"]) - 1.0
+    rt.view = v2
+    rt.tick(t2)
+    assert rt.book.position is None
+    assert rt.book.st["trades_today"][-1]["reason"] == "TRAIL"

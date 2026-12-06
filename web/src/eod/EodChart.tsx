@@ -191,6 +191,7 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
   INVALIDATED: "thesis invalidated (futures through the level)",
   TIME_STOP: "time stop (minimum target not reached)",
   HARD_FLAT: "closed at 15:29 hard flat",
+  TRAIL: "runner closed on its trail (half sold at the first target)",
 };
 
 /** What the system would buy and why (owner 2026-12-06). */
@@ -264,6 +265,34 @@ function SignalCard({
                   : ""}
             </td>
           </tr>
+          {s.legs !== undefined && s.legs.length > 1 ? (
+            <tr>
+              <td>Exits</td>
+              <td>
+                {s.legs
+                  .map(
+                    (l) =>
+                      `${String(l.lots)} lot${l.lots === 1 ? "" : "s"} at ${rupees(l.exit_premium)} (${l.why === "FIRST_TARGET" ? "first target" : (STATUS_TEXT[l.why] ?? l.why)})`,
+                  )
+                  .join(" · ")}
+                {" — exit premium below is their average"}
+              </td>
+            </tr>
+          ) : null}
+          {s.runner_view ? (
+            <tr>
+              <td>Runner</td>
+              <td>{s.runner_view}</td>
+            </tr>
+          ) : null}
+          {s.fixed_arm && s.legs !== undefined && s.status !== "OPEN" ? (
+            <tr>
+              <td>Fixed target</td>
+              <td>
+                {`all lots at the first target would have made ${s.fixed_arm.pnl_net >= 0 ? "+" : "−"}₹${Math.abs(s.fixed_arm.pnl_net).toLocaleString("en-IN")} net`}
+              </td>
+            </tr>
+          ) : null}
           {s.pnl_net !== undefined && s.pnl_net !== null ? (
             <tr>
               <td>Result</td>

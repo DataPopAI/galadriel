@@ -21,6 +21,7 @@ from typing import Any
 from agents.settings import Settings
 from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.risk.sizing import Multipliers, Room, size_afford
+from engine.strat.runner_exit import RUNNER_STRATEGIES, runner_step
 
 __all__ = ["PaperBook", "Quote", "RiskGuard", "Verdict", "quote_for"]
 
@@ -129,11 +130,31 @@ class PaperBook:
                         "paid_premium": plan.get("paid_premium"), "invalidation": plan.get("invalidation"),
                         "agent_invalidation": decision.get("underlying_invalidation"),
                         "exit_rule": plan.get("exit_rule"), "thesis_target": plan.get("thesis_target"),
-                        "level_price": plan.get("level_price")})  # fmt: skip
+                        "level_price": plan.get("level_price"), "entry_fut": plan.get("nifty_fut")})  # fmt: skip
         self.st["position"] = pos
         self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
         self.save()
         return pos
+
+    def scale_out(self, now: dt.datetime, price: float, lots: int, unit: int, cost: float) -> dict[str, Any]:
+        """Sell ``lots`` of the open position (trap-reversal first target); the rest stays open as the runner."""
+        pos = self.st["position"]
+        assert pos is not None
+        units = lots * unit
+        gross = (price - float(pos["entry"])) * units
+        pnl = gross - cost
+        for k in ("pnl_day", "pnl_week", "pnl_month"):
+            self.st[k] = float(self.st[k]) + pnl
+        self.st["capital"] = float(self.st["capital"]) + pnl
+        self.st["peak"] = max(float(self.st["peak"]), float(self.st["capital"]))
+        part = {"side": pos["side"], "strike": pos["strike"], "lots": lots, "entry": pos["entry"], "exit": price,
+                "pnl": round(pnl, 2), "costs": round(cost, 2), "reason": "FIRST_TARGET", "opened": pos["opened"],
+                "closed": now.isoformat(timespec="seconds"), "partial": True}  # fmt: skip
+        pos["lots"], pos["units"] = int(pos["lots"]) - lots, int(pos["units"]) - units
+        self.st["trades_today"] = [*self.st["trades_today"], part]
+        self.log({"ts": part["closed"], "event": "FILL_SELL_PART", "mode": "PAPER", "symbol": pos["symbol"], **part})
+        self.save()
+        return part
 
     def close(self, now: dt.datetime, price: float, reason: str, cost: float) -> dict[str, Any]:
         pos = self.st["position"]
@@ -266,7 +287,7 @@ class RiskGuard:
         return Verdict(True, "APPROVED", stop=new_stop)
 
     def manage(
-        self, book: PaperBook, q: Quote | None, now: dt.datetime, fut: float | None = None
+        self, book: PaperBook, q: Quote | None, now: dt.datetime, fut: float | None = None, atr: float | None = None
     ) -> tuple[str, float] | None:
         """The every-second code guard on an open position: returns (reason, exit price) when it must close.
         Order: hard flat, premium stop, premium target, thesis invalidated (futures through the strategy's
@@ -278,9 +299,19 @@ class RiskGuard:
         pos["unrealized"] = round((q.bid - float(pos["entry"])) * int(pos["units"]), 2)
         if now.time() >= _t(self.cfg.exe.HARD_FLAT_TIME):
             return "HARD_FLAT", q.bid
+        run = pos.get("runner")
+        if run is not None:  # trap-reversal runner after its first target (engine/strat/runner_exit.py)
+            if fut is not None and runner_step(run, fut, atr):
+                return "TRAIL", q.bid
+            if self.daily_breached(book, float(pos["unrealized"])):
+                return "DAILY_LOSS_LIMIT", q.bid
+            return None
         if q.bid <= float(pos["stop"]):
             return "STOP", q.bid
         if q.bid >= float(pos["target"]):
+            if pos.get("strategy") in RUNNER_STRATEGIES and fut is not None and pos.get("entry_fut") is not None \
+                    and pos.get("invalidation") is not None:  # fmt: skip
+                return "FIRST_TARGET", q.bid
             return "TARGET", q.bid
         inv = pos.get("invalidation")
         if fut is not None and inv is not None and (fut - float(inv)) * (1 if pos["side"] == "CE" else -1) < 0:

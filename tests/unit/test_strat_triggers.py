@@ -209,15 +209,17 @@ def test_sweep_reclaim_is_judged_at_the_pool_level_not_the_extreme(reg: Registry
     assert r.level_price == 103.0  # the stop goes beyond the sweep extreme
 
 
-def test_a_trap_is_traded_only_while_fresh(reg: Registry) -> None:
-    """An ACTIVE zone lives all session; the reversal fires only within TRAP_FRESH_MIN of confirmation."""
-    old = int((NOW - dt.timedelta(minutes=16)).timestamp() * 1e9)
+def test_a_trap_is_tradable_while_its_thesis_holds_not_for_a_fixed_time() -> None:
+    """Owner 2026-12-06 10:52: no clock. ACTIVE or TESTED trades however old; RELEASED never does."""
+    reg = load_registry(15, 15)
+    old = int((NOW - dt.timedelta(minutes=90)).timestamp() * 1e9)
     sw = {"side": "TRAPPED_SELLERS", "low": 98.0, "high": 99.0, "source": "liquidity_sweep", "state": "ACTIVE",
           "confirmed_at": old}  # fmt: skip
-    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sw], bar_delta=5.0, bar_close=99.5, now_ist=NOW) is None
-    tr = {"side": "TRAPPED_BUYERS", "low": 101.0, "high": 103.0, "source": "trapped_trader", "state": "ACTIVE",
-          "confirmed_at": old}  # fmt: skip
-    assert fire(reg, "trapped_reversal", price=1.0, active_traps=[tr], trap_confluence=True, now_ist=NOW) is None
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[sw], bar_delta=5.0, bar_close=99.5) == "CE"
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[{**sw, "state": "TESTED"}], bar_delta=5.0,
+                bar_close=99.5) == "CE"  # fmt: skip
+    assert fire(reg, "sweep_reversal", price=1.0, active_traps=[{**sw, "state": "RELEASED"}], bar_delta=5.0,
+                bar_close=99.5) is None  # fmt: skip
 
 
 def test_lvn_level_is_the_near_edge_and_the_target_the_far_edge(reg: Registry) -> None:

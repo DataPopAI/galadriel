@@ -21,14 +21,14 @@ def at(h: int, m: int, s: int = 0) -> dt.datetime:
 
 
 def plan(
-    sid: str = "sweep_reversal", side: str = "CE", ts: str = "2026-12-04T10:00:00+05:30", **kw: Any
+    sid: str = "divergence_reversal", side: str = "CE", ts: str = "2026-12-04T10:00:00+05:30", **kw: Any
 ) -> dict[str, Any]:
     p = {"strategy": sid, "name": sid, "side": side, "signal_ts": ts, "signal_price": 25800.0, "nifty_fut": 25800.0,
          "level_price": 25790.0, "thesis_target": 25840.0, "invalidation": 25785.0, "points_to_invalidation": 15.0,
          "points_to_target": 40.0, "time_stop_min": 20, "strike": 25800, "symbol": "NSE:NIFTY25800CE", "delta": 0.5,
          "entry_premium": 100.0, "stop_premium": 92.5, "target_premium": 120.0, "paid_premium": 107.5,
          "reward_risk": 2.67, "spread_pct": 0.5, "why": ["swept 25790, reclaimed"],
-         "agreeing": [sid, "divergence_reversal"]}  # fmt: skip
+         "agreeing": [sid, "sweep_reversal"]}  # fmt: skip
     p.update(kw)
     return p
 
@@ -159,3 +159,34 @@ def test_history_sessions_carry_their_own_trade_tags(tmp_path, monkeypatch) -> N
             "history": [{"session": "2026-12-04"}, {"session": "2026-12-03"}]}  # fmt: skip
     ga.finish_body(body)
     assert body["signals"] == [{"ts": "2026-12-04T10:07:00+05:30", "session": "2026-12-04"}]
+
+
+def test_trap_reversal_scales_out_at_the_first_target_and_trails_the_rest(tr: Any) -> None:
+    """runner_exit: half at the first target, the rest on a breakeven → ATR trail; fixed arm recorded."""
+    t, q = tr
+    q.append([plan(sid="sweep_reversal")])
+    t.on_signals(at(10, 0), V, fresh)
+    o = t.items[0]
+    lots = int(o["lots"])
+    t.update(at(10, 3), 25820.0, lambda _: 121.0, 10.0)  # first target: half sold, the rest runs
+    assert o["status"] == "OPEN"
+    assert o["fixed_arm"]["status"] == "TARGET"
+    assert o["runner_lots"] == lots - lots // 2
+    assert o["runner"]["stop_fut"] == 25800.0  # breakeven on the futures
+    t.update(at(10, 20), 25900.0, lambda _: 160.0, 10.0)  # +100 pts = 6.7R: trail 1.5 × ATR from the best
+    assert o["runner"]["stop_fut"] == 25885.0
+    t.update(at(10, 25), 25884.0, lambda _: 152.0, 10.0)  # through the trail
+    assert o["status"] == "TRAIL"
+    assert [leg["exit_premium"] for leg in o["legs"]][-1] == 152.0
+    assert o["pnl_net"] > o["fixed_arm"]["pnl_net"]  # the runner beat the fixed target on a big move
+
+
+def test_a_small_trap_reversal_gives_the_runner_back_at_breakeven(tr: Any) -> None:
+    t, q = tr
+    q.append([plan(sid="sweep_reversal")])
+    t.on_signals(at(10, 0), V, fresh)
+    o = t.items[0]
+    t.update(at(10, 3), 25820.0, lambda _: 121.0, 10.0)
+    t.update(at(10, 8), 25800.0, lambda _: 99.0, 10.0)  # back to entry: the runner closes at breakeven
+    assert o["status"] == "TRAIL"
+    assert o["legs"][0]["why"] in {"FIRST_TARGET", "TRAIL"}

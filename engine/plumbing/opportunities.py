@@ -46,6 +46,7 @@ from engine.opt.economics import CostSchedule, round_trip_cost
 from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
 from engine.risk.sizing import Multipliers, Room, size_afford
+from engine.strat.runner_exit import RUNNER_STRATEGIES, describe, runner_start, runner_step, scale_lots
 
 __all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_rejects", "write_signals"]
 
@@ -267,8 +268,14 @@ class OpportunityTracker:
                 "capital": self.capital,
             })  # fmt: skip
 
-    def update(self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None]) -> None:
-        """Follow the open opportunity on its option's bid (risk-code exits, in the risk code's order)."""
+    def update(
+        self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None],
+        atr: float | None = None,
+    ) -> None:  # fmt: skip
+        """Follow the open opportunity on its option's bid (risk-code exits, in the risk code's order).
+
+        Trap reversals (engine/strat/runner_exit.py) scale out half at the first target and trail the rest on
+        the futures price; every other strategy exits all lots at the target as before."""
         o = self.open_item
         if o is None:
             return
@@ -280,31 +287,81 @@ class OpportunityTracker:
         o["mae"] = round(min(float(o["mae"]), bid - entry), 2)
         held = (now - dt.datetime.fromisoformat(str(o["ts"]))).total_seconds() / 60
         up = 1.0 if o["side"] == "CE" else -1.0
+        run = o.get("runner")
         why = None
         if now >= self.hard_flat:
             why = "HARD_FLAT"
+        elif run is not None:
+            if fut is not None and runner_step(run, fut, atr):
+                why = "TRAIL"
         elif bid <= float(o["stop_premium"]):
             why = "STOP"
         elif bid >= float(o["target_premium"]):
+            if o.get("strategy") in RUNNER_STRATEGIES and fut is not None:
+                self._first_target(o, now, bid, fut, held)
+                return
             why = "TARGET"
         elif fut is not None and (fut - float(o["invalidation"])) * up <= 0:
             why = "INVALIDATED"
         elif o.get("time_stop_min") and held >= float(o["time_stop_min"]) and bid < float(o["paid_premium"]):
             why = "TIME_STOP"
         if why is not None:
-            o.update(status=why, exit_ts=now.isoformat(timespec="seconds"), exit_premium=round(bid, 2),
-                     held_min=round(held, 1), pnl_per_lot=round((bid - entry) * self.lot, 2))  # fmt: skip
-            units = int(o.get("lots") or 0) * self.lot
-            cost = round_trip_cost(entry, bid, units, 0.0, self.costs) if units else 0.0
-            o.update(costs=round(cost, 2), pnl_gross=round((bid - entry) * units, 2),
-                     pnl_net=round((bid - entry) * units - cost, 2))  # fmt: skip
+            self._finish(o, now, bid, why, held)
         else:
             o["mark"] = round(bid, 2)
             o["pnl_per_lot"] = round((bid - entry) * self.lot, 2)
+            if run is not None:
+                o["runner_view"] = describe(run)
+
+    def _leg(self, o: dict[str, Any], lots: int, price: float) -> dict[str, float]:
+        entry = float(o["entry_premium"])
+        units = lots * self.lot
+        cost = round_trip_cost(entry, price, units, 0.0, self.costs) if units else 0.0
+        return {"lots": lots, "exit_premium": round(price, 2), "gross": round((price - entry) * units, 2),
+                "costs": round(cost, 2)}  # fmt: skip
+
+    def _first_target(self, o: dict[str, Any], now: dt.datetime, bid: float, fut: float, held: float) -> None:
+        """Trap reversal at its first target: sell half, the rest runs on a breakeven-then-ATR trail. The
+        fixed-target arm (all lots here) is recorded alongside, for the exit comparison."""
+        lots = int(o.get("lots") or 0)
+        fixed = self._leg(o, lots, bid)
+        o["fixed_arm"] = {"status": "TARGET", "exit_premium": fixed["exit_premium"], "pnl_gross": fixed["gross"],
+                          "costs": fixed["costs"], "pnl_net": round(fixed["gross"] - fixed["costs"], 2),
+                          "exit_ts": now.isoformat(timespec="seconds")}  # fmt: skip
+        k = scale_lots(lots)
+        o["legs"] = (
+            [{**self._leg(o, k, bid), "ts": now.isoformat(timespec="seconds"), "why": "FIRST_TARGET"}] if k else []
+        )
+        o["runner_lots"] = lots - k
+        risk = abs(float(o["fut"]) - float(o["invalidation"]))
+        o["runner"] = runner_start(str(o["side"]), float(o["fut"]), risk, fut)
+        o["first_target_ts"] = now.isoformat(timespec="seconds")
+        o["mark"] = round(bid, 2)
+
+    def _finish(self, o: dict[str, Any], now: dt.datetime, bid: float, why: str, held: float) -> None:
+        entry = float(o["entry_premium"])
+        lots = int(o.get("lots") or 0)
+        rest = int(o.get("runner_lots", lots))
+        legs = [*o.get("legs", []), {**self._leg(o, rest, bid), "ts": now.isoformat(timespec="seconds"), "why": why}]
+        gross = sum(float(x["gross"]) for x in legs)
+        cost = sum(float(x["costs"]) for x in legs)
+        sold = sum(int(x["lots"]) for x in legs) or 1
+        avg = sum(float(x["exit_premium"]) * int(x["lots"]) for x in legs) / sold
+        o.update(status=why, exit_ts=now.isoformat(timespec="seconds"), exit_premium=round(avg, 2),
+                 held_min=round(held, 1), pnl_per_lot=round((avg - entry) * self.lot, 2), legs=legs,
+                 costs=round(cost, 2), pnl_gross=round(gross, 2), pnl_net=round(gross - cost, 2))  # fmt: skip
+        if "fixed_arm" not in o:  # never reached the first target: both arms are the same trade
+            o["fixed_arm"] = {"status": why, "exit_premium": round(bid, 2), "pnl_gross": round(gross, 2),
+                              "costs": round(cost, 2), "pnl_net": round(gross - cost, 2),
+                              "exit_ts": now.isoformat(timespec="seconds")}  # fmt: skip
+        o.pop("runner_view", None)
 
     def summary(self) -> dict[str, Any]:
         done = [o for o in self.items if o["status"] != "OPEN"]
         wins = [o for o in done if float(o.get("pnl_per_lot") or 0) > 0]
         return {"opportunities": len(self.items), "closed": len(done), "wins": len(wins),
                 "pnl_per_lot": round(sum(float(o.get("pnl_per_lot") or 0) for o in done), 2),
+                "pnl_net": round(sum(float(o.get("pnl_net") or 0) for o in done), 2),
+                "pnl_net_fixed_target": round(sum(float((o.get("fixed_arm") or {}).get("pnl_net") or 0)
+                                                  for o in done), 2),
                 "not_qualified": dict(self.rejected)}  # fmt: skip

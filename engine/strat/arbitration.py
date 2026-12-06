@@ -40,6 +40,10 @@ from typing import Any
 __all__ = ["ARCHETYPE", "FAMILY", "evidence", "family_of", "regime_block", "two_sided"]
 
 TWO_SIDED_MIN = 10.0
+# Level-less flow signals: alive only while the flow that fired them persists — each strategy's own registered
+# exit ("exit when OFI crosses zero", "hold while CVD slope keeps the jump's sign"). A momentary burst the
+# other way is not a second opinion once the flow behind it has turned (owner 2026-12-06 11:03).
+FLOW_ALIVE = {"flow_ofi_thin_book": "ofi", "flow_queue_imbalance": "ofi", "flow_jump_followthrough": "cvd_slope"}
 REFUTED_PTS = 8.0  # fallback only (no ATR yet: the first 14 minutes) = agents.plans.AT_LEVEL_PTS
 OI_WINDOW_STRIKES = 2
 
@@ -120,12 +124,13 @@ def evidence(side: str, family: str, agreeing: Sequence[tuple[str, str]], view: 
     return out
 
 
-def two_sided(
+def two_sided(  # noqa: PLR0917
     fired: Sequence[Mapping[str, Any]],
     side: str,
     now: dt.datetime,
     fut: float | None = None,
     refuted_pts: float = REFUTED_PTS,
+    flow: Mapping[str, Any] | None = None,
 ) -> str | None:
     """C: the opposite-side strategy that fired within TWO_SIDED_MIN minutes and is still alive, or None.
 
@@ -134,7 +139,11 @@ def two_sided(
     feeds on. ``refuted_pts`` is the caller's level tolerance τ = min(25, max(5, ATR(14) of 1-minute
     bars)) (agents/plans.py): the same distance that decides whether price is "at" a level decides whether
     it is through one, so the rule widens on fast days and tightens on quiet ones; ``REFUTED_PTS`` only
-    when no ATR is known yet."""
+    when no ATR is known yet.
+
+    A level-less order-flow signal (``FLOW_ALIVE``) is alive only while its own flow still points its way:
+    ``flow`` carries the current ``ofi`` and ``cvd_slope``; once that flow has turned to our side the
+    signal has expired by its own exit rule. Unknown flow falls back to the price test."""
     up = 1.0 if side == "CE" else -1.0
     for c in reversed(list(fired)):
         try:
@@ -144,6 +153,13 @@ def two_sided(
         if age > TWO_SIDED_MIN:
             continue
         if c.get("dir") in {"CE", "PE"} and c.get("dir") != side and age >= 0:
+            key = FLOW_ALIVE.get(str(c.get("strategy")))
+            now_flow = None if key is None or flow is None else flow.get(key)
+            if c.get("level_price") is None and now_flow is not None:
+                if float(now_flow) * up > 0:
+                    continue  # its flow has turned our way: expired by its own exit rule
+                still = f"its {key} still {float(now_flow):+.0f}"
+                return f"{c.get('strategy')} fired {c.get('dir')} {age:.0f} min ago ({still})"
             ref = c.get("level_price") if c.get("level_price") is not None else c.get("price")
             if fut is not None and ref is not None and (fut - float(ref)) * up > refuted_pts:
                 continue  # price has run through the opposite signal's level: refuted, not two-sided
