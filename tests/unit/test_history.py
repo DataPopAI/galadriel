@@ -240,3 +240,9 @@ def test_an_expired_token_is_never_retried() -> None:
     with pytest.raises(HistoryError, match="sign in again"):
         client.candles("X", "D", dt.date(2024, 2, 26), dt.date(2024, 2, 29), "T")
     assert len(model.calls) == 1
+
+
+def test_parse_candles_widens_an_inconsistent_bar() -> None:
+    """2026-12-07 8-year backfill: an old vendor bar with low above its open broke candles_daily_check."""
+    (c,) = parse_candles({"s": "ok", "candles": [[1500000000, 100.0, 105.0, 101.0, 104.0, 10]]})
+    assert (c.open, c.high, c.low, c.close) == (100.0, 105.0, 100.0, 104.0)

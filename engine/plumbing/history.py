@@ -65,7 +65,11 @@ def parse_candles(resp: Any) -> list[Candle]:
     for r in rows:
         vol = int(r[5]) if len(r) > 5 and r[5] is not None else None
         oi = int(r[6]) if len(r) > 6 and r[6] is not None else None
-        out.append(Candle(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), vol, oi))
+        o, h, lo, c = float(r[1]), float(r[2]), float(r[3]), float(r[4])
+        # a vendor bar whose high / low does not contain its open and close (seen in old daily history,
+        # 2026-12-07 8-year backfill: candles_daily_check violation) is widened to contain them, never dropped
+        h, lo = max(o, h, lo, c), min(o, h, lo, c)
+        out.append(Candle(int(r[0]), o, h, lo, c, vol, oi))
     return out
 
 
