@@ -659,3 +659,17 @@ def test_target_floors_at_min_rr_times_the_premium_risk() -> None:
     assert p["target_floor"] == "MIN_RR x premium risk"
     assert p["reward_risk"] >= 1.5
     assert p.get("blocked") != "REWARD_RISK_BELOW_MIN_RR"
+
+
+def test_price_action_counts_as_independent_confirmation() -> None:
+    """Owner 2026-12-07 15:30: VWAP side and slope, the 15-minute move and structure agreeing is a confirmation
+    from the price family for an order-flow strategy."""
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    v = view()
+    v["orderbook"]["atr_1m"] = 8.0
+    v["ind_live"]["vwap"]["slope"] = 0.4
+    (p,) = trade_plans(v, reg, CFG, NOW)
+    assert any(str(x).startswith("price action: VWAP, move and structure up") for x in p["evidence"])

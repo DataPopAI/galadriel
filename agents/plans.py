@@ -286,6 +286,13 @@ def _arbitrate(  # noqa: PLR0917
     ms = market_two_sided(fired, side, now, _f(plan.get("nifty_fut")), tol if tol is not None else AT_LEVEL_PTS,
                           flow, read, fam_of)  # fmt: skip
     both = ms["two_sided"]
+    # the price action itself as an independent family (owner 2026-12-07 15:30): VWAP side and slope, the
+    # 15-minute move and bar structure, when they agree our way by ONE_SIDED_MIN and the strategy is not a price one
+    pp = [v for k, v in (read.get("parts") or {}).items() if k in ("vwap", "vwap_slope", "move", "structure")]
+    up = 1.0 if side == "CE" else -1.0
+    if fam != "price" and len(pp) >= 3 and up * sum(pp) / len(pp) >= ONE_SIDED_MIN:
+        ev.append(f"price action: VWAP, move and structure {'up' if up > 0 else 'down'} "
+                  f"({up * sum(pp) / len(pp):+.2f})")  # fmt: skip
     if ms["note"]:
         plan["two_sided_ignored"] = ms["note"]
     if both is not None and brk is not None and brk["side"] == side:
