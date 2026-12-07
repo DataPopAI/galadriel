@@ -36,7 +36,7 @@ from engine.plumbing.backfill import (
 from engine.plumbing.budget import RateLimitGuard, data_budget
 from engine.plumbing.clock import IST, ist_now
 from engine.plumbing.fyers_auth import TokenStore, auth_check
-from engine.plumbing.history import Candle, HistoryClient
+from engine.plumbing.history import Candle, HistoryClient, HistoryError
 from engine.plumbing.paths import cache_dir, sdk_log_dir, state_dir, token_path
 from engine.plumbing.symbols import FO_URL, SymbolMaster, parse_master
 from shared.config import startup
@@ -388,7 +388,14 @@ class Runner:
         strike_rows: list[tuple[Any, ...]] = []
         skipped: collections.Counter[str] = collections.Counter()
         for e, edays in sorted(by_expiry.items()):
-            opts = self._cached_contracts(e)
+            try:
+                opts = self._cached_contracts(e)
+            except HistoryError as exc:
+                # the expired-contract API does not reach every old expiry (2026-12-07, 8-year backfill: "history
+                # refused"); those days are skipped and counted, never guessed
+                log.warning("expiry %s: contract list refused (%s): %d days skipped", e, exc, len(edays))
+                skipped["history_refused"] += len(edays)
+                continue
             chain: dict[tuple[float, str], str] = {}
             for tick in opts:
                 p = parse_option(tick)
@@ -414,7 +421,11 @@ class Runner:
                                 need.add((strikes[i + off], kind))
             bars: dict[tuple[float, str], dict[int, Candle]] = {}
             for key in sorted(need):
-                bars[key] = {c.ts: c for c in self._cached_1m(chain[key], min(edays), max(edays))}
+                try:
+                    bars[key] = {c.ts: c for c in self._cached_1m(chain[key], min(edays), max(edays))}
+                except HistoryError as exc:
+                    log.warning("%s: 1-minute history refused (%s)", chain[key], exc)
+                    skipped["leg_history_refused"] += 1
             for d, i in sorted(centre.items()):
                 target = int(dt.datetime.combine(d, snap_time, IST).timestamp())
                 kc = strikes[i]
