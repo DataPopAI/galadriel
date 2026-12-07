@@ -202,6 +202,8 @@ def _options(v: Mapping[str, Any], now: dt.datetime | None = None) -> dict[str, 
         "max_pain": d.get("max_pain"), "gamma": d.get("gamma"), "oi_walls": d.get("oi_walls"),
         "iv_walls": d.get("iv_walls"), "straddle_em": d.get("straddle_em"), "writers": d.get("writers"),
         "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v, 2, now),
+        # IVP (block >= 80 unless jump-driven) and VRP percentile (size x0.5 >= 75), owner approval 2026-12-07
+        "vol_gate": v.get("vol_gate"),
     }  # fmt: skip
 
 

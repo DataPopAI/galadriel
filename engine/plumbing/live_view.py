@@ -32,6 +32,7 @@ from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
 from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
+from engine.opt.vol_history import VolGate, load_vol_history
 from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles
 from engine.plumbing.clock import IST
@@ -198,6 +199,8 @@ class LiveView:
         self.opt_snap: dict[str, Any] = {}
         self.spot_sym = str(meta.get("spot") or "NSE:NIFTY50-INDEX")
         self.static = dict(static or {})
+        # IV percentile / VRP percentile gates (owner approval 2026-12-07 18:07; engine/opt/vol_history.py)
+        self.volgate = VolGate(self.static.get("vol_history") or {}, float(cfg.opt.VIX_DISAGREE_PCTILE))
         self.lot = int(fut["lot_size"])
         self.ind_ns = int(cfg.ind.PUBLISH_SEC) * 1_000_000_000
         self.pub_ns = int(cfg.ob.PUBLISH_MS) * 1_000_000
@@ -274,10 +277,21 @@ class LiveView:
                     continue
                 d.on_bar(b, det if det is not None and det.bar_ts == b.bar_ts else None, rank, atr, p.get("vah"),
                          p.get("val"), levels, int(ob.fp.p.bucket_ticks))  # fmt: skip
-            return d.inputs(now_ns, self.last_ob, self.last_ind, list(ob.zigzag.swings), levels, atr)
+            out = d.inputs(now_ns, self.last_ob, self.last_ind, list(ob.zigzag.swings), levels, atr)
+            out.update(self._vol())
+            return out
         except Exception:  # a derived-input fault leaves those strategies FIELD_NOT_BUILT, never stops the view
             log.exception("derived strategy inputs failed")
             return {}
+
+    def _vol(self) -> dict[str, Any]:
+        """``effective_ivp`` and ``vrp_pctile`` (engine/opt/vol_history.py): ATM IV from the Options desk, India VIX
+        from the data socket, today's exchange 1-minute candles for the intraday RV."""
+        vix = next((q.get("ltp") for k, q in self.quotes.items() if "INDIAVIX" in k and q.get("ltp")), None)
+        bars = [(float(v[0]), float(v[1]), float(v[2]), float(v[3])) for _, v in sorted(self.xc.items())
+                if self.open_ns <= _ <= self.close_ns]  # fmt: skip
+        r = self.volgate.read(self.opt_snap.get("iv_atm"), None if vix is None else float(vix), bars)
+        return {"effective_ivp": r["effective_ivp"], "vrp_pctile": r["vrp_pctile"]}
 
     def _evaluate(self, now_ns: int) -> None:
         """Every ENTRY_EVAL_SEC inside the session: which strategies are eligible, which fired (numbers only;
@@ -348,7 +362,8 @@ class LiveView:
                 "trade_levels": self.trade_lv,
                 "ind_live": ind_live,
                 "bars": bars[-40:],
-            }  # fmt: skip  (bars: the whole-market read, arbitration.market_read)
+                "vol_gate": dict(self.volgate.last),
+            }  # fmt: skip  (bars: the whole-market read; vol_gate: the VRP size halving, engine.risk.regime)
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
         self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns), self.last_ob.get("atr_1m"))
 
@@ -978,6 +993,7 @@ class LiveView:
             "vwap_curve": {"tier": vs.get("tier") or "TICK", "method": "PRINTS", "values": curve, "sigma": sigma,
                            "bands": list(self.cfg.ind.BAND_MULTIPLES or [])},
             "profile_prev": list(self.static.get("profile_prev") or []),
+            "vol_gate": dict(self.volgate.last),  # IVP / VRP readings (engine/opt/vol_history.py)
             "ind_live": {
                 "profile_vs_prior": ((self.last_ind.get("profile") or {}).get("profile_vs_prior")),
                 "rolling": (self.last_ind.get("profile") or {}).get("rolling"),
@@ -1054,10 +1070,20 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
         return {
             "session_type": stype, "ob_prior": ob_prior, "ind_prior": ind_prior, "previous": prev_rows,
             "naked_pocs": prev.get("naked_pocs") or [], "archive_levels": archive_levels(conn, day),
+            "vol_history": _vol_history(conn, day),
             "history": history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS)),
             "profile_prev": prev.get("profile") or [],
             "level_context": level_context(conn, day, cfg),
         }  # fmt: skip
+
+
+def _vol_history(conn: Any, day: dt.date) -> dict[str, list[float]]:
+    """The IVP / VRP history (engine/opt/vol_history.py); empty on failure — the gates then fail closed, flagged."""
+    try:
+        return load_vol_history(conn, day)
+    except Exception:
+        log.exception("IV / VRP history unavailable: the IVP gate blocks new entries until it loads")
+        return {}
 
 
 def run(

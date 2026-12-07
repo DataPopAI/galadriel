@@ -29,8 +29,6 @@ NOT_BUILT_FIELDS: dict[str, str] = {
     "volume_0945_pctile": "Indicators: trailing-60 volume to 09:45 (not published)",
     "suspended_strategies": "Trade Log scalping-drift monitor (Phase 10)",
     "setup_failures_today": "Trade Log (Phase 10)",
-    "vrp_pctile": "Options §5.5 VRP percentile (needs the IV history, run Sat 2026-12-05)",
-    "effective_ivp": "Options §5.4 IVP with the VIX cross-check (needs the IV history)",
 }
 
 

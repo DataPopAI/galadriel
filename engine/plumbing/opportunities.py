@@ -53,7 +53,7 @@ from engine.strat.runner_exit import RUNNER_STRATEGIES, describe, runner_start, 
 __all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_rejects", "write_signals"]
 
 QUOTE_MAX_AGE_SEC = 10.0
-MAX_PER_DAY = 6
+MAX_PER_DAY = 10  # = the agents' max_trades_day (owner 2026-12-07 18:07: 10, was 6)
 FRESH_SEC = 30.0
 COOLDOWN_MIN = 15.0
 REJECT_LOG_MAX = 20000

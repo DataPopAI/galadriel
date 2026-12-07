@@ -59,7 +59,7 @@ class Settings:
     max_spread_frac: float = 0.025  # = opt.SPREAD_HARD_MAX (the code uses the smaller of the two)
     min_stop_frac: float = 0.05  # stop at least 5% below the entry premium
     max_stop_frac: float = 0.35  # and no more than opt.PREMIUM_STOP_PCT 35% below it (smaller of the two)
-    max_trades_day: int = 6
+    max_trades_day: int = 10  # owner 2026-12-07 18:07 (was 6)
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)
 

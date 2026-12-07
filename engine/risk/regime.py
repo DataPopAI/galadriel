@@ -16,6 +16,8 @@ from typing import Any
 __all__ = ["D_DAY_SIZE_MULT", "apply_size_mult", "profile_shape", "regime_size_mult"]
 
 D_DAY_SIZE_MULT = 0.5
+VRP_BLOCK_PCTILE = 75.0  # = registry opt_vrp_timing VRP_BLOCK_PCTILE
+VRP_SIZE_MULT = 0.5
 
 
 def profile_shape(view: Mapping[str, Any]) -> str | None:
@@ -26,8 +28,14 @@ def profile_shape(view: Mapping[str, Any]) -> str | None:
 
 
 def regime_size_mult(view: Mapping[str, Any]) -> float:
-    """×0.5 on a D-shaped (ranging) day, else ×1."""
-    return D_DAY_SIZE_MULT if profile_shape(view) == "D" else 1.0
+    """×0.5 on a D-shaped (ranging) day; ×0.5 more when the VRP percentile is at or above VRP_BLOCK_PCTILE
+    (registry opt_vrp_timing, owner approval 2026-12-07 18:07: the fund is paying an unusually high price for
+    volatility); else ×1. An unknown VRP percentile leaves the size as it is."""
+    m = D_DAY_SIZE_MULT if profile_shape(view) == "D" else 1.0
+    vp = (view.get("vol_gate") or {}).get("vrp_pctile")
+    if vp is not None and float(vp) >= VRP_BLOCK_PCTILE:
+        m *= VRP_SIZE_MULT
+    return m
 
 
 def apply_size_mult(lots: int, mult: float) -> int:

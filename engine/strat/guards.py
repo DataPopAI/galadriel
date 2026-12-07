@@ -260,6 +260,15 @@ def book_exclusions(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
             blocks.append("expiry_day_long_premium: EXPIRY_PIN_TOL_PTS or max_pain unknown")
         elif abs(c.signal_price - float(basis or 0.0) - float(mp)) <= float(tol):  # max pain is a spot strike
             blocks.append("expiry_day_long_premium: pinned near max pain")
+    # high_iv_percentile_entry (owner approval 2026-12-07 18:07): IVP at/above IVP_BLOCK blocks new long premium
+    # unless the strategy is jump-driven; an unknown IVP blocks (fail closed, the reason is shown)
+    if c.strategy_id not in JUMP_DRIVEN:
+        ivp = _v(x, "effective_ivp")
+        ivp_block = float(reg.get("opt_iv_percentile_entry").param("IVP_BLOCK"))
+        if ivp is None:
+            blocks.append("high_iv_percentile_entry: IVP unknown")
+        elif float(ivp) >= ivp_block:
+            blocks.append(f"high_iv_percentile_entry: IVP {float(ivp):.0f} >= {ivp_block:.0f}")
     # balanced_profile_long_premium is a size multiplier now, not a block (owner 2026-12-06 12:03):
     # engine/risk/regime.py halves the lots on a D-shaped (ranging) day.
     book = {b["id"]: b for b in reg.book_exclusions}

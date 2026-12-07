@@ -19,7 +19,8 @@ def _c(sid: str, d: str = "CE", px: float = 25700.0) -> Candidate:
 
 def _x(**kw: object) -> dict[str, object]:
     base = {"now_ist": dt.datetime(2026, 12, 8, 11, 0, tzinfo=IST), "expiry_day": False, "profile_shape": "P",
-            "adx": 20.0, "session_minutes_remaining": 200.0, "max_pain": 25500.0, "basis": 80.0}  # fmt: skip
+            "adx": 20.0, "session_minutes_remaining": 200.0, "max_pain": 25500.0, "basis": 80.0,
+            "effective_ivp": 50.0}  # fmt: skip
     return {**base, **kw}
 
 
