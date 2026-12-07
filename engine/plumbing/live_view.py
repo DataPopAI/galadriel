@@ -366,6 +366,12 @@ class LiveView:
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
         for r in self.tails["tbt_opt"].poll(self.max_frames):
+            if r.kind is Kind.META:
+                try:
+                    self.optdepth.on_meta(r.json())
+                except ValueError:
+                    log.debug("tbt_opt meta not decoded", exc_info=True)
+                continue
             if r.kind is Kind.RAW and r.local_ns <= cut:
                 try:
                     _err, ups = decode_depth(r.payload)

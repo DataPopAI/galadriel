@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.facts import leg_quote
 from agents.settings import Settings
 from engine.exe.session import last_entry_time
 from engine.opt.economics import CostSchedule, round_trip_cost
@@ -58,34 +59,19 @@ def _t(x: str) -> dt.time:
 
 
 def quote_for(view: Mapping[str, Any], side: str, strike: float, now: dt.datetime) -> Quote | None:
-    """The trade-expiry leg ``strike``/``side`` with its freshest quote (data socket first, chain second)."""
+    """The trade-expiry leg ``strike``/``side`` at its freshest price (agents.facts.leg_quote: the option's own
+    book, the data socket or the chain, whichever is newest) with that price's true age — a stale one is
+    returned with its age so check_entry refuses it (STALE_QUOTE), never priced from it."""
     opt = view.get("options") or {}
     for r in opt.get("rows") or []:
         if r.get("type") != side or r.get("strike") is None or abs(float(r["strike"]) - strike) > 1e-6:
             continue
-        sym = str(r.get("symbol") or "")
-        q = (view.get("quotes") or {}).get(sym) or {}
-        src_ts = q.get("ts") if q else opt.get("snapshot_ts")
-        age = None
-        if src_ts:
-            try:
-                age = (now - dt.datetime.fromisoformat(str(src_ts))).total_seconds()
-            except ValueError:
-                age = None
-
-        px = {k: q.get(k) if q.get(k) is not None else r.get(k) for k in ("bid", "ask", "ltp")}
-        bid, ask, ltp = (None if (x := px[k]) is None else float(x) for k in ("bid", "ask", "ltp"))
+        lq = leg_quote(view, r, now)
         delta = None if r.get("delta") is None else float(r["delta"])
-        src = "quote" if q else "chain"
-        # the option's own order book (Prime TBT) when it is exact and at least as fresh: the price an order
-        # would actually meet, and how much rests there
-        dp = (view.get("opt_depth") or {}).get(sym)
-        if dp and dp.get("valid") and dp.get("bid") and dp.get("ask") and dp.get("age_sec") is not None:
-            d_age = float(dp["age_sec"])
-            if age is None or d_age <= max(age, 0.0) + 1.0:
-                return Quote(sym, float(r["strike"]), side, float(dp["bid"]), float(dp["ask"]), ltp, d_age, delta,
-                             int(dp.get("ask_qty5") or 0), "depth")  # fmt: skip
-        return Quote(sym, float(r["strike"]), side, bid, ask, ltp, age, delta, None, src)
+        book = lq["book"]
+        return Quote(str(r.get("symbol") or ""), float(r["strike"]), side, lq["bid"], lq["ask"], lq["ltp"],
+                     lq["age_sec"], delta, None if book is None else int(book.get("ask_qty5") or 0),
+                     str(lq["src"] or "none"))  # fmt: skip
     return None
 
 
@@ -317,6 +303,11 @@ class RiskGuard:
         pos = book.position
         if pos is None or q is None or q.bid is None:
             return None
+        if q.age_sec is None or q.age_sec > self.s.quote_max_age_sec:
+            # no fill and no mark on a stale price (owner 2026-12-07): the guard waits for a live one, flagged
+            pos["price_stale_sec"] = q.age_sec
+            return None
+        pos.pop("price_stale_sec", None)
         pos["mark"] = q.bid
         pos["unrealized"] = round((q.bid - float(pos["entry"])) * int(pos["units"]), 2)
         if now.time() >= _t(self.cfg.exe.HARD_FLAT_TIME):

@@ -103,7 +103,7 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
     fut = _f((view.get("orderbook") or {}).get("last_price")) or _f((view.get("live") or {}).get("price"))
     if fut is None:
         return []
-    quotes = near_atm_quotes(view, 4)
+    quotes = near_atm_quotes(view, 4, now)
     plans: list[dict[str, Any]] = []
     seen: set[str] = set()
     for c in reversed((view.get("strategies") or {}).get("candidates") or []):

@@ -39,7 +39,8 @@ DESK_ROLES: dict[str, str] = {
         "Judge where writers defend (walls), whether OI build-up supports up or down, if premiums are rich or "
         "cheap for a buyer, theta drag, and which strikes are liquid enough (tight spread) to buy. "
         "Where a leg has `book` (its own live order book, top 5 levels): spread_pct, bid_lots5 / ask_lots5 "
-        "(lots resting) and imbalance5 (+ = bids heavier) show who is leaning on that option right now."
+        "(lots resting) and imbalance5 (+ = bids heavier) show who is leaning on that option right now. "
+        "A leg marked stale has no live price (older than 10 s): do not quote or judge its premium."
     ),
     "strategies": (
         "STRATEGIES DESK. Facts: which registered strategies are eligible now, the candidates that fired in the "
@@ -64,7 +65,8 @@ EXEC_SYSTEM = (
     "when Nifty should rise, long PE when it should fall. Lot size 65. PAPER trading.\n"
     "INPUT (JSON): briefs from five desk agents (orderbook, indicators, options, strategies, memory), each with "
     "bias LONG|SHORT|NEUTRAL, conviction 0-1, key_levels, changed, warnings, note (each desk judged its "
-    "code's exact numbers); trade_plans = one ready plan per strategy signal fired in the last 10 minutes, "
+    "code's exact numbers; age_sec = seconds since that desk briefed — weigh an older brief less, price has "
+    "moved since); trade_plans = one ready plan per strategy signal fired in the last 10 minutes, "
     "computed by code "
     "from the strategy registry (side, strike, delta, entry/stop/target premium, invalidation level, time stop, "
     "minimum target, the strategy's own exit_rule, reward_risk, at_level = the key support (CE) / resistance "

@@ -504,5 +504,50 @@ def test_option_depth_summary() -> None:
     assert s is not None
     assert (s["bid"], s["ask"], s["spread"]) == (100.0, 100.1, 0.1)
     assert (s["bid_qty5"], s["ask_qty5"], s["ask_lots5"]) == (3250, 650, 10.0)
-    assert s["valid"] and s["age_sec"] == 1.0
+    assert s["valid"]
+    assert s["age_sec"] == 1.0
     assert s["imbalance5"] == round((3250 - 650) / 3900, 3)
+
+
+def test_no_agent_sees_a_stale_price() -> None:
+    """Owner 2026-12-07: a price older than 10 s is never shown to an agent nor traded on."""
+    from agents.facts import near_atm_quotes
+
+    v = view()
+    v["options"]["snapshot_ts"] = (NOW - dt.timedelta(seconds=40)).isoformat()  # chain 40 s old
+    v["quotes"][SYM]["ts"] = (NOW - dt.timedelta(seconds=25)).isoformat()  # socket quote 25 s old
+    legs = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}
+    ce = legs[(25500, "CE")]
+    assert ce["stale"]
+    assert ce["bid"] is None
+    assert ce["ask"] is None
+    assert ce["price_age_sec"] == 25.0
+    q = quote_for(v, "CE", 25500, NOW)
+    assert q is not None
+    assert q.age_sec == 25.0
+    v["opt_depth"] = {SYM: {"bid": 100.0, "ask": 100.2, "valid": True, "age_sec": 1.0, "ask_qty5": 650}}
+    v["live"]["data_ts"] = NOW.isoformat()
+    ce = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}[(25500, "CE")]
+    assert not ce["stale"]
+    assert ce["price_src"] == "depth"
+    assert ce["book"]["ask"] == 100.2
+
+
+def test_option_books_follow_the_subscription() -> None:
+    """Books of strikes the recorder re-centred away from are dropped (25850–25950 kept 10:02 prices)."""
+    from engine.opt.depth import OptionDepth
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    def snap(sym: str) -> DepthUpdate:
+        return DepthUpdate(sym, True, 1, 0, None, None,
+                           (LevelUpdate("BID", 0, 10000, 65, 1), LevelUpdate("ASK", 0, 10010, 65, 1)))  # fmt: skip
+
+    od = OptionDepth()
+    od.on_meta({"event": "SUBSCRIBED", "detail": "ATM 25900 2026-12-08: NSE:A25900CE, NSE:A25950CE"})
+    od.on_update(snap("NSE:A25900CE"), 1)
+    od.on_update(snap("NSE:A25950CE"), 1)
+    od.on_meta({"event": "SUBSCRIBED", "detail": "ATM 25750 2026-12-08: NSE:A25750CE, NSE:A25800CE"})
+    assert set(od.summaries(2, 65)) == set()  # both old books dropped
+    od.on_update(snap("NSE:A25950CE"), 3)  # a late frame from the closed socket is ignored
+    od.on_update(snap("NSE:A25750CE"), 3)
+    assert set(od.summaries(4, 65)) == {"NSE:A25750CE"}

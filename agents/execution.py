@@ -58,6 +58,14 @@ def validate_decision(reply: Mapping[str, Any], has_position: bool) -> dict[str,
     return d
 
 
+
+def _age_sec(ts: Any, now: dt.datetime) -> float | None:
+    """How old a desk brief is when Execution reads it (each desk re-briefs on its own cycle)."""
+    try:
+        return round((now - dt.datetime.fromisoformat(str(ts))).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
 class ExecutionAgent:
     def __init__(self, gate: LlmGate, s: Settings):
         self.gate, self.s = gate, s
@@ -98,7 +106,8 @@ class ExecutionAgent:
             cands: tuple[Any, ...]) -> dict[str, Any]:  # fmt: skip
         has_pos = ctx.get("position") is not None
         # the desks' judgement only — their raw facts already shaped the briefs, and the plans carry the prices
-        slim = {k: {f: v for f, v in b.items() if f not in {"facts", "desk", "valid"}} for k, b in briefs.items()}
+        slim = {k: {**{f: v for f, v in b.items() if f not in {"facts", "desk", "valid"}},
+                    "age_sec": _age_sec(b.get("ts"), now)} for k, b in briefs.items()}  # fmt: skip
         user = json.dumps({"now": now.isoformat(timespec="seconds"), "trigger": why, **ctx, "briefs": slim},
                           separators=(",", ":"), default=str)  # fmt: skip
         res = self.gate.call("execution", self.s.exec_model, EXEC_SYSTEM, user,

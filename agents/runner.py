@@ -84,6 +84,16 @@ def _hours(cfg: Any) -> tuple[dt.time, dt.time]:
     return a, b
 
 
+
+BRIEF_GRACE_SEC = 180.0  # a brief may lag its brief_every_sec cycle by a slow model call, never more
+
+
+def brief_age(b: Mapping[str, Any], now: dt.datetime) -> float:
+    try:
+        return (now - dt.datetime.fromisoformat(str(b.get("ts")))).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
 class AgentRuntime:
     """Everything except the clock and the files: tests drive ``tick`` and ``think`` directly."""
 
@@ -139,7 +149,7 @@ class AgentRuntime:
             "position": self.book.position,
             "trade_plans": trade_plans(v, self.reg, self.cfg, now),
             "options_near_atm": [{k: q.get(k) for k in ("strike", "type", "bid", "ask", "delta", "book")}
-                                 for q in near_atm_quotes(v, 2) if q.get("ask")],
+                                 for q in near_atm_quotes(v, 2, now) if q.get("ask")],
         }  # fmt: skip
 
     # -- the agent thread ----------------------------------------------------------------------------
@@ -180,6 +190,9 @@ class AgentRuntime:
         if len(briefs) < len(DESKS):
             return
         has_pos = self.book.position is not None
+        old = [d for d, b in briefs.items() if brief_age(b, now) > self.s.brief_every_sec + BRIEF_GRACE_SEC]
+        if old and not has_pos:
+            return  # no entry on a desk view older than its own refresh cycle (owner 2026-12-07: no stale data)
         if not has_pos and failed & {"orderbook", "indicators", "options", "strategies"}:
             return  # no new entry on data that failed its check (an open position stays under its code stop)
         flat_blocked = not has_pos and (

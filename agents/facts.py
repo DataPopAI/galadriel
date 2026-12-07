@@ -11,9 +11,10 @@ import datetime as dt
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["DESKS", "compact", "desk_facts", "five_min_bars", "near_atm_quotes"]
+__all__ = ["DESKS", "PRICE_MAX_AGE_SEC", "compact", "desk_facts", "five_min_bars", "leg_quote", "near_atm_quotes"]
 
 DESKS = ("orderbook", "indicators", "options", "strategies", "memory")
+PRICE_MAX_AGE_SEC = 10.0  # an option price older than this is never shown to an agent (= Settings.quote_max_age_sec)
 
 
 def compact(x: Any, nd: int = 2, max_list: int = 12) -> Any:
@@ -62,10 +63,57 @@ def _one_min(bars: list[Mapping[str, Any]], n: int = 8) -> list[dict[str, Any]]:
     return out
 
 
-def near_atm_quotes(view: Mapping[str, Any], width: int = 3) -> list[dict[str, Any]]:
-    """Trade-expiry CE/PE rows within ``width`` strikes of ATM, chain fields + the data socket's live quote."""
+def _age(ts: Any, now: dt.datetime) -> float | None:
+    try:
+        return (now - dt.datetime.fromisoformat(str(ts))).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def leg_quote(view: Mapping[str, Any], row: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
+    """The freshest price of one option leg, with its source and true age (owner 2026-12-07: no agent and no
+    check may use stale data). Sources: the option's own TBT book (``opt_depth``, only when exact), the data
+    socket's quote, the chain row. Each age is measured to ``now``; the book's age is its age at the view's
+    data time plus the view's own age. The first fresh source in that order wins. ``fresh`` is False
+    when none is within PRICE_MAX_AGE_SEC: callers then show no price (facts) or refuse (risk)."""
+    sym = str(row.get("symbol") or "")
+    cands: list[tuple[str, float, Any, Any, Any, Mapping[str, Any] | None]] = []
+    dp = (view.get("opt_depth") or {}).get(sym)
+    live = view.get("live") or {}
+    view_age = _age(live.get("data_ts") or live.get("ts"), now)
+    ok = bool(dp and dp.get("valid") and dp.get("bid") and dp.get("ask") and dp.get("age_sec") is not None)
+    if dp and ok and view_age is not None:
+        cands.append(("depth", float(dp["age_sec"]) + max(view_age, 0.0), dp["bid"], dp["ask"], None, dp))
+    q = (view.get("quotes") or {}).get(sym) or {}
+    qa = _age(q.get("ts"), now) if q else None
+    if qa is not None:
+        cands.append(("quote", qa, q.get("bid"), q.get("ask"), q.get("ltp"), None))
+    ca = _age((view.get("options") or {}).get("snapshot_ts"), now)
+    if ca is not None:
+        cands.append(("chain", ca, row.get("bid"), row.get("ask"), row.get("ltp"), None))
+    priced = [c for c in cands if c[2] is not None and c[3] is not None]
+    if not priced:
+        return {"src": None, "age_sec": None, "bid": None, "ask": None, "ltp": None, "fresh": False, "book": None}
+    # priority, not newest stamp: the book and the socket push only on change, so a quiet but current price
+    # carries an older stamp than the chain's 3-s poll; each is used only while within PRICE_MAX_AGE_SEC
+    fresh = [c for c in priced if c[1] <= PRICE_MAX_AGE_SEC]
+    best = fresh[0] if fresh else min(priced, key=lambda c: c[1])
+    ltp = best[4] if best[4] is not None else next((c[4] for c in priced if c[4] is not None), None)
+    return {"src": best[0], "age_sec": round(max(best[1], 0.0), 1), "bid": float(best[2]), "ask": float(best[3]),
+            "ltp": ltp, "fresh": best[1] <= PRICE_MAX_AGE_SEC, "book": best[5]}  # fmt: skip
+
+
+def near_atm_quotes(view: Mapping[str, Any], width: int = 3, now: dt.datetime | None = None) -> list[dict[str, Any]]:
+    """Trade-expiry CE/PE rows within ``width`` strikes of ATM: chain fields + the leg's freshest price
+    (``leg_quote``). A price older than PRICE_MAX_AGE_SEC is not shown (bid / ask / ltp null, ``stale``);
+    a book is shown only when it is the option's own live book, exact and fresh."""
     opt = view.get("options") or {}
     rows = opt.get("rows") or []
+    if now is None:
+        try:
+            now = dt.datetime.fromisoformat(str((view.get("live") or {}).get("ts")))
+        except ValueError:
+            return []
     atm = _f((opt.get("desk") or {}).get("atm_strike"))
     strikes = sorted({float(r["strike"]) for r in rows if r.get("strike") is not None})
     if not strikes:
@@ -75,22 +123,22 @@ def near_atm_quotes(view: Mapping[str, Any], width: int = 3) -> list[dict[str, A
         atm = min(strikes, key=lambda s: abs(s - spot))
     i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - atm))
     keep = set(strikes[max(0, i - width) : i + width + 1])
-    quotes = view.get("quotes") or {}
     depth = view.get("opt_depth") or {}
     out = []
     for r in rows:
         if float(r.get("strike") or 0) not in keep:
             continue
         sym = r.get("symbol")
-        q = quotes.get(sym) if sym else None
+        lq = leg_quote(view, r, now)
+        fresh = bool(lq["fresh"])
         dp = depth.get(sym) if sym else None
         book = None
-        if dp:  # the option's own order book (Prime TBT depth): spread and size an entry would meet
-            book = {k: dp.get(k) for k in ("bid", "ask", "spread_pct", "bid_lots5", "ask_lots5", "imbalance5",
-                                           "valid", "age_sec")}  # fmt: skip
-        out.append({"book": book,"strike": r["strike"], "type": r.get("type"), "symbol": sym,
-                    "ltp": (q or {}).get("ltp", r.get("ltp")), "bid": (q or {}).get("bid", r.get("bid")),
-                    "ask": (q or {}).get("ask", r.get("ask")), "oi": r.get("oi"), "oi_change": r.get("oi_change"),
+        if fresh and dp and dp.get("valid"):  # the option's own order book (Prime TBT depth), live only
+            book = {k: dp.get(k) for k in ("bid", "ask", "spread_pct", "bid_lots5", "ask_lots5", "imbalance5")}
+        out.append({"book": book, "strike": r["strike"], "type": r.get("type"), "symbol": sym,
+                    "ltp": lq["ltp"] if fresh else None, "bid": lq["bid"] if fresh else None,
+                    "ask": lq["ask"] if fresh else None, "price_src": lq["src"], "price_age_sec": lq["age_sec"],
+                    "stale": not fresh, "oi": r.get("oi"), "oi_change": r.get("oi_change"),
                     "iv": r.get("iv"), "delta": r.get("delta"), "theta": r.get("theta")})  # fmt: skip
     return out
 
@@ -142,7 +190,7 @@ def _indicators(v: Mapping[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def _options(v: Mapping[str, Any]) -> dict[str, Any]:
+def _options(v: Mapping[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
     o = v.get("options") or {}
     d = o.get("desk") or {}
     return {
@@ -151,7 +199,7 @@ def _options(v: Mapping[str, Any]) -> dict[str, Any]:
         "pcr_oi": d.get("pcr_oi"), "pcr_vol": d.get("pcr_vol"), "pcr_change": d.get("pcr_change"),
         "max_pain": d.get("max_pain"), "gamma": d.get("gamma"), "oi_walls": d.get("oi_walls"),
         "iv_walls": d.get("iv_walls"), "straddle_em": d.get("straddle_em"), "writers": d.get("writers"),
-        "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v, 2),
+        "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v, 2, now),
     }  # fmt: skip
 
 
@@ -181,7 +229,7 @@ def desk_facts(
     elif desk == "indicators":
         f = _indicators(view)
     elif desk == "options":
-        f = _options(view)
+        f = _options(view, now)
     elif desk == "strategies":
         f = _strategies(view, now)
     elif desk == "memory":

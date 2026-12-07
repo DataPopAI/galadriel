@@ -10,6 +10,7 @@ units (contracts × lot size), exactly as the futures book.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -19,15 +20,29 @@ __all__ = ["OPTION_TICK", "TOP_LEVELS", "OptionDepth"]
 
 OPTION_TICK = 0.05  # NSE index option tick
 TOP_LEVELS = 5  # levels each side summarised: an order larger than these would walk the book
+_TICKER = re.compile(r"NSE:[A-Z0-9]+")
 
 
 class OptionDepth:
     def __init__(self, tick: float = OPTION_TICK) -> None:
         self.tick = tick
         self.books: dict[str, Book] = {}
+        self.active: set[str] | None = None  # the recorder's current subscription (None: not yet announced)
+
+    def on_meta(self, obj: Any) -> None:
+        """The recorder's ``SUBSCRIBED`` event on ``tbt_opt``: only these tickers stream from now on. Books of
+        strikes no longer subscribed stop updating — they are dropped, never shown or traded on (2026-12-07:
+        25850–25950 kept their 10:02 prices after the re-centre)."""
+        if not isinstance(obj, dict) or obj.get("event") != "SUBSCRIBED":
+            return
+        self.active = set(_TICKER.findall(str(obj.get("detail") or "")))
+        for sym in [k for k in self.books if k not in self.active]:
+            del self.books[sym]
 
     def on_update(self, u: Any, local_ns: int) -> None:
         """One ``DepthUpdate`` (engine.plumbing.tbt_decode) for any option ticker."""
+        if self.active is not None and u.ticker not in self.active:
+            return  # a frame from a socket already re-centred away
         b = self.books.get(u.ticker)
         if b is None:
             b = self.books[u.ticker] = Book(u.ticker, self.tick)

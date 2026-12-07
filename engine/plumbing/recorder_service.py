@@ -233,8 +233,6 @@ class RecorderService:
             rec.socket_token, master, trade_exp, n_tbt_opt, float(self.cfg.system.TBT_OPTION_RECENTER_SEC),
             lambda a, b, r: recorder.raw("tbt_opt", a, b, r), event("tbt_opt"),
         )  # fmt: skip
-        if ref is not None:
-            optd.ensure(ref, time.monotonic())
         order = OrderFeed(
             rec.socket_token, lambda a, b, m: recorder.json("order", a, b, m), event("order"), self.log_dir
         )
@@ -458,7 +456,7 @@ class OptionDepthFeeds:
         self.feeds: list[TbtFeed] = []
         self.center: float | None = None
         self.tickers: list[str] = []
-        self.last_change = -1e18
+        self.last_change = -1e18  # the first centre waits for the spot LTP (ATM is a spot strike)
         self.recenters = 0
 
     def pick(self, price: float) -> tuple[float, list[str], list[str]]:
@@ -481,6 +479,9 @@ class OptionDepthFeeds:
             return
         for f in self.feeds:
             _bounded_stop(f, STOP_TIMEOUT_SEC)
+        # announced before the sockets open: the live view keeps only these books, and must not drop the
+        # snapshot that is each new socket's first frame
+        self.on_event("SUBSCRIBED", f"ATM {atm:g} {self.expiry}: {', '.join(ce + pe)}")
         self.feeds = [
             TbtFeed(self.token, syms, self.on_raw, self.on_event, channel=ch)
             for ch, syms in (("2", ce), ("3", pe))
@@ -490,7 +491,6 @@ class OptionDepthFeeds:
             f.start()
         self.center, self.tickers, self.last_change = atm, ce + pe, now_m
         self.recenters += 1
-        self.on_event("SUBSCRIBED", f"ATM {atm:g} {self.expiry}: {', '.join(self.tickers)}")
 
     def heal(self, now_m: float, silent_max: float) -> None:
         for f in self.feeds:
