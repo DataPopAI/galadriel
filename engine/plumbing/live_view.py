@@ -66,7 +66,6 @@ CLOSE_GRACE_MIN = 15
 WAIT_SEC = 5.0
 MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
-LEAD_MAX_NS = 5_000_000_000  # read a stream no further than this ahead of the other (see poll)
 CATCHUP_FRAMES = 2000  # while catching up after a restart (no view is built then): read faster
 STATE_HOLD_SEC = 30  # a data-state change is printed once it has held this long (no flicker)
 STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
@@ -218,7 +217,6 @@ class LiveView:
         self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
-        self.backlog: dict[str, bool] = {}  # the stream's last read was a full batch: it has unread frames
         self.max_frames = MAX_FRAMES
         self.seq = 0
         # option quotes from the data socket (symbol → ltp / bid / ask / age): PAPER fills and code stops read
@@ -361,29 +359,13 @@ class LiveView:
         """Read what has been flushed, process everything up to the holdback watermark. Returns records fed."""
         cut = self.close_ns + CLOSE_SLACK_NS  # after the close nothing reaches the desks or the charts
         for s in ("tbt", "data"):
-            o = "data" if s == "tbt" else "tbt"
-            other = self.seen_ns[o]
-            if other and self.backlog.get(o) and self.seen_ns[s] > other + LEAD_MAX_NS:
-                # this stream is already far ahead of the other: its frames would only pile up in ``pending``
-                # (re-sorted every poll) until the other catches up. 2026-12-07: with 164 data-socket symbols
-                # (Prime) the sparse TBT stream ran ahead by thousands of frames per poll, each poll took > 45 s
-                # during a catch-up and the watchdog restarted the view before it could finish
-                continue
-            got = self.tails[s].poll(self.max_frames)
-            self.backlog[s] = self.max_frames is not None and len(got) >= self.max_frames  # more unread frames
-            for r in got:
+            for r in self.tails[s].poll(self.max_frames):
                 if r.local_ns > cut:
                     continue
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
         for r in self.tails["tbt_opt"].poll(self.max_frames):
-            if r.kind is Kind.META:
-                try:
-                    self.optdepth.on_meta(r.json())
-                except ValueError:
-                    log.debug("tbt_opt meta not decoded", exc_info=True)
-                continue
             if r.kind is Kind.RAW and r.local_ns <= cut:
                 try:
                     _err, ups = decode_depth(r.payload)
