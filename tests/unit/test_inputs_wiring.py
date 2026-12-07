@@ -35,3 +35,19 @@ def test_adx_smile_profile_and_event_now_published() -> None:
     assert x["smile_unfit"] is True
     assert x["macro_event_within_15min"] is True
     assert x["profile_quality_low"] is True
+
+
+def test_exchange_candles_correct_the_print_built_bar() -> None:
+    """Owner 2026-12-07 15:30: print-built bars miss trades between conflated pushes; the exchange's candle
+    replaces the last bar's OHLC and widens the session extremes, delta / volume stay from the prints."""
+    asm = InputAssembler(1, dt.time(9, 15), dt.time(15, 30))
+    m = 60 * 10**9
+    asm.on_bar({"open": 100.0, "high": 104.0, "low": 99.0, "close": 103.0, "delta": 5.0, "volume": 10.0, "ts": 0},
+               None, None)  # fmt: skip
+    asm.on_bar({"open": 103.0, "high": 106.0, "low": 102.0, "close": 105.0, "delta": 8.0, "volume": 20.0, "ts": m},
+               None, None)  # fmt: skip
+    asm.amend({0: (100.0, 108.0, 99.0, 103.0, 12.0), m: (103.0, 107.0, 101.0, 106.5, 21.0)})
+    assert asm.prior_high == 108.0  # the earlier bar really traded 108
+    assert asm.last_bar is not None
+    assert (asm.last_bar["high"], asm.last_bar["close"], asm.last_bar["delta"]) == (107.0, 106.5, 8.0)
+    assert asm.session_high == 108.0

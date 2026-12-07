@@ -13,7 +13,7 @@ gap is visible rather than silent.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,6 +64,8 @@ class InputAssembler:
     last_bar_vol_pctile: float | None = None
     va: _VaAcceptance = field(default_factory=_VaAcceptance)
     last_bar: dict[str, Any] | None = None
+    last_bar_ts: int | None = None
+    _amended: set[int] = field(default_factory=set)
     prior_high: float | None = None
     prior_low: float | None = None
     session_high: float | None = None
@@ -81,7 +83,8 @@ class InputAssembler:
         self.bar_vol = Dist("bar_volume", self.min_n)
 
     def on_bar(self, bar: Mapping[str, Any], vah: float | None, val: float | None) -> None:
-        """A completed 1-minute bar: OHLC, delta, volume (prices in points)."""
+        """A completed 1-minute bar: OHLC, delta, volume (prices in points); ``ts`` = bar-open ns (optional)."""
+        self.last_bar_ts = None if bar.get("ts") is None else int(bar["ts"])
         self.prior_high, self.prior_low = self.session_high, self.session_low
         h, lo = float(bar["high"]), float(bar["low"])
         self.session_high = h if self.session_high is None else max(self.session_high, h)
@@ -93,6 +96,29 @@ class InputAssembler:
         if self.adx is not None:  # Options §5.7: Wilder ADX on 1-minute bars
             self.adx.update(h, lo, float(bar["close"]))
         self.last_bar = dict(bar)
+
+    def amend(self, xc: Mapping[int, Sequence[float]]) -> None:
+        """Exchange 1-minute candles (open, high, low, close, volume by bar-open ns) replace the print-built OHLC.
+
+        Print-built bars miss the trades between conflated pushes (2026-12-03: 131 of 385 opens, up to 24 pts),
+        so the last bar's OHLC and the session extremes are corrected from the exchange's own candle as soon as
+        it is recorded (~4 s after the minute). Delta and volume stay from the prints (their ratio is the
+        aggressor share). Owner 2026-12-07 15:30: triggers judged the 14:47-14:48 surge bars on print OHLC."""
+        lb, ts = self.last_bar, self.last_bar_ts
+        if lb is None or ts is None:
+            return
+        for t, row in xc.items():
+            if t in self._amended or t > ts:
+                continue
+            h, lo = float(row[1]), float(row[2])
+            if t < ts:  # an earlier bar: it can only widen the extremes before the last bar
+                self.prior_high = h if self.prior_high is None else max(self.prior_high, h)
+                self.prior_low = lo if self.prior_low is None else min(self.prior_low, lo)
+            else:
+                lb.update(open=float(row[0]), high=h, low=lo, close=float(row[3]))
+            self.session_high = h if self.session_high is None else max(self.session_high, h)
+            self.session_low = lo if self.session_low is None else min(self.session_low, lo)
+            self._amended.add(t)
 
     def observe(self, ob: Mapping[str, Any] | None) -> None:
         """Feed the session distributions from one published Orderbook snapshot."""

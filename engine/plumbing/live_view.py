@@ -257,7 +257,8 @@ class LiveView:
         t = self.ob.tick
         p = (self.last_ind.get("profile") or {}).get("session") or {}
         self.asm.on_bar({"open": b.open * t, "high": b.high * t, "low": b.low * t, "close": b.close * t,
-                         "delta": b.delta, "volume": b.volume}, p.get("vah"), p.get("val"))  # fmt: skip
+                         "delta": b.delta, "volume": b.volume, "ts": b.bar_ts}, p.get("vah"), p.get("val"))  # fmt: skip
+        self.asm.amend(self.xc)  # the exchange's own candle, if it is already recorded
 
     def _derived(self, now_ns: int) -> dict[str, Any]:
         """The inputs built from the desks' state (engine/strat/derived.py): new closed bars first."""
@@ -436,6 +437,7 @@ class LiveView:
         for r in self.tails["candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 self.xc.update(exchange_candles([r.json()]))
+                self.asm.amend(self.xc)  # correct the last bar's OHLC and the session extremes (inputs.amend)
         for r in self.tails["chain"].poll(self.max_frames if len(self.pending) <= PENDING_MAX else 1):
             if r.kind is Kind.JSON and r.local_ns <= cut:
                 self.seq += 1
