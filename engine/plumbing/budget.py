@@ -184,6 +184,7 @@ class ApiBudget:
         self._waiting: dict[Category, dict[Priority, int]] = {c: {} for c in limits}
         self.sent: dict[Category, int] = dict.fromkeys(limits, 0)
         self.refused: dict[Category, int] = dict.fromkeys(limits, 0)
+        self.refused_by_prio: dict[Priority, int] = dict.fromkeys(Priority, 0)  # attempts, incl. retries
         for c in limits:
             self._windows[c] = {name: _Window(span, getattr(self._base[c], name)) for name, span in _WINDOWS}
 
@@ -201,10 +202,10 @@ class ApiBudget:
     def try_acquire(self, cat: Category, prio: Priority, now: float) -> bool:
         """Take a slot now, or refuse. A refused request must not be sent."""
         if self._protective_only and prio is not Priority.PROTECTIVE:
-            self.refused[cat] += 1
+            self._refuse(cat, prio)
             return False
         if any(n > 0 for p, n in self._waiting[cat].items() if p < prio):
-            self.refused[cat] += 1
+            self._refuse(cat, prio)
             return False
         wins = self._windows[cat]
         for name, w in wins.items():
@@ -212,19 +213,35 @@ class ApiBudget:
                 continue  # the shared calendar-day ledger is authoritative
             w.prune(now)
             if len(w.stamps) >= self._cap(cat, name, prio):
-                self.refused[cat] += 1
+                self._refuse(cat, prio)
                 return False
         if self._ledger is not None:
             cap = self._day_cap[cat]
             if prio is Priority.HISTORY and self._reserve is not None:
                 cap = max(0, cap - self._reserve())
             if not self._ledger.take(cat, cap):
-                self.refused[cat] += 1
+                self._refuse(cat, prio)
                 return False
         for w in wins.values():
             w.stamps.append(now)
         self.sent[cat] += 1
         return True
+
+    def _refuse(self, cat: Category, prio: Priority) -> None:
+        self.refused[cat] += 1
+        self.refused_by_prio[prio] += 1
+
+    def health(self, cat: Category, now: float) -> dict[str, int | None]:
+        """IT desk: this minute's use against the cap and today's against the day cap (shared ledger)."""
+        w = self._windows[cat]["per_min"]
+        return {
+            "min_used": w.cap - w.room(now),
+            "min_cap": w.cap,
+            "day_used": None if self._ledger is None else self._ledger.count(cat),
+            "day_cap": self._day_cap[cat],
+            "refused_history": self.refused_by_prio[Priority.HISTORY] + self.refused_by_prio[Priority.QUOTES],
+            "refused_chain": self.refused_by_prio[Priority.CHAIN],
+        }
 
     def wait_hint(self, cat: Category, prio: Priority, now: float) -> float:
         """Seconds until a slot could open for this priority (0 if one is free now)."""

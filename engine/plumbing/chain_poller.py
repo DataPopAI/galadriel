@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -62,10 +63,16 @@ class ChainPoller:
     stats: dict[str, int] = field(default_factory=lambda: {"sent": 0, "skipped_budget": 0, "errors": 0})
     stopped: str | None = None
     primary_symbols: list[str] = field(default_factory=list)  # legs of the first primary chain (OI backfill)
+    skip_times: deque[float] = field(default_factory=lambda: deque(maxlen=500))  # monotonic, budget skips
+
+    def skipped_recent(self, now_mono: float, span: float = 300.0) -> int:
+        """Polls skipped for want of a budget slot in the last ``span`` seconds (IT desk health)."""
+        return sum(1 for t in self.skip_times if t > now_mono - span)
 
     def _call(self, epoch: str | None, now_mono: float, role: str = "primary") -> Mapping[str, Any] | None:
         if not self.budget.try_acquire(Category.DATA, Priority.CHAIN, now_mono):
             self.stats["skipped_budget"] += 1
+            self.skip_times.append(now_mono)
             return None
         resp = self.fetch(epoch)
         self.stats["sent"] += 1

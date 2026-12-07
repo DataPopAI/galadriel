@@ -15,9 +15,39 @@ interface Health {
   order?: { connected: boolean; msgs: number };
   gaps_open?: Record<string, boolean>;
   clock?: { drift_ms: number | null; state: string };
-  budget?: { sent: number; refused: number };
+  budget?: {
+    sent: number;
+    refused: number;
+    min_used?: number;
+    min_cap?: number;
+    day_used?: number | null;
+    day_cap?: number;
+    refused_history?: number;
+    refused_chain?: number;
+    chain_skipped_5m?: number | null;
+    rate_limit_breaches?: number;
+  };
   chain?: { sent: number; skipped_budget: number; errors: number } | null;
 }
+type Budget = NonNullable<Health["budget"]>;
+
+/** Red only when it hurts: a chain poll skipped for want of a slot in the last 5 min, or a Fyers
+ * rate-limit hit. History / quote requests waiting their turn (the counter counts every retry) is normal. */
+function budgetOk(b: Budget): boolean {
+  if (b.chain_skipped_5m === undefined) return b.refused === 0; // recorder not yet on the new build
+  return (b.chain_skipped_5m ?? 0) === 0 && (b.rate_limit_breaches ?? 0) === 0;
+}
+
+function budgetText(b: Budget): string {
+  if (b.chain_skipped_5m === undefined)
+    return `${String(b.sent)} sent · ${String(b.refused)} refused today`;
+  const day =
+    b.day_used !== null && b.day_used !== undefined
+      ? `${b.day_used.toLocaleString("en-IN")} / ${(b.day_cap ?? 0).toLocaleString("en-IN")} today`
+      : `${String(b.sent)} sent`;
+  return `${day} · this minute ${String(b.min_used ?? 0)} / ${String(b.min_cap ?? 0)} · chain skipped (5 min) ${String(b.chain_skipped_5m ?? 0)} · rate-limit hits ${String(b.rate_limit_breaches ?? 0)} · history waits ${String(b.refused_history ?? 0)}`;
+}
+
 interface It {
   recorder_health: Health | null;
   live_view: {
@@ -140,10 +170,11 @@ export function ItDeskPage({
     ],
     [
       "Data API budget",
-      h?.budget ? h.budget.refused === 0 : null,
+      h?.budget ? budgetOk(h.budget) : null,
+      h?.budget ? budgetText(h.budget) : "—",
       h?.budget
-        ? `${String(h.budget.sent)} sent · ${String(h.budget.refused)} refused today`
-        : "—",
+        ? (h.budget.refused_history ?? 0) > 0 && budgetOk(h.budget)
+        : false,
     ],
     ["Gateway stream", connected, connected ? "live" : "reconnecting"],
     [

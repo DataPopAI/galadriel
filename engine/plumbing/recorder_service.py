@@ -349,7 +349,13 @@ class RecorderService:
                 "feed_latency_ms": self.clock_sync.feed_latency_ms,
                 "state": self.clock_sync.state().value,
             },
-            "budget": {"sent": self.budget.sent[Category.DATA], "refused": self.budget.refused[Category.DATA]},
+            "budget": {
+                "sent": self.budget.sent[Category.DATA],
+                "refused": self.budget.refused[Category.DATA],
+                **self.budget.health(Category.DATA, time.monotonic()),
+                "chain_skipped_5m": None if self.poller is None else self.poller.skipped_recent(time.monotonic()),
+                "rate_limit_breaches": self.guard.breaches,
+            },
             "chain": None if self.poller is None else dict(self.poller.stats),
             "candles": None if self.candles is None else dict(self.candles.stats),
         }
