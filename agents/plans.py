@@ -133,8 +133,9 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         stop_pts = (fut - invalid) * up
         tgt = ep["target_price"]
         tgt_pts = max(min_t, (float(tgt) - fut) * up) if tgt is not None else min_t
-        if "1.5 * stop" in str(ot.get("target_rule") or ""):  # knowledge setups: max(15, 1.5 × stop distance)
-            tgt_pts = max(tgt_pts, 1.5 * stop_pts)
+        # every plan aims for at least risk.MIN_RR × its stop distance (owner 2026-12-07: 1:2 minimum; the
+        # knowledge setups' own rule was max(15, 1.5 × stop distance))
+        tgt_pts = max(tgt_pts, float(cfg.risk.MIN_RR) * stop_pts)
         plan: dict[str, Any] = {
             "strategy": sid, "name": e.raw.get("name"), "side": side, "signal_ts": c["ts"], "age_sec": int(age),
             "signal_price": cand.signal_price, "nifty_fut": fut, "level_price": level,

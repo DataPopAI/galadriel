@@ -219,7 +219,7 @@ def test_entry_must_follow_a_strategy_plan(tmp_path: Path) -> None:
     r = g.check_entry({**d, "strike": 25550}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
     assert r.reason == "STRIKE_NOT_PLAN_STRIKE"
     r = g.check_entry({**d, "target_premium": 105.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
-    assert r.reason == "RR_BELOW_MIN"  # (105 − 101) / (101 − 93.5) = 0.53 < risk.MIN_RR 1.5
+    assert r.reason == "RR_BELOW_MIN"  # (105 − 101) / (101 − 93.5) = 0.53 < risk.MIN_RR 2
     r = g.check_entry({**d, "stop_premium": 85.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
     assert r.reason == "STOP_WIDER_THAN_PLAN"
     assert g.check_entry({**d, "stop_premium": 95.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan).ok
@@ -476,7 +476,7 @@ def test_option_book_sets_price_and_caps_size(tmp_path: Path) -> None:
     rt = runtime(tmp_path)
     g = RiskGuard(CFG, Settings(require_strategy_plan=False), 65)
     d = {"action": "ENTER", "strategy": "sweep_reversal", "side": "CE", "strike": 25500, "stop_premium": 80.0,
-         "target_premium": 140.0, "confidence": 0.7, "lots": None}  # fmt: skip
+         "target_premium": 145.0, "confidence": 0.7, "lots": None}  # fmt: skip
     v = view()
     v["opt_depth"] = {SYM: {"bid": 100.5, "ask": 100.9, "valid": True, "age_sec": 0.4, "ask_qty5": 130}}
     q = quote_for(v, "CE", 25500, NOW)

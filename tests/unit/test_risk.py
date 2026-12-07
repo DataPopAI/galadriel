@@ -19,8 +19,16 @@ from shared.config import startup
 
 OWNER = startup()  # config in force: owner AFFORD sizing, 15% daily, ₹50,000 paper capital
 # The spec's own defaults (RISK §11) — the §12 acceptance tests are written against these.
-_SPEC = {"SIZING_POLICY": "SPEC", "DAILY_LOSS_PCT": 0.04, "WEEKLY_LOSS_PCT": 0.08, "MONTHLY_LOSS_PCT": 0.12,
-         "CASH_BUFFER_PCT": 0.2, "HARD_RISK_CAP_PCT": 0.03, "RISK_OVERRIDE_ACK": False}  # fmt: skip
+_SPEC = {
+    "SIZING_POLICY": "SPEC",
+    "DAILY_LOSS_PCT": 0.04,
+    "WEEKLY_LOSS_PCT": 0.08,
+    "MONTHLY_LOSS_PCT": 0.12,
+    "CASH_BUFFER_PCT": 0.2,
+    "HARD_RISK_CAP_PCT": 0.03,
+    "RISK_OVERRIDE_ACK": False,
+    "MIN_RR": 1.5,
+}  # fmt: skip  (RISK §11's 1.5; the owner runs 2.0 from 2026-12-07)
 CFG = SimpleNamespace(risk=OWNER.risk.model_copy(update=_SPEC), exe=OWNER.exe)
 T = dt.time
 
@@ -524,7 +532,7 @@ def test_afford_end_to_end_clearance() -> None:
     cap = lg.ledger_capital("PAPER", 0.18, None, None, OWNER.risk).capital
     assert cap is not None
     st = c.DeskState({"PAPER": lg.Ledger.seed("PAPER", cap)})
-    r = req(risk_per_lot=900.0, round_trip_cost_per_lot=60.0)
+    r = req(risk_per_lot=900.0, round_trip_cost_per_lot=60.0, rr=2.2)  # net of costs ≥ the owner's 1:2
     resp = c.clearance_respond(r, st, ctx(), OWNER)
     # the Execution §6.2C.3 net-delta cap binds: 1σ over 40 min (~64 pts at IV 12%) on 5 ATM lots would lose
     # ~₹10,300, more than the ₹7,500 daily limit — so 3 lots
