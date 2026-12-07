@@ -133,7 +133,9 @@ def near_atm_quotes(view: Mapping[str, Any], width: int = 3, now: dt.datetime | 
         fresh = bool(lq["fresh"])
         dp = depth.get(sym) if sym else None
         book = None
-        if fresh and dp and dp.get("valid"):  # the option's own order book (Prime TBT depth), live only
+        dp_age = _f((dp or {}).get("age_sec"))
+        if fresh and dp and dp.get("valid") and dp_age is not None and dp_age <= PRICE_MAX_AGE_SEC:
+            # the option's own order book (Prime TBT depth), only while it is itself live
             book = {k: dp.get(k) for k in ("bid", "ask", "spread_pct", "bid_lots5", "ask_lots5", "imbalance5")}
         out.append({"book": book, "strike": r["strike"], "type": r.get("type"), "symbol": sym,
                     "ltp": lq["ltp"] if fresh else None, "bid": lq["bid"] if fresh else None,

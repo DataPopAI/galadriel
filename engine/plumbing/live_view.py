@@ -66,6 +66,8 @@ CLOSE_GRACE_MIN = 15
 WAIT_SEC = 5.0
 MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
+POLL_BUDGET_SEC = 2.0  # one poll processes at most this long, then the run loop writes the status
+PENDING_MAX = 20000  # queued records beyond which only the lagging stream is read
 CATCHUP_FRAMES = 2000  # while catching up after a restart (no view is built then): read faster
 STATE_HOLD_SEC = 30  # a data-state change is printed once it has held this long (no flicker)
 STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
@@ -358,7 +360,12 @@ class LiveView:
     def poll(self) -> int:
         """Read what has been flushed, process everything up to the holdback watermark. Returns records fed."""
         cut = self.close_ns + CLOSE_SLACK_NS  # after the close nothing reaches the desks or the charts
-        for s in ("tbt", "data"):
+        streams: tuple[str, ...] = ("tbt", "data")
+        if len(self.pending) > PENDING_MAX:
+            # enough queued: read only the stream that holds the watermark back, so the queue drains instead
+            # of growing (and being re-sorted) every poll
+            streams = (min(streams, key=lambda x: self.seen_ns[x]),)
+        for s in streams:
             for r in self.tails[s].poll(self.max_frames):
                 if r.local_ns > cut:
                     continue
@@ -380,7 +387,7 @@ class LiveView:
         for r in self.tails["candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 self.xc.update(exchange_candles([r.json()]))
-        for r in self.tails["chain"].poll(self.max_frames):
+        for r in self.tails["chain"].poll(self.max_frames if len(self.pending) <= PENDING_MAX else 1):
             if r.kind is Kind.JSON and r.local_ns <= cut:
                 self.seq += 1
                 self.pending.append((r.local_ns, "chain", self.seq, r))
@@ -391,8 +398,15 @@ class LiveView:
         self.pending.sort(key=lambda x: (x[0], x[1], x[2]))
         k = bisect.bisect_right([p[0] for p in self.pending], mark)
         batch, self.pending = self.pending[:k], self.pending[k:]
-        for ns, s, _, r in batch:
+        t0 = time.monotonic()
+        for i, (ns, s, _, r) in enumerate(batch):
             self._feed(s, r, ns)
+            if i % 256 == 255 and time.monotonic() - t0 > POLL_BUDGET_SEC:
+                # a long catch-up yields so the status file keeps being written (the watchdog restarts a view
+                # whose status is > 45 s old: 2026-12-07 10:21-10:33, Prime's 164-symbol data socket made one
+                # poll of the morning take longer than that, and the view was restarted before it caught up)
+                self.pending = batch[i + 1 :] + self.pending
+                return i + 1
         return len(batch)
 
     def _feed(self, stream: str, rec: Record, ns: int) -> None:
