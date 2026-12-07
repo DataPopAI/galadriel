@@ -673,3 +673,19 @@ def test_price_action_counts_as_independent_confirmation() -> None:
     v["ind_live"]["vwap"]["slope"] = 0.4
     (p,) = trade_plans(v, reg, CFG, NOW)
     assert any(str(x).startswith("price action: VWAP, move and structure up") for x in p["evidence"])
+
+
+def test_a_trap_reversal_needs_a_major_level() -> None:
+    """Owner 2026-12-07 18:39: traps happen at every price; a reversal trades only on an important level."""
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    v = view()
+    v["key_levels"][0]["score"] = 2.0  # a minor support (e.g. a swing zone / today's own low)
+    (p,) = trade_plans(v, reg, CFG, NOW)
+    assert p["blocked"] == "NOT_AT_KEY_LEVEL"
+    assert "score 2.0 < 3" in p["minor_level"]
+    v["key_levels"][0]["score"] = 3.0  # previous-day low
+    (q,) = trade_plans(v, reg, CFG, NOW)
+    assert q.get("blocked") != "NOT_AT_KEY_LEVEL"

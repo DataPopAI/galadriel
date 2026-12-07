@@ -171,4 +171,6 @@ def test_the_regime_label_yields_to_a_one_sided_read() -> None:
     assert regime_block("REVERSAL", "CE", "IMBALANCE_DOWN", read=0.65) == "REGIME_TREND_DOWN_NO_CE"
     assert regime_block("REVERSAL", "PE", "BALANCE", vwap_z=1.0, read=0.7) == "AGAINST_ONE_SIDED_MARKET"
     assert regime_block("REVERSAL", "PE", "BALANCE", vwap_z=2.5, read=0.7) is None  # stretched: may fade
-    assert regime_block("REVERSAL", "PE", "BALANCE", vwap_z=1.0, read=0.3) is None
+    assert regime_block("REVERSAL", "PE", "BALANCE", vwap_z=1.0, read=0.3) is None  # mildly against: allowed
+    # owner 2026-12-07 18:39: a reversal against a short-term trend (read -0.45) is refused from 0.4
+    assert regime_block("REVERSAL", "CE", "BALANCE", vwap_z=-1.0, read=-0.45) == "AGAINST_ONE_SIDED_MARKET"

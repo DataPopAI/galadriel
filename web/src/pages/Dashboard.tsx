@@ -435,7 +435,7 @@ export function Dashboard({
             ) : (
               // newest lines only, so the panel never needs a scrollbar; the full event log is on the
               // Journal and IT Desk pages
-              lines.slice(-12).map((l, i) => (
+              lines.slice(-40).map((l, i) => (
                 <div
                   key={`${l.ts}-${String(i)}`}
                   className={`t-line ${(l.severity ?? "INFO").toLowerCase()}`}

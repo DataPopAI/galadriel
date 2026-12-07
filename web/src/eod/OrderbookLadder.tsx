@@ -8,11 +8,11 @@ import type { Eod, ObRow } from "./useEod";
  * Static rows   ROWS_PER_SIDE (11) 5-pt rows above and below an anchor. The anchor moves only when the last
  *               price enters the outer RECENTER_EDGE_PCT (20 %) of the ladder, or on Center — the ladder never
  *               scrolls with price; candles move, the ladder does not (§10).
- * Bars          bids grow left, asks grow right from the price column; resting lots in the side colour, the
- *               pulled (cancelled, *estimated*) lots of the row window in yellow in the same bar; √ scale
- *               against the largest visible row (switchable to linear / log). Lots label at the outer end.
- *               ♛ inside the bar when the probable-iceberg score ≥ ICE_CONF_MIN; a gold bubble on the pulled
- *               segment sized by pulled lots.
+ * Bars          bids grow left, asks grow right from the price column: the RESTING lots in the side colour,
+ *               √ scale against the largest visible resting row (switchable to linear / log). Pulled
+ *               (cancelled, *estimated*) lots of the row window are a thin yellow strip under the bar on their
+ *               own scale, with a gold bubble sized by pulled lots (owner 2026-12-07: pulled lots, many times
+ *               the resting size, filled every bar). ♛ inside the bar when the iceberg score ≥ ICE_CONF_MIN.
  * Tag columns   Big Buyers / Big Sellers · "N sold" (bid rows) / "N bought" (ask rows) in lots executed over
  *               the row window · "N pulled" (orders, from the feed's order count; estimated).
  * Markers       last-price band and arrow; POC / VAH / VAL accent dots; buy / sell magnet dots; stacked-
@@ -283,8 +283,10 @@ export function OrderbookLadder({
   const vis = prices
     .flatMap((p) => [get("BID", p), get("ASK", p)])
     .filter((r): r is ObRow => r !== undefined);
-  const tot = (r: ObRow | undefined): number =>
-    r ? r.resting_lots + (r.cancelled_lots ?? 0) : 0;
+  // owner 2026-12-07: the bars are the RESTING book (buyers / sellers waiting), scaled on resting lots only.
+  // Pulled lots over the row window are usually many times the resting size on Nifty, so drawing them in the
+  // same bar filled every row with pulled orders and hid the book; they are a thin strip of their own now.
+  const tot = (r: ObRow | undefined): number => (r ? r.resting_lots : 0);
   const vmax = Math.max(1, ...vis.map(tot));
   const sc = (q: number): number => {
     if (q <= 0) return 0;
@@ -311,9 +313,8 @@ export function OrderbookLadder({
     if (!r) return <div className={`lb ${side === "BID" ? "bid" : "ask"}`} />;
     const rest = r.resting_lots;
     const pull = r.cancelled_lots ?? 0;
-    const wAll = sc(rest + pull) * 100;
-    const wRest = rest + pull > 0 ? (wAll * rest) / (rest + pull) : 0;
-    const wPull = wAll - wRest;
+    const wRest = sc(rest) * 100;
+    const wPull = pull > 0 ? Math.sqrt(pull / pulledMax) * 100 : 0;
     const ice = r.iceberg_score !== null && r.iceberg_score >= iceMin;
     const bub = pull > 0 ? 6 + 12 * Math.sqrt(pull / pulledMax) : 0;
     const tip = [
@@ -332,23 +333,19 @@ export function OrderbookLadder({
       .join("\n");
     return (
       <div className={`lb ${side === "BID" ? "bid" : "ask"}`} title={tip}>
-        <div className="lb-fill" style={{ width: `${String(wAll)}%` }}>
-          {/* outer → inner: the pulled segment sits at the outer end, resting next to the price column */}
-          <span
-            className="seg pull"
-            style={{ width: `${String(wAll > 0 ? (wPull / wAll) * 100 : 0)}%` }}
-          >
+        <div className="lb-fill" style={{ width: `${String(wRest)}%` }}>
+          <span className="seg rest" style={{ width: "100%" }}>
+            {ice ? <i className="crown">♛</i> : null}
+          </span>
+        </div>
+        {/* pulled (cancelled, estimated) over the row window: a thin strip on its own scale, with its bubble */}
+        {wPull > 0 ? (
+          <span className="lb-pull" style={{ width: `${String(wPull)}%` }}>
             {bub > 0 ? (
               <i className="pbub" style={{ width: bub, height: bub }} />
             ) : null}
           </span>
-          <span
-            className="seg rest"
-            style={{ width: `${String(wAll > 0 ? (wRest / wAll) * 100 : 0)}%` }}
-          >
-            {ice ? <i className="crown">♛</i> : null}
-          </span>
-        </div>
+        ) : null}
         <span className="lb-q">{fmtL(rest, rest < 10 ? 1 : 0)}</span>
       </div>
     );
