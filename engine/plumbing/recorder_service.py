@@ -77,6 +77,9 @@ class RecorderService:
         self.poll_lock = threading.Lock()  # the chain poller's thread and a Refresh never poll at once
         self.backfill_options: Any = None  # set by the candle poller: option legs' 1-minute OI from the open
         self.backfill_done = False  # once all legs are back-filled today, a refresh never repeats it
+        self.spot_ltp: float | None = None  # newest spot LTP from the data socket (option depth re-centring)
+        self.data_sink: Any = None
+        self.opt_depth: OptionDepthFeeds | None = None  # ATM option TBT depth (FYERS Prime)
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -216,9 +219,22 @@ class RecorderService:
                 self.clock_sync.observe(exch_ns, local_ns)
 
         tbt = TbtFeed(rec.socket_token, [fut.ticker], on_tbt, event("tbt"))
-        data = DataFeed(
-            rec.socket_token, data_symbols, lambda a, b, m: recorder.json("data", a, b, m), event("data"), self.log_dir
-        )
+
+        def data_sink(local_ns: int, exch_ns: int, msg: Any) -> None:
+            recorder.json("data", local_ns, exch_ns, msg)
+            if isinstance(msg, dict) and msg.get("symbol") == spot.ticker and msg.get("ltp"):
+                self.spot_ltp = float(msg["ltp"])
+
+        self.data_sink = data_sink
+        data = DataFeed(rec.socket_token, data_symbols, data_sink, event("data"), self.log_dir)
+        n_tbt_opt = int(self.cfg.system.TBT_OPTION_STRIKES[plan])
+        trade_exp = next((e for e in expiries if (e - today).days >= int(self.cfg.opt.MIN_DTE)), None)
+        self.opt_depth = optd = OptionDepthFeeds(
+            rec.socket_token, master, trade_exp, n_tbt_opt, float(self.cfg.system.TBT_OPTION_RECENTER_SEC),
+            lambda a, b, r: recorder.raw("tbt_opt", a, b, r), event("tbt_opt"),
+        )  # fmt: skip
+        if ref is not None:
+            optd.ensure(ref, time.monotonic())
         order = OrderFeed(
             rec.socket_token, lambda a, b, m: recorder.json("order", a, b, m), event("order"), self.log_dir
         )
@@ -259,13 +275,17 @@ class RecorderService:
                                 tbt.restart()
                         else:
                             backoff.reset()
+                if self.spot_ltp is not None:
+                    optd.ensure(self.spot_ltp, now_m)
+                if market_open:
+                    optd.heal(now_m, max(30.0, stale * 4))
                 recorder.flush()
                 if now_m - last_health >= 60:
                     last_health = now_m
                     recorder.json("health", time.time_ns(), 0, self._health(tbt, data, order, gaps))
                 self.stop_flag.wait(1.0)
         finally:
-            for f in (tbt, data, order):
+            for f in (tbt, data, order, *optd.feeds):
                 _bounded_stop(f, STOP_TIMEOUT_SEC)
             chain_thread.join(timeout=15)
             candle_thread.join(timeout=15)
@@ -305,8 +325,7 @@ class RecorderService:
         silent = None if data.stats.last_msg_mono is None else now_m - data.stats.last_msg_mono
         if hours.is_open(ist_now().time()) and (not data.stats.connected or silent is None or silent > stale):
             _bounded_stop(data, STOP_TIMEOUT_SEC)
-            data = DataFeed(rec.socket_token, data_symbols, lambda x, y, msg: recorder.json("data", x, y, msg),
-                            event("data"), self.log_dir)  # fmt: skip
+            data = DataFeed(rec.socket_token, data_symbols, self.data_sink, event("data"), self.log_dir)
             data.start()
             actions.append("data socket reconnected")
         cur = TokenStore(token_path(), self.secret).load() or rec
@@ -352,6 +371,7 @@ class RecorderService:
                 "resync_pending": sorted(tbt.resync_pending),
             },
             "data": {"connected": data.stats.connected, "msgs": data.stats.messages},
+            "tbt_opt": None if self.opt_depth is None else self.opt_depth.health(),
             "order": {"connected": order.stats.connected, "msgs": order.stats.messages},
             "gaps_open": {k: g.in_gap for k, g in gaps.items()},
             "clock": {
@@ -422,6 +442,73 @@ class RecorderService:
         th = threading.Thread(target=loop, name="chain-poller", daemon=True)
         th.start()
         return th
+
+
+class OptionDepthFeeds:
+    """TBT depth of the trade expiry's at-the-money options (FYERS Prime: 3 connections × 5 symbols; the
+    futures hold connection 1). The ``n`` strikes nearest spot: CE on one connection, PE on another, recorded
+    raw to ``tbt_opt``. Re-centred on spot at most every ``recenter_sec`` when the nearest strike changes."""
+
+    def __init__(  # noqa: PLR0917
+        self, token: str, master: Any, expiry: dt.date | None, n: int, recenter_sec: float,
+        on_raw: Any, on_event: Any,
+    ) -> None:  # fmt: skip
+        self.token, self.master, self.expiry, self.n = token, master, expiry, n
+        self.recenter_sec, self.on_raw, self.on_event = recenter_sec, on_raw, on_event
+        self.feeds: list[TbtFeed] = []
+        self.center: float | None = None
+        self.tickers: list[str] = []
+        self.last_change = -1e18
+        self.recenters = 0
+
+    def pick(self, price: float) -> tuple[float, list[str], list[str]]:
+        legs = self.master.options_around(UNDERLYING, self.expiry, price, self.n)
+        strikes = sorted({i.strike for i in legs}, key=lambda k: (abs(k - price), k))[: self.n]
+        ce = [i.ticker for i in legs if i.kind == "CE" and i.strike in strikes]
+        pe = [i.ticker for i in legs if i.kind == "PE" and i.strike in strikes]
+        return min(strikes, key=lambda k: abs(k - price)), ce, pe
+
+    def ensure(self, price: float, now_m: float) -> None:
+        if self.n <= 0 or self.expiry is None:
+            return
+        try:
+            atm, ce, pe = self.pick(price)
+        except Exception as exc:  # no strikes in the master: no option depth, never fatal
+            log.warning("option depth: %r", exc)
+            self.n = 0
+            return
+        if atm == self.center or now_m - self.last_change < self.recenter_sec:
+            return
+        for f in self.feeds:
+            _bounded_stop(f, STOP_TIMEOUT_SEC)
+        self.feeds = [
+            TbtFeed(self.token, syms, self.on_raw, self.on_event, channel=ch)
+            for ch, syms in (("2", ce), ("3", pe))
+            if syms
+        ]
+        for f in self.feeds:
+            f.start()
+        self.center, self.tickers, self.last_change = atm, ce + pe, now_m
+        self.recenters += 1
+        self.on_event("SUBSCRIBED", f"ATM {atm:g} {self.expiry}: {', '.join(self.tickers)}")
+
+    def heal(self, now_m: float, silent_max: float) -> None:
+        for f in self.feeds:
+            silent = None if f.stats.last_msg_mono is None else now_m - f.stats.last_msg_mono
+            if (silent is None and now_m - self.last_change > silent_max) or (silent or 0) > silent_max:
+                log.warning("option depth socket silent: reconnecting %s", f.tickers)
+                f.restart()
+                f.stats.last_msg_mono = now_m  # one restart per silent window
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "expiry": None if self.expiry is None else self.expiry.isoformat(),
+            "atm": self.center,
+            "tickers": self.tickers,
+            "connected": [f.stats.connected for f in self.feeds],
+            "msgs": sum(f.stats.messages for f in self.feeds),
+            "recenters": self.recenters,
+        }
 
 
 CANDLE_LAG_SEC = 4.0  # after a minute closes, before asking for it (the candle is final on the exchange)

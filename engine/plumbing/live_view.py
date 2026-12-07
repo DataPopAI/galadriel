@@ -30,6 +30,7 @@ from engine.ind.desk import IndicatorsDesk
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ob.desk import OrderbookDesk
 from engine.opt.chain import parse_chain
+from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
 from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles
@@ -210,7 +211,9 @@ class LiveView:
         self.last_sr_bars = -1
         self.last_ns = 0
         self.records = 0
-        self.tails = {s: Tail(session / f"{s}.galrec") for s in ("tbt", "data", "chain", "candles", "option_candles")}
+        self.tails = {s: Tail(session / f"{s}.galrec")
+                      for s in ("tbt", "data", "chain", "candles", "option_candles", "tbt_opt")}  # fmt: skip
+        self.optdepth = OptionDepth()  # ATM option books (FYERS Prime TBT, recorder stream tbt_opt)
         self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
@@ -362,6 +365,15 @@ class LiveView:
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
+        for r in self.tails["tbt_opt"].poll(self.max_frames):
+            if r.kind is Kind.RAW and r.local_ns <= cut:
+                try:
+                    _err, ups = decode_depth(r.payload)
+                except Exception:  # an undecodable frame is skipped; the futures book never depends on these
+                    log.debug("tbt_opt frame not decoded", exc_info=True)
+                    continue
+                for u in ups:
+                    self.optdepth.on_update(u, r.local_ns)
         for r in self.tails["option_candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 seed_option_oi(self.opt, r.json())
@@ -920,6 +932,7 @@ class LiveView:
             "signals_summary": self.opps.summary(),
             "quotes": {k: {**{kk: v for kk, v in q.items() if kk != "ns"}, "ts": _iso(int(q["ns"]))}
                        for k, q in self.quotes.items() if "ns" in q},
+            "opt_depth": self.optdepth.summaries(self.last_ns or time.time_ns(), self.lot),
             "display": {
                 "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),

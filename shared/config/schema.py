@@ -37,6 +37,8 @@ class SystemConfig(_Desk):
     FYERS_REDIRECT_URL: str  # set; TG §7
     FYERS_TRANSACTION_LIMITS: Mapping[str, Any]  # set; Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day
     RUNTIME_PROMPT_MAX_TOKENS: int  # set; M26.11
+    TBT_OPTION_RECENTER_SEC: int  # provisional; Least time between re-centring the option depth strikes on spot (each re-centre resubscribes two sockets and waits for their snapshots)
+    TBT_OPTION_STRIKES: Mapping[str, float]  # set; Owner 2026-12-07 09:54: Prime TBT depth for the trade expiry's at-the-money options. Prime: 15 TBT symbols, 3 connections × 5 (Plans & Limits page, read 2026-12-07); futures keep connection 1, the 5 strikes nearest spot stream CE on connection 2 and PE on connection 3. STANDARD: 1 symbol (the futures) — none
     VETO_TTL_SEC: int  # set; M26.11, M33.3
 
 
@@ -388,9 +390,9 @@ class OptionsConfig(_Desk):
     GREEK_TOLERANCE: float  # set; OPT §6.6, §11
     HARD_FLAT_TIME: dt.time  # ref exe.HARD_FLAT_TIME; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)
     IVP_MAX_FOR_BUYING: int  # set; OPT §5.4, §7, §11
-    IV_BACKFILL_YEARS: int  # set; OPT §11
+    IV_BACKFILL_YEARS: int  # set; OPT §11 (was 3). Owner 2026-12-07 09:54: FYERS Prime history — expired NSE F&O from 10 Oct 2018, intraday active contracts from 4 Dec 2017, daily from 1998 (Plans & Limits page, read 2026-12-07); 8 years reaches back to Dec 2018
     IV_EWMA_SEC: int  # set; OPT §3.4, §11
-    IV_HISTORY_DAYS: int  # set; OPT §11
+    IV_HISTORY_DAYS: int  # set; OPT §11 (was 756). Owner 2026-12-07 09:54: FYERS Prime expired F&O history from Oct 2018 — daily ATM IV over ~7.8 years (covers 2020 and other volatility regimes)
     IV_MIN_HISTORY_DAYS: int  # set; OPT §2.6, §11
     IV_OUTLIER_SIGMA: float  # set; OPT §3.3, §11
     IV_RICH_REJECT_Z: float  # provisional; OPT §4.12.5, §6.5, §11

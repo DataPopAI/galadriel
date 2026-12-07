@@ -259,6 +259,13 @@ def level_context(conn: psycopg.Connection[Any], day: dt.date, cfg: Any = None) 
                GROUP BY session_date ORDER BY session_date DESC LIMIT %s""",
             (FUT, day, POOL_MAX_SESSIONS)).fetchall())
     ]  # fmt: skip
+    index_daily = [
+        {"date": d.isoformat(), "o": _f(o), "h": _f(h), "l": _f(lo), "c": _f(c)}
+        for d, o, h, lo, c in reversed(conn.execute(
+            """SELECT trade_date, open, high, low, close FROM galadriel.candles_daily
+               WHERE instrument = 'SPOT' AND trade_date < %s ORDER BY trade_date DESC LIMIT 260""",
+            (day,)).fetchall())
+    ]  # fmt: skip
     monday = day - dt.timedelta(days=day.weekday())
     wk_from = monday - dt.timedelta(days=7)
     week = conn.execute(
@@ -309,7 +316,7 @@ def level_context(conn: psycopg.Connection[Any], day: dt.date, cfg: Any = None) 
         if v and pv is not None:
             base[name] = {"ts": ts.astimezone(_IST).isoformat(), "pv": float(pv), "v": float(v), "kind": kind}
     return {"daily": daily, "week_profile": [[float(p), float(v)] for p, v in week], "week_sessions": wk_days,
-            "avwap_base": base, "events_today": events_today}  # fmt: skip
+            "avwap_base": base, "events_today": events_today, "index_daily": index_daily}  # fmt: skip
 
 
 def sr_zones(

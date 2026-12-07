@@ -38,6 +38,8 @@ class Quote:
     ltp: float | None
     age_sec: float | None
     delta: float | None = None
+    ask_qty5: int | None = None  # units resting in the option's top 5 ask levels (Prime TBT depth); None = no book
+    source: str = "quote"  # "depth" (the option's own TBT book) | "quote" (data socket) | "chain"
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,17 @@ def quote_for(view: Mapping[str, Any], side: str, strike: float, now: dt.datetim
 
         px = {k: q.get(k) if q.get(k) is not None else r.get(k) for k in ("bid", "ask", "ltp")}
         bid, ask, ltp = (None if (x := px[k]) is None else float(x) for k in ("bid", "ask", "ltp"))
-        return Quote(sym, float(r["strike"]), side, bid, ask, ltp, age,
-                     None if r.get("delta") is None else float(r["delta"]))  # fmt: skip
+        delta = None if r.get("delta") is None else float(r["delta"])
+        src = "quote" if q else "chain"
+        # the option's own order book (Prime TBT) when it is exact and at least as fresh: the price an order
+        # would actually meet, and how much rests there
+        dp = (view.get("opt_depth") or {}).get(sym)
+        if dp and dp.get("valid") and dp.get("bid") and dp.get("ask") and dp.get("age_sec") is not None:
+            d_age = float(dp["age_sec"])
+            if age is None or d_age <= max(age, 0.0) + 1.0:
+                return Quote(sym, float(r["strike"]), side, float(dp["bid"]), float(dp["ask"]), ltp, d_age, delta,
+                             int(dp.get("ask_qty5") or 0), "depth")  # fmt: skip
+        return Quote(sym, float(r["strike"]), side, bid, ask, ltp, age, delta, None, src)
     return None
 
 
@@ -281,6 +292,13 @@ class RiskGuard:
         lots = sized if d.get("lots") is None else min(sized, int(d["lots"]))
         if lots < 1:
             return Verdict(False, res.reason, detail={"message": res.message, **res.steps})
+        if q.ask_qty5 is not None:  # never walk the option's book past its top 5 ask levels (Prime TBT depth)
+            fit = q.ask_qty5 // units
+            if fit < 1:
+                return Verdict(False, "OPTION_BOOK_THIN", detail={"ask_qty5": q.ask_qty5, "lot": units})
+            if fit < lots:
+                res.steps["book_cap_lots"] = fit
+                lots = fit
         return Verdict(True, "APPROVED", lots, entry, stop, target, detail={"binding": res.binding, **res.steps})
 
     def check_stop_change(self, new_stop: float, pos: Mapping[str, Any], q: Quote | None) -> Verdict:

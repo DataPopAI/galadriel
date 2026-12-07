@@ -77,6 +77,30 @@ def calendar_anchors(daily: Sequence[Mapping[str, Any]], today: dt.date, today_o
     return out
 
 
+LONG_WINDOWS = {"h6m": 126, "w52": 252}  # sessions: six months, 52 weeks
+
+
+def multi_month_anchors(index_daily: Sequence[Mapping[str, Any]], today: dt.date) -> dict[str, float]:
+    """Multi-month extremes of the NIFTY 50 index (FYERS Prime deep daily history, owner 2026-12-07):
+    previous calendar quarter high / low, 6-month (126 sessions) and 52-week (252 sessions) high / low,
+    from sessions before ``today``. Index terms: the caller adds the live basis to trade them on futures."""
+    days = sorted((r for r in index_daily if _d(r["date"]) < today), key=lambda r: _d(r["date"]))
+    out: dict[str, float] = {}
+    if not days:
+        return out
+    q0 = dt.date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
+    pq0 = dt.date(q0.year - 1, 10, 1) if q0.month == 1 else dt.date(q0.year, q0.month - 3, 1)
+    pq = [r for r in days if pq0 <= _d(r["date"]) < q0]
+    if pq:
+        out.update(pqh=max(float(r["h"]) for r in pq), pql=min(float(r["l"]) for r in pq))
+    for key, n in LONG_WINDOWS.items():
+        win = days[-n:]
+        if len(win) >= n:  # a window shorter than its name is not that extreme
+            hk, lk = ("h6m", "l6m") if key == "h6m" else ("w52h", "w52l")
+            out.update({hk: max(float(r["h"]) for r in win), lk: min(float(r["l"]) for r in win)})
+    return out
+
+
 def initial_balance(bars: Sequence[Mapping[str, Any]], t_open: dt.time = dt.time(9, 15)) -> tuple[float, float] | None:
     """(IB high, IB low) once the first ``IB_MIN`` minutes are complete; None before."""
     if not bars:

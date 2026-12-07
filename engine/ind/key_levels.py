@@ -7,6 +7,8 @@ and by state (``engine/ind/anchors.py``), never by counting back a fixed number 
   previous day        high 3, low 3, close 2, POC 3, VAH 2, VAL 2, high-volume node 1.5
   weekly composite    POC 3, VAH 2, VAL 2, HVN 1.5   (previous calendar week's Monday → yesterday)
   calendar anchors    previous week high / low 3, previous month high / low 3, this week's open 2
+  multi-month         52-week high / low 3, 6-month high / low 2.5, previous quarter high / low 2.5 (index daily
+                      history + live basis; owner 2026-12-07, FYERS Prime deep history)
   Initial Balance     high 2.5, low 2.5   (first 60 min, once complete)
   today               high 2, low 2, POC 2, VAH 1.5, VAL 1.5, HVN 1
   liquidity pools     untouched daily swing high / low 2.5   (kept until price trades through)
@@ -49,6 +51,9 @@ W_PREV = {"poc": 3.0, "high": 3.0, "low": 3.0, "vah": 2.0, "val": 2.0, "close": 
 W_WEEK = {"poc": 3.0, "vah": 2.0, "val": 2.0, "hvn": 1.5}
 W_TODAY = {"high": 2.0, "low": 2.0, "poc": 2.0, "vah": 1.5, "val": 1.5, "hvn": 1.0}
 W_CAL = {"pwh": 3.0, "pwl": 3.0, "pmh": 3.0, "pml": 3.0, "week_open": 2.0}
+W_LONG = {"pqh": 2.5, "pql": 2.5, "h6m": 2.5, "l6m": 2.5, "w52h": 3.0, "w52l": 3.0}
+LONG_LABEL = {"pqh": "prev-quarter high", "pql": "prev-quarter low", "h6m": "6-month high", "l6m": "6-month low",
+              "w52h": "52-week high", "w52l": "52-week low"}  # fmt: skip
 W_IB = 2.5
 W_POOL = 2.5
 W_AVWAP = 2.0
@@ -126,6 +131,11 @@ def candidates(body: Mapping[str, Any]) -> list[dict[str, Any]]:
         cal = an.calendar_anchors(ctx["daily"], today, float(bars[0]["o"]) if bars else None)
         for k, w in W_CAL.items():
             add(_f(cal.get(k)), w, CAL_LABEL[k])
+    # multi-month extremes (index daily history, Prime): traded on futures at the live basis (fut − spot)
+    basis = _f(((body.get("options") or {}).get("desk") or {}).get("basis"))
+    if today is not None and basis is not None and ctx.get("index_daily"):
+        for k, v in an.multi_month_anchors(ctx["index_daily"], today).items():
+            add(v + basis, W_LONG[k], LONG_LABEL[k])
     # today
     ind = body.get("indicators") or {}
     hi_t = max(float(b["h"]) for b in bars) if bars else None

@@ -30,6 +30,8 @@ system:
   FYERS_APP_PROFILE: {value: null, unit: enum, status: secret, choices: [DEV, PROD], src: "TG §0.1, §7"}
   FYERS_PLAN: {value: PRIME, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4. Owner 2026-12-07 09:43: FYERS Prime subscribed and active (was STANDARD)"}
   DATA_SOCKET_OPTION_STRIKES: {value: {STANDARD: 10, PRIME: 20}, unit: table, src: "Strikes each side of the reference price whose CE and PE stream on the data socket. Fyers data socket: 100 symbols Standard, 5,000 Prime (Plans & Limits page, read 2026-12-07). PRIME: 20 each side × 2 types × DATA_SOCKET_OPTION_EXPIRIES 2 = 164 symbols with futures, spot and VIX"}
+  TBT_OPTION_STRIKES: {value: {STANDARD: 0, PRIME: 5}, unit: table, src: "Owner 2026-12-07 09:54: Prime TBT depth for the trade expiry's at-the-money options. Prime: 15 TBT symbols, 3 connections × 5 (Plans & Limits page, read 2026-12-07); futures keep connection 1, the 5 strikes nearest spot stream CE on connection 2 and PE on connection 3. STANDARD: 1 symbol (the futures) — none"}
+  TBT_OPTION_RECENTER_SEC: {value: 60, unit: s, status: provisional, src: "Least time between re-centring the option depth strikes on spot (each re-centre resubscribes two sockets and waits for their snapshots)"}
   DATA_SOCKET_OPTION_EXPIRIES: {value: {STANDARD: 1, PRIME: 2}, unit: table, src: "Option expiries streamed on the data socket (nearest first): PRIME adds the next expiry, so the trade expiry is live even when the nearest is excluded by MIN_DTE"}
   FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
   FYERS_TRANSACTION_LIMITS: {value: {STANDARD: {per_sec: 10, per_min: 200, per_day: 100000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day"}
@@ -395,9 +397,9 @@ opt:
   GREEK_TOLERANCE: {value: 0.05, unit: ratio, src: "OPT §6.6, §11"}
   HARD_FLAT_TIME: {ref: exe.HARD_FLAT_TIME}
   IVP_MAX_FOR_BUYING: {value: 75, unit: count, src: "OPT §5.4, §7, §11"}
-  IV_BACKFILL_YEARS: {value: 3, unit: count, src: "OPT §11"}
+  IV_BACKFILL_YEARS: {value: 8, unit: count, src: "OPT §11 (was 3). Owner 2026-12-07 09:54: FYERS Prime history — expired NSE F&O from 10 Oct 2018, intraday active contracts from 4 Dec 2017, daily from 1998 (Plans & Limits page, read 2026-12-07); 8 years reaches back to Dec 2018"}
   IV_EWMA_SEC: {value: 20, unit: s, src: "OPT §3.4, §11"}
-  IV_HISTORY_DAYS: {value: 756, unit: days, src: "OPT §11"}
+  IV_HISTORY_DAYS: {value: 1950, unit: days, src: "OPT §11 (was 756). Owner 2026-12-07 09:54: FYERS Prime expired F&O history from Oct 2018 — daily ATM IV over ~7.8 years (covers 2020 and other volatility regimes)"}
   IV_MIN_HISTORY_DAYS: {value: 20, unit: days, src: "OPT §2.6, §11"}
   IV_OUTLIER_SIGMA: {value: 3.0, unit: ratio, src: "OPT §3.3, §11"}
   IV_RICH_REJECT_Z: {value: 2.0, unit: ratio, status: provisional, src: "OPT §4.12.5, §6.5, §11"}

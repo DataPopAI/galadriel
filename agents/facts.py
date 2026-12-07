@@ -76,13 +76,19 @@ def near_atm_quotes(view: Mapping[str, Any], width: int = 3) -> list[dict[str, A
     i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - atm))
     keep = set(strikes[max(0, i - width) : i + width + 1])
     quotes = view.get("quotes") or {}
+    depth = view.get("opt_depth") or {}
     out = []
     for r in rows:
         if float(r.get("strike") or 0) not in keep:
             continue
         sym = r.get("symbol")
         q = quotes.get(sym) if sym else None
-        out.append({"strike": r["strike"], "type": r.get("type"), "symbol": sym,
+        dp = depth.get(sym) if sym else None
+        book = None
+        if dp:  # the option's own order book (Prime TBT depth): spread and size an entry would meet
+            book = {k: dp.get(k) for k in ("bid", "ask", "spread_pct", "bid_lots5", "ask_lots5", "imbalance5",
+                                           "valid", "age_sec")}  # fmt: skip
+        out.append({"book": book,"strike": r["strike"], "type": r.get("type"), "symbol": sym,
                     "ltp": (q or {}).get("ltp", r.get("ltp")), "bid": (q or {}).get("bid", r.get("bid")),
                     "ask": (q or {}).get("ask", r.get("ask")), "oi": r.get("oi"), "oi_change": r.get("oi_change"),
                     "iv": r.get("iv"), "delta": r.get("delta"), "theta": r.get("theta")})  # fmt: skip

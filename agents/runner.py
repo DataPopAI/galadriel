@@ -138,7 +138,7 @@ class AgentRuntime:
                         "max_trades_day": self.s.max_trades_day, "lot_size": self.lot},
             "position": self.book.position,
             "trade_plans": trade_plans(v, self.reg, self.cfg, now),
-            "options_near_atm": [{k: q.get(k) for k in ("strike", "type", "bid", "ask", "delta")}
+            "options_near_atm": [{k: q.get(k) for k in ("strike", "type", "bid", "ask", "delta", "book")}
                                  for q in near_atm_quotes(v, 2) if q.get("ask")],
         }  # fmt: skip
 

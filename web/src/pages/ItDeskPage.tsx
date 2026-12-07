@@ -13,6 +13,14 @@ interface Health {
   };
   data?: { connected: boolean; msgs: number };
   order?: { connected: boolean; msgs: number };
+  tbt_opt?: {
+    expiry: string | null;
+    atm: number | null;
+    tickers: string[];
+    connected: boolean[];
+    msgs: number;
+    recenters: number;
+  } | null;
   gaps_open?: Record<string, boolean>;
   clock?: { drift_ms: number | null; state: string };
   budget?: {
@@ -124,6 +132,17 @@ export function ItDeskPage({
       "Data socket",
       h ? fresh && Boolean(h.data?.connected) : null,
       h?.data ? `${h.data.msgs.toLocaleString("en-IN")} msgs` : "—",
+    ],
+    [
+      "Option depth (TBT)",
+      h?.tbt_opt
+        ? fresh &&
+          h.tbt_opt.connected.length > 0 &&
+          h.tbt_opt.connected.every(Boolean)
+        : null,
+      h?.tbt_opt
+        ? `ATM ${String(h.tbt_opt.atm ?? "—")} · ${h.tbt_opt.expiry ?? "—"} · ${String(h.tbt_opt.tickers.length)} legs · ${h.tbt_opt.msgs.toLocaleString("en-IN")} msgs · ${String(h.tbt_opt.recenters)} re-centres`
+        : "—",
     ],
     [
       "Order socket",

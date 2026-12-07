@@ -468,3 +468,41 @@ def test_no_new_entry_after_1454_and_flat_by_1515(tmp_path: Path) -> None:
     t = NOW.replace(hour=14, minute=53)
     assert rt.guard.window(t, dt.time(9, 15), dt.time(15, 30)) is None
     assert rt.guard.window(t.replace(minute=54), dt.time(9, 15), dt.time(15, 30)) == "CLOSE_BLACKOUT"
+
+
+def test_option_book_sets_price_and_caps_size(tmp_path: Path) -> None:
+    """FYERS Prime TBT depth (owner 2026-12-07): the option's own book prices the entry and caps the lots to
+    what rests in its top 5 ask levels; an empty book refuses the entry."""
+    rt = runtime(tmp_path)
+    g = RiskGuard(CFG, Settings(require_strategy_plan=False), 65)
+    d = {"action": "ENTER", "strategy": "sweep_reversal", "side": "CE", "strike": 25500, "stop_premium": 80.0,
+         "target_premium": 140.0, "confidence": 0.7, "lots": None}  # fmt: skip
+    v = view()
+    v["opt_depth"] = {SYM: {"bid": 100.5, "ask": 100.9, "valid": True, "age_sec": 0.4, "ask_qty5": 130}}
+    q = quote_for(v, "CE", 25500, NOW)
+    assert q is not None
+    assert (q.source, q.bid, q.ask, q.ask_qty5) == ("depth", 100.5, 100.9, 130)
+    ok = g.check_entry(d, q, rt.book, NOW, rt.t_open, rt.t_close, True)
+    assert ok.ok
+    assert ok.lots == 2  # 130 units = 2 lots of 65 rest at the top 5 asks
+    v["opt_depth"][SYM]["ask_qty5"] = 40
+    thin = quote_for(v, "CE", 25500, NOW)
+    assert g.check_entry(d, thin, rt.book, NOW, rt.t_open, rt.t_close, True).reason == "OPTION_BOOK_THIN"
+    v["opt_depth"][SYM]["valid"] = False  # a book awaiting its snapshot is never used
+    assert quote_for(v, "CE", 25500, NOW).source == "quote"  # type: ignore[union-attr]
+
+
+def test_option_depth_summary() -> None:
+    from engine.opt.depth import OptionDepth
+    from engine.plumbing.tbt_decode import DepthUpdate, LevelUpdate
+
+    od = OptionDepth()
+    lv = [LevelUpdate("BID", i, 10000 - 5 * i, 650, 3) for i in range(6)]
+    lv += [LevelUpdate("ASK", i, 10010 + 5 * i, 130, 1) for i in range(6)]
+    od.on_update(DepthUpdate("NSE:OPT", True, 1, 0, 9999, 777, tuple(lv)), 1_000_000_000)
+    s = od.summary("NSE:OPT", 2_000_000_000, 65)
+    assert s is not None
+    assert (s["bid"], s["ask"], s["spread"]) == (100.0, 100.1, 0.1)
+    assert (s["bid_qty5"], s["ask_qty5"], s["ask_lots5"]) == (3250, 650, 10.0)
+    assert s["valid"] and s["age_sec"] == 1.0
+    assert s["imbalance5"] == round((3250 - 650) / 3900, 3)

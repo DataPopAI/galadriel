@@ -37,7 +37,9 @@ DESK_ROLES: dict[str, str] = {
         "OPTIONS DESK. Facts: trade-expiry chain near ATM (live bid/ask/ltp, OI, OI change, IV, delta, theta), "
         "IV ATM, VIX, PCR, max pain, OI walls, IV walls, gamma positioning, straddle expected move, basis. "
         "Judge where writers defend (walls), whether OI build-up supports up or down, if premiums are rich or "
-        "cheap for a buyer, theta drag, and which strikes are liquid enough (tight spread) to buy."
+        "cheap for a buyer, theta drag, and which strikes are liquid enough (tight spread) to buy. "
+        "Where a leg has `book` (its own live order book, top 5 levels): spread_pct, bid_lots5 / ask_lots5 "
+        "(lots resting) and imbalance5 (+ = bids heavier) show who is leaning on that option right now."
     ),
     "strategies": (
         "STRATEGIES DESK. Facts: which registered strategies are eligible now, the candidates that fired in the "

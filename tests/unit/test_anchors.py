@@ -172,3 +172,38 @@ def test_a_wide_band_does_not_stretch_the_location() -> None:
     assert at_key_level(v, 25835.7, "CE", defended=25806.0, max_dist=40.0, tol=10.0) is None
     assert at_key_level(v, 25740.0, "CE", defended=25712.0, max_dist=40.0, tol=10.0) is not None
     assert at_key_level(v, 25760.0, "CE", tol=10.0) is None  # inside the raw band, 55 pts off the level
+
+
+def test_multi_month_anchors_and_basis() -> None:
+    """Prime deep history (owner 2026-12-07): previous-quarter, 6-month and 52-week extremes from the index's
+    daily bars, voted on futures at the live basis."""
+    import datetime as dt
+
+    from engine.ind.anchors import multi_month_anchors
+    from engine.ind.key_levels import candidates
+
+    today = dt.date(2026, 12, 7)
+    days = []
+    d = today - dt.timedelta(days=420)
+    i = 0
+    while d < today:
+        if d.weekday() < 5:
+            base = 25000.0 + (i % 50)
+            days.append({"date": d.isoformat(), "o": base, "h": base + 10, "l": base - 10, "c": base})
+            i += 1
+        d += dt.timedelta(days=1)
+    days[-200]["h"] = 26500.0  # inside 52 weeks, outside 6 months
+    days[-100]["l"] = 24000.0  # inside 6 months, in Q3 2026 (the previous quarter)
+    a = multi_month_anchors(days, today)
+    assert a["w52h"] == 26500.0
+    assert a["h6m"] < 26500.0
+    assert a["l6m"] == a["w52l"] == 24000.0
+    q3 = [r for r in days if "2026-07-01" <= r["date"] < "2026-10-01"]
+    assert a["pqh"] == max(r["h"] for r in q3)
+    assert a["pql"] == 24000.0
+    body = {"session": {"date": today.isoformat()}, "options": {"desk": {"basis": 60.0}},
+            "level_context": {"index_daily": days}}  # fmt: skip
+    votes = {c["source"]: c["price"] for c in candidates(body)}
+    assert votes["52-week high"] == 26560.0  # index level + basis
+    body["options"] = {"desk": {"basis": None}}  # no basis: index levels are never voted in futures terms
+    assert "52-week high" not in {c["source"] for c in candidates(body)}
