@@ -202,3 +202,38 @@ def test_a_ranging_day_trades_half_the_lots(tr: Any) -> None:
     o = t.items[1]
     assert (o["size_mult"], o["profile_shape"]) == (0.5, "D")
     assert o["lots"] == max(1, full // 2)
+
+
+def test_taken_trade_shows_each_exit_as_it_happens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PAPER runner trade: the entry tag appears with FILL_BUY, the first-target half with FILL_SELL_PART,
+    the close with FILL_SELL (owner 2026-12-07: entry / exit bubbles in real time)."""
+    import json as _json
+
+    from engine.plumbing.opportunities import taken_trades
+
+    monkeypatch.setenv("GALADRIEL_STATE_DIR", str(tmp_path))
+    j = tmp_path / "agents" / "agents_journal.jsonl"
+    j.parent.mkdir(parents=True)
+    rows = [{"ts": "2026-12-07T10:30:00+05:30", "event": "FILL_BUY", "side": "PE", "strike": 25800, "entry": 100.0,
+             "lots": 4, "strategy": "sweep_reversal"}]  # fmt: skip
+    j.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+    (t,) = taken_trades("2026-12-07")
+    assert t["status"] == "OPEN"
+    assert "exit_ts" not in t
+    rows.append({"ts": "2026-12-07T10:40:00+05:30", "event": "FILL_SELL_PART", "lots": 2, "exit": 115.0,
+                 "reason": "FIRST_TARGET", "pnl": 1900.0})  # fmt: skip
+    j.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+    (t,) = taken_trades("2026-12-07")
+    assert t["status"] == "TRAIL"
+    assert t["legs"][0]["exit_premium"] == 115.0
+    rows.append({"ts": "2026-12-07T11:05:00+05:30", "event": "FILL_SELL", "lots": 2, "exit": 125.0,
+                 "reason": "TRAIL", "pnl": 3200.0})  # fmt: skip
+    j.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+    (t,) = taken_trades("2026-12-07")
+    assert (t["status"], t["exit_ts"][11:16], t["exit_premium"], t["pnl"], t["lots"]) == (
+        "TRAIL",
+        "11:05",
+        120.0,
+        5100.0,
+        4,
+    )

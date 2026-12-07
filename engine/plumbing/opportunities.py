@@ -130,9 +130,25 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
                      "target_premium": r.get("target"), "strategy": r.get("strategy"), "lots": r.get("lots"),
                      "reason": r.get("thesis") or "", "status": "OPEN", "mode": r.get("mode") or "PAPER"}  # fmt: skip
             out.append(open_)
+        elif r.get("event") == "FILL_SELL_PART" and open_ is not None:
+            # the runner's first-target half (owner 2026-12-07: every exit shows as it happens)
+            open_.setdefault("legs", []).append({"ts": r.get("closed") or r.get("ts"), "lots": r.get("lots"),
+                                                 "exit_premium": r.get("exit"), "why": r.get("reason"),
+                                                 "pnl": r.get("pnl")})  # fmt: skip
+            open_["status"] = "TRAIL"
         elif r.get("event") == "FILL_SELL" and open_ is not None:
-            open_.update(status=r.get("reason"), exit_ts=r.get("closed") or r.get("ts"), exit_premium=r.get("exit"),
-                         pnl=r.get("pnl"))  # fmt: skip
+            legs = open_.get("legs") or []
+            if legs:
+                legs.append({"ts": r.get("closed") or r.get("ts"), "lots": r.get("lots"), "exit_premium": r.get("exit"),
+                             "why": r.get("reason"), "pnl": r.get("pnl")})  # fmt: skip
+                sold = sum(int(x.get("lots") or 0) for x in legs) or 1
+                avg = sum(float(x.get("exit_premium") or 0) * int(x.get("lots") or 0) for x in legs) / sold
+                pnl = sum(float(x.get("pnl") or 0) for x in legs)
+                open_.update(status=r.get("reason"), exit_ts=r.get("closed") or r.get("ts"),
+                             exit_premium=round(avg, 2), pnl=round(pnl, 2), lots=sold)  # fmt: skip
+            else:
+                open_.update(status=r.get("reason"), exit_ts=r.get("closed") or r.get("ts"),
+                             exit_premium=r.get("exit"), pnl=r.get("pnl"))  # fmt: skip
             open_ = None
     return out
 
