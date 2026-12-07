@@ -83,7 +83,9 @@ def test_eligibility_is_an_and_naming_the_failing_precondition(reg: Registry, cf
     e = reg.get("flow_ofi_thin_book")
     x = _clear_inputs()
     assert eligibility(e, x, cfg) == []
-    assert eligibility(e, {**x, "profile_shape": "D"}, cfg) == ["D-shaped balanced profile"]
+    # a D-shaped day trades half lots instead of blocking (owner 2026-12-06), so no longer a precondition
+    assert eligibility(e, {**x, "profile_shape": "D"}, cfg) == []
+    assert eligibility(e, {**x, "opening_blackout": True, "minutes_since_open": 1.0}, cfg) == ["opening blackout"]
     assert eligibility(e, {**x, "unclassified_pct": None}, cfg) == ["UNKNOWN unclassified_pct"]
     assert eligibility(reg.get("flow_queue_imbalance"), x, cfg) == ["tier IDEA"]
     assert eligibility(reg.get("opt_vrp_timing"), x, cfg) == ["NOT_AN_ENTRY"]

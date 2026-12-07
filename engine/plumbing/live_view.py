@@ -40,6 +40,7 @@ from engine.plumbing.opportunities import OpportunityTracker, write_rejects, wri
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
+from engine.strat.derived import DerivedInputs
 from engine.strat.guards import book_exclusions, candidates, conflicting_triggers
 from engine.strat.inputs import InputAssembler
 from engine.strat.ready import eligibility
@@ -245,6 +246,7 @@ class LiveView:
         self.trade_lv: list[dict[str, Any]] = []
         self.fast_lv: list[dict[str, Any]] = []
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
+        self.derived = DerivedInputs(float(fut["tick"]))  # inputs no desk published (engine/strat/derived.py)
         self.next_eval: int | None = None
         self.strat: dict[str, Any] = {"eval_ts": None, "evaluations": 0, "eligible": [], "ineligible": {},
                                       "candidates": [], "conflicts": []}  # fmt: skip
@@ -256,13 +258,32 @@ class LiveView:
         self.asm.on_bar({"open": b.open * t, "high": b.high * t, "low": b.low * t, "close": b.close * t,
                          "delta": b.delta, "volume": b.volume}, p.get("vah"), p.get("val"))  # fmt: skip
 
+    def _derived(self, now_ns: int) -> dict[str, Any]:
+        """The inputs built from the desks' state (engine/strat/derived.py): new closed bars first."""
+        ob, d = self.ob, self.derived
+        det = ob.last_detections
+        p = (self.last_ind.get("profile") or {}).get("session") or {}
+        levels = [float(z["price"]) for z in (self.trade_lv or self.key_lv) if z.get("price") is not None]
+        atr = self.last_ob.get("atr_1m")
+        rank = None if ob.fp.dist_native_vol is None else ob.fp.dist_native_vol.rank
+        try:
+            for b in ob.fp.bars:
+                if b.bar_ts <= d.last_ts:
+                    continue
+                d.on_bar(b, det if det is not None and det.bar_ts == b.bar_ts else None, rank, atr, p.get("vah"),
+                         p.get("val"), levels, int(ob.fp.p.bucket_ticks))  # fmt: skip
+            return d.inputs(now_ns, self.last_ob, self.last_ind, list(ob.zigzag.swings), levels, atr)
+        except Exception:  # a derived-input fault leaves those strategies FIELD_NOT_BUILT, never stops the view
+            log.exception("derived strategy inputs failed")
+            return {}
+
     def _evaluate(self, now_ns: int) -> None:
         """Every ENTRY_EVAL_SEC inside the session: which strategies are eligible, which fired (numbers only;
         deciding is the agents' job)."""
         now = dt.datetime.fromtimestamp(now_ns / 1e9, tz=IST)
         if not self.t_open <= now.time() <= self.t_close:
             return
-        x = self.asm.assemble(now, self.last_ob, self.last_ind, self.opt_snap or None)
+        x = self.asm.assemble(now, self.last_ob, self.last_ind, self.opt_snap or None, self._derived(now_ns))
         eligible, inelig = [], {}
         for e in self.reg.entry_capable():
             why = eligibility(e, x, self.cfg)

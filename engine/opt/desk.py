@@ -13,7 +13,7 @@ import datetime as dt
 import itertools
 import math
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +26,15 @@ from engine.opt.reference import BasisMonitor, fp_identity, underlying_ref
 from engine.opt.smile import SmileTracker, fit_smile, rr_bf_25
 from engine.opt.strike import StrikeParams
 from engine.opt.vol import IvSpike, atm, max_pain, parity_atm, pcr, straddle_em
-from engine.opt.writers import Flow, WriterBook, classify, iv_sig, net_writer_bias, nwb_min_notional
+from engine.opt.writers import (
+    Flow,
+    WriterBook,
+    classify,
+    iv_sig,
+    net_writer_bias,
+    nwb_min_notional,
+    writer_wall,
+)
 from shared.config.schema import Config
 
 __all__ = ["OptionsDesk"]
@@ -214,6 +222,7 @@ class OptionsDesk:
             d = self._d_iv(x.symbol, now_ts)
             if d is not None and d_atm is not None:
                 rels[x.symbol] = (d - d_atm) * 100.0
+        self.rels = rels  # per-leg IV change relative to ATM over the OI window (writer squeeze, §4.11)
         sig = iv_sig(list(rels.values()), float(o.IV_SIG_FLOOR))
         self.flows = {}
         for x in chain.legs:
@@ -240,6 +249,29 @@ class OptionsDesk:
             float(o.GEX_OI_MAX_AGE_SEC),
         )
         self._publish(chain, ref, atm_k, step, fit, now, now_ts)
+
+    def _writer_walls(
+        self, legs: Any, prox: Mapping[float, float], ref: float | None, basis: float | None, now_ts: float
+    ) -> dict[str, Any] | None:
+        """§4.11.4 writer walls: per side the strike with the largest writer inventory × proximity beyond spot,
+        with its stress, cover rate and relative IV change — opt_writer_squeeze's inputs. ``strike`` is in
+        futures terms (+ basis) so it compares with the futures price; ``strike_spot`` is the listed strike."""
+        if ref is None or basis is None:
+            return None
+        out: dict[str, Any] = {}
+        spot = self.spot if self.spot is not None else ref
+        for kind, above in (("CE", True), ("PE", False)):
+            q = {x.strike: float(self.writers.q(x.symbol) or 0.0) for x in legs if x.kind == kind}
+            k = writer_wall(q, prox, spot, above)
+            if k is None:
+                continue
+            leg = next((x for x in legs if x.strike == k and x.kind == kind), None)
+            if leg is None:
+                continue
+            out[kind] = {"strike": k + basis, "strike_spot": k, "stress": self.writers.stress(leg.symbol, leg.mid),
+                         "cover_rate": self.writers.cover_rate(leg.symbol, now_ts),
+                         "iv_rel_change": getattr(self, "rels", {}).get(leg.symbol)}  # fmt: skip
+        return out
 
     def _d_iv(self, symbol: str, now_ts: float) -> float | None:
         dq = self.iv_hist.get(symbol)
@@ -347,7 +379,10 @@ class OptionsDesk:
                     "concentration": None if oi_k is None or mean <= 0 else oi_k / mean,
                 }
             )
+        basis_now = None if self.fut is None or self.spot is None else self.fut - self.spot
         self.snapshot_last = {
+            "writer_walls": self._writer_walls(legs, prox, ref, basis_now, now_ts),
+            "expected_move_hold": _em_hold(ref, self.iv_atm, EM_HOLD_MIN),
             "desk": "OPTIONS",
             "ts": now.isoformat(timespec="milliseconds"),
             "expiry": None if chain.expiry is None else chain.expiry.isoformat(),
@@ -422,3 +457,14 @@ class OptionsDesk:
 def statistics_mean(xs: Sequence[float | None]) -> float | None:
     vals = [x for x in xs if x is not None and math.isfinite(x)]
     return sum(vals) / len(vals) if vals else None
+
+
+EM_HOLD_MIN = 30.0  # holding period for the expected move (registry time stops 20-40 min)
+
+
+def _em_hold(ref: float | None, iv: float | None, minutes: float) -> float | None:
+    """§4.11.8 expected move over the holding period: ref × IV × √(minutes / (375 × 252)); IV in % or decimal."""
+    if ref is None or iv is None or iv <= 0:
+        return None
+    sigma = iv / 100.0 if iv > 1.0 else iv
+    return ref * sigma * math.sqrt(minutes / (375.0 * 252.0))

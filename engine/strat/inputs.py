@@ -25,34 +25,8 @@ __all__ = ["NOT_BUILT_FIELDS", "InputAssembler"]
 
 # field -> who will publish it (Phase 10 is the Execution Desk; the rest are named gaps)
 NOT_BUILT_FIELDS: dict[str, str] = {
-    "trend_state": "Execution §15.2 trend_state() (Phase 10)",
-    "trend_engine_flags": "Execution §15 (Phase 10)",
-    "pullback_in_zone": "Execution §15.4 (Phase 10)",
-    "pullback_effort_ratio": "Execution §15.4 effort_asymmetry() (Phase 10)",
-    "pullback_confirmation": "Execution §15.4 (Phase 10)",
-    "pullback_reclaim": "Execution §15.4 (Phase 10)",
-    "absorption": "Orderbook §9.4 absorption_detect() with aggressor side (not yet built)",
-    "absorption_ended": "Orderbook §9.4 absorption lifecycle (not yet built)",
-    "initiative_side": "orderflow_knowledge initiative_vs_responsive (not yet built)",
-    "bar_imbalance_side": "Orderbook footprint imbalance side per bar (not published)",
-    "bar_delta_ratio": "Orderbook footprint delta ratio per bar (not published)",
-    "buy_imbalance_at_high": "Orderbook footprint imbalance at the bar extreme (not published)",
-    "sell_imbalance_at_low": "Orderbook footprint imbalance at the bar extreme (not published)",
-    "bar_is_swing_high": "Orderbook zigzag swing flag per bar (not published)",
-    "bar_is_swing_low": "Orderbook zigzag swing flag per bar (not published)",
-    "trap_confluence": "orderflow_knowledge confluence_rules pairs (Execution ECS, Phase 10)",
-    "level_retest": "orderflow_knowledge retest primitive (not yet built)",
-    "exhaustion_at_level": "Execution §3.A.2 confirmed exhaustion at a matching level (Phase 10)",
-    "reversal_tell": "Execution §3.A.3 divergence / trapped / sweep at the level (Phase 10)",
-    "stop_distance": "Execution §8.5B.2 stop distance (Phase 10)",
-    "writer_walls": "Options §4.11.4 writer_wall_call / writer_wall_put (not published)",
-    "expected_move_hold": "Options §4.11.8 EM for the holding period (not published)",
     "trend_regime": "Options §5 regime TREND / CHOP (computed, not published)",
-    "best_bid_qty": "Orderbook best-queue sizes (IDEA strategy; tick-regime diagnostic first)",
-    "best_ask_qty": "Orderbook best-queue sizes (IDEA strategy)",
-    "best_queue_p50": "Orderbook tick_regime median_best_queue (IDEA strategy)",
     "volume_0945_pctile": "Indicators: trailing-60 volume to 09:45 (not published)",
-    "gamma_regime": "Options opt_gamma_regime (blocked until the sign is validated)",
     "suspended_strategies": "Trade Log scalping-drift monitor (Phase 10)",
     "setup_failures_today": "Trade Log (Phase 10)",
     "vrp_pctile": "Options §5.5 VRP percentile (needs the IV history, run Sat 2026-12-05)",
@@ -207,11 +181,19 @@ class InputAssembler:
         x["oi_age_min"] = opt.get("oi_age_min")
         x["smile_unfit"] = opt.get("smile_unfit")
         x["adx"] = None if self.adx is None else self.adx.adx
+        # Options writer walls (§4.11.4) and the holding-period expected move (§4.11.8), published by the desk
+        x["writer_walls"] = opt.get("writer_walls") if opt else None
+        x["expected_move_hold"] = opt.get("expected_move_hold") if opt else None
+        # dealer gamma: the sign convention is not validated, so the regime is UNVALIDATED — which never
+        # blocks or permits on its own (ready._f_mr blocks only a validated STRONG_NEGATIVE)
+        g = opt.get("gamma") if opt else None
+        x["gamma_regime"] = None if not opt else (str(g.get("regime")) if g and g.get("validated") and
+                                                 g.get("regime") else "UNVALIDATED")  # fmt: skip
         x["macro_event_within_15min"] = _event_near(self.events, now)
         exp = opt.get("expiry")
         x["expiry_day"] = None if exp is None else dt.date.fromisoformat(str(exp)) == now.date()
-        if exe:
-            x.update({k: v for k, v in exe.items() if k in NOT_BUILT_FIELDS})
+        if exe:  # engine.strat.derived.DerivedInputs: the fields built from the desks' state (2026-12-07)
+            x.update(exe)
         return x
 
 

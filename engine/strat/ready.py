@@ -98,9 +98,8 @@ def _f_ofi(f: _Filters, e: Entry, cfg: Any) -> None:
     m = f.need("minutes_since_open")
     if m is not None:
         f.block(float(m) < float(cfg.exe.OPEN_BLACKOUT_MIN), "opening blackout")
-    s = f.need("profile_shape")
-    if s is not None:
-        f.block(s == "D", "D-shaped balanced profile")
+    # the D-shaped-profile block was replaced by half lots on ranging days for every strategy (owner
+    # 2026-12-06 12:03, engine/risk/regime.py); it also kept this strategy dark until the profile matured
 
 
 def _f_jump(f: _Filters, e: Entry, cfg: Any) -> None:
