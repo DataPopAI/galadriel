@@ -60,6 +60,8 @@ class InputAssembler:
     ofi_abs: Dist = field(init=False)
     depth: Dist = field(init=False)
     slope_abs: Dist = field(init=False)
+    bar_vol: Dist = field(init=False)
+    last_bar_vol_pctile: float | None = None
     va: _VaAcceptance = field(default_factory=_VaAcceptance)
     last_bar: dict[str, Any] | None = None
     prior_high: float | None = None
@@ -76,6 +78,7 @@ class InputAssembler:
         self.ofi_abs = Dist("abs_ofi", self.min_n)
         self.depth = Dist("visible_depth", self.min_n)
         self.slope_abs = Dist("abs_cvd_slope", self.min_n)
+        self.bar_vol = Dist("bar_volume", self.min_n)
 
     def on_bar(self, bar: Mapping[str, Any], vah: float | None, val: float | None) -> None:
         """A completed 1-minute bar: OHLC, delta, volume (prices in points)."""
@@ -84,6 +87,9 @@ class InputAssembler:
         self.session_high = h if self.session_high is None else max(self.session_high, h)
         self.session_low = lo if self.session_low is None else min(self.session_low, lo)
         self.va.on_bar(float(bar["close"]), float(bar["volume"]), vah, val)
+        # the bar's volume ranked against this session's earlier bars (day_extreme_breakout's volume surge)
+        self.last_bar_vol_pctile = self.bar_vol.rank(float(bar["volume"]))
+        self.bar_vol.add(float(bar["volume"]))
         if self.adx is not None:  # Options §5.7: Wilder ADX on 1-minute bars
             self.adx.update(h, lo, float(bar["close"]))
         self.last_bar = dict(bar)
@@ -135,8 +141,9 @@ class InputAssembler:
         x["unfinished_levels"] = [float(p) for _, p in fp.get("open_unfinished") or []] if fp else None
         x["active_traps"] = ob.get("trap_zones") if ob else None
         b = self.last_bar
-        for k in ("open", "high", "low", "close", "delta"):
+        for k in ("open", "high", "low", "close", "delta", "volume"):
             x[f"bar_{k}"] = None if b is None else b.get(k)
+        x["bar_volume_pctile"] = self.last_bar_vol_pctile
         x["bar_closed"] = b is not None
         x["prior_session_high"], x["prior_session_low"] = self.prior_high, self.prior_low
         # --- Indicators

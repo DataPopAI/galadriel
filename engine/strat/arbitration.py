@@ -10,6 +10,7 @@ A. Regime gate — every strategy has an archetype; the Indicators desk's auctio
    IMBALANCE_UP             CE (pullback); PE only stretched CE only        CE only
    IMBALANCE_DOWN           PE (pullback); CE only stretched PE only        PE only
    TRANSITION / UNDEFINED   allowed                          allowed        allowed   (level + B + C still bind)
+   BREAKOUT (day_extreme_breakout) is never regime-blocked: it is the event that changes the regime.
 
    "stretched" (Execution §3.A.1b): a reversal may fade the imbalance only when price is at least
    exe.RESPONSIVE_MIN_Z standard deviations from session VWAP — an exhausted move, not a trend in progress.
@@ -27,6 +28,13 @@ B. Independent confirmation — strategies built on the same evidence count as o
 C. Two-sided market — when any strategy fired the opposite side within ``TWO_SIDED_MIN`` minutes, no entry
    either way (an undecided market; the same rule as STRATEGY_CONFLICT, extended in time).
 
+D. Confirmed breakout (owner 2026-12-07 15:12, after the missed 14:40-14:57 move) — a breakout strategy
+   (``BREAKOUT_IDS``) fired within ``BREAKOUT_LIVE_MIN`` and price still beyond the level it broke. While one
+   stands, the market is not undecided: trades WITH it ignore opposite signals (a lone flow burst or a fade
+   price has run through) and count the broken extreme as their key level; trades AGAINST it are blocked
+   (AGAINST_CONFIRMED_BREAKOUT) until price is back inside — then it is a failed break, and the reversal
+   setups take over.
+
 Every constant is provisional (OPEN_VALUES); the regime matrix and family map are reviewed after the PAPER
 month with the per-strategy, per-regime results (``engine.strat.learned``).
 """
@@ -37,7 +45,16 @@ import datetime as dt
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["ARCHETYPE", "FAMILY", "evidence", "family_of", "regime_block", "two_sided"]
+__all__ = [
+    "ARCHETYPE",
+    "BREAKOUT_IDS",
+    "FAMILY",
+    "confirmed_breakout",
+    "evidence",
+    "family_of",
+    "regime_block",
+    "two_sided",
+]
 
 TWO_SIDED_MIN = 10.0
 # Level-less flow signals: alive only while the flow that fired them persists — each strategy's own registered
@@ -46,6 +63,10 @@ TWO_SIDED_MIN = 10.0
 FLOW_ALIVE = {"flow_ofi_thin_book": "ofi", "flow_queue_imbalance": "ofi", "flow_jump_followthrough": "cvd_slope"}
 REFUTED_PTS = 8.0  # fallback only (no ATR yet: the first 14 minutes) = agents.plans.AT_LEVEL_PTS
 OI_WINDOW_STRIKES = 2
+# D: strategies whose signal is a confirmed break of a range edge, and how long that break stands while price
+# stays beyond the level (provisional, OPEN_VALUES)
+BREAKOUT_IDS = ("day_extreme_breakout", "vp_ib_extension")
+BREAKOUT_LIVE_MIN = 15.0
 
 ARCHETYPE = {
     # fades of an extreme / failed move back to the other side
@@ -60,6 +81,10 @@ ARCHETYPE = {
     "seas_intraday_momentum": "CONTINUATION",
     # travel to a target level
     "vp_lvn_traversal": "MAGNET", "fp_unfinished_auction_return": "MAGNET",
+    # a decisive break of the session extreme (owner 2026-12-07 15:12): not gated by the auction state at all
+    # — leaving a balance is what it trades, and a new session high cannot be "against" a downtrend that the
+    # auction state (a lagging read) still reports
+    "day_extreme_breakout": "BREAKOUT",
 }  # fmt: skip
 
 _FAMILY_OF = {"order_flow": "order_flow", "footprint": "order_flow", "confluence": "order_flow",
@@ -78,6 +103,8 @@ def regime_block(
 ) -> str | None:
     """A: the reason the regime forbids this archetype on this side, or None."""
     r = str(regime or "UNDEFINED")
+    if archetype == "BREAKOUT":
+        return None
     if r == "BALANCE" and archetype == "CONTINUATION":
         return "REGIME_BALANCE_NO_CONTINUATION"
     against = (r == "IMBALANCE_UP" and side == "PE") or (r == "IMBALANCE_DOWN" and side == "CE")
@@ -164,4 +191,29 @@ def two_sided(  # noqa: PLR0917
             if fut is not None and ref is not None and (fut - float(ref)) * up > refuted_pts:
                 continue  # price has run through the opposite signal's level: refuted, not two-sided
             return f"{c.get('strategy')} fired {c.get('dir')} {age:.0f} min ago"
+    return None
+
+
+def confirmed_breakout(
+    fired: Sequence[Mapping[str, Any]], now: dt.datetime, fut: float | None
+) -> dict[str, Any] | None:
+    """D: the newest breakout (``BREAKOUT_IDS``) that fired within ``BREAKOUT_LIVE_MIN`` minutes and that price
+    is still beyond — {side, level, strategy, age_min} — or None (no breakout, or price is back inside: failed)."""
+    if fut is None:
+        return None
+    for c in reversed(list(fired)):
+        if str(c.get("strategy")) not in BREAKOUT_IDS or c.get("dir") not in {"CE", "PE"}:
+            continue
+        try:
+            age = (now - dt.datetime.fromisoformat(str(c["ts"]))).total_seconds() / 60
+        except (KeyError, ValueError):
+            continue
+        if age < 0 or age > BREAKOUT_LIVE_MIN:
+            continue
+        lvl = _f(c.get("level_price"))
+        if lvl is None:
+            continue
+        up = 1.0 if c["dir"] == "CE" else -1.0
+        if (fut - lvl) * up > 0:
+            return {"side": c["dir"], "level": lvl, "strategy": str(c.get("strategy")), "age_min": round(age, 1)}
     return None

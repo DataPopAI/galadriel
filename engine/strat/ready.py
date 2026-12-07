@@ -125,11 +125,16 @@ def _f_ib(f: _Filters, e: Entry, cfg: Any) -> None:
     done = f.need("ib_complete")
     if done is not None:
         f.block(not done, "before the IB completes (10:15)")
-    hi, lo, atr = f.need("ib_high"), f.need("ib_low"), f.need("atr")
-    if hi is not None and lo is not None and atr is not None:
-        f.block(
-            float(hi) - float(lo) > float(cfg.strat.IB_MAX_WIDTH_ATR) * float(atr), "IB wider than IB_MAX_WIDTH_ATR"
-        )
+    # The "IB wider than IB_MAX_WIDTH_ATR" block was removed (owner 2026-12-07 15:12). It compared a
+    # 60-minute range with 1.5 × the 1-MINUTE ATR (about 15 pts), so it blocked almost every session, and on
+    # 2026-12-07 it kept the strategy dark through the 14:40-14:57 breakout (+90 pts).
+    _expiry(f)
+
+
+def _f_brk(f: _Filters, e: Entry, cfg: Any) -> None:
+    m = f.need("minutes_since_open")
+    if m is not None:
+        f.block(float(m) < float(e.param("BRK_MIN_SESSION_MIN")), "first BRK_MIN_SESSION_MIN minutes (opening range)")
     _expiry(f)
 
 
@@ -200,6 +205,7 @@ REGIME_FILTERS: dict[str, Callable[[_Filters, Entry, Any], None]] = {
     "vp_value_area_acceptance": _f_va,
     "vp_lvn_traversal": _f_lvn,
     "vp_ib_extension": _f_ib,
+    "day_extreme_breakout": _f_brk,
     "fp_unfinished_auction_return": _f_ua,
     "fp_delta_divergence_reversal": _f_div,
     "conf_absorption_at_naked_poc": _f_conf,

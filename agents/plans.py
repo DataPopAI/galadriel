@@ -30,6 +30,8 @@ liquid strike, so the Execution agent chooses between ready, correct plans inste
 * the nearest opposing key level (engine/ind/key_levels.py: a resistance above for a CE, a support below for a
   PE) and the room to it in index points; ``KEY_LEVEL_BEFORE_MIN_TARGET`` when that level stands before the
   strategy's minimum target (owner 2026-12-06: trade into room, not into a wall);
+* a confirmed breakout (arbitration D, owner 2026-12-07 15:12): a plan WITH it counts the broken session
+  extreme as its key level and is not blocked as two-sided; a plan AGAINST it is AGAINST_CONFIRMED_BREAKOUT;
 * reward/risk on premium, and the minimum-target premium that counts as "paid" for the time stop.
 
 Delta-only estimates (gamma helps a long option, theta hurts it): they are starting points the agent may
@@ -44,7 +46,7 @@ from typing import Any
 
 from agents.facts import near_atm_quotes
 from engine.mem.approvals import relaxed
-from engine.strat.arbitration import ARCHETYPE, evidence, family_of, regime_block, two_sided
+from engine.strat.arbitration import ARCHETYPE, confirmed_breakout, evidence, family_of, regime_block, two_sided
 from engine.strat.guards import Candidate, strategy_exit_plan
 from engine.strat.learned import Learned
 from engine.strat.registry import Registry
@@ -104,6 +106,8 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
     if fut is None:
         return []
     quotes = near_atm_quotes(view, 4, now)
+    # D (engine/strat/arbitration.py): a confirmed break of the session extreme that price is still beyond
+    brk = confirmed_breakout((view.get("strategies") or {}).get("fired") or [], now, fut)
     plans: list[dict[str, Any]] = []
     seen: set[str] = set()
     for c in reversed((view.get("strategies") or {}).get("candidates") or []):
@@ -184,9 +188,16 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         hit = key_level_at(view, fut, side, level, allowance, tol)
         plan["at_level"] = None if hit is None else hit[0]
         plan["level_score"] = None if hit is None else hit[1].get("score")
+        if plan["at_level"] is None and brk is not None and brk["side"] == side \
+                and 0 < (fut - float(brk["level"])) * up <= allowance:  # fmt: skip
+            # trading WITH a confirmed breakout: the broken extreme is the key level (owner 2026-12-07 15:12)
+            edge = "high" if up > 0 else "low"
+            plan["at_level"] = (f"with the confirmed break of {float(brk['level']):.0f} ({brk['strategy']}, "
+                                f"{brk['age_min']:.0f} min ago): price {abs(fut - float(brk['level'])):.0f} pts "
+                                f"beyond the broken {edge}")  # fmt: skip
         if not plan.get("blocked") and plan["at_level"] is None:
             _block(plan, "NOT_AT_KEY_LEVEL")
-        _arbitrate(plan, c, e, reg, view, now, float(cfg.exe.RESPONSIVE_MIN_Z))
+        _arbitrate(plan, c, e, reg, view, now, float(cfg.exe.RESPONSIVE_MIN_Z), brk)
         if not plan.get("blocked") and plan.get("room_pts") is not None and plan["room_pts"] < min_t:
             _block(plan, "KEY_LEVEL_BEFORE_MIN_TARGET")
         # D / E (engine/strat/learned.py): shadow values until the PAPER month ends, then they gate
@@ -207,6 +218,7 @@ def _arbitrate(  # noqa: PLR0917
     view: Mapping[str, Any],
     now: dt.datetime,
     min_z: float,
+    brk: Mapping[str, Any] | None = None,
 ) -> None:
     """Strategy arbitration (engine/strat/arbitration.py): regime gate, independent confirmation, two-sided
     market. Fields are always filled (the Execution agent and the meta model read them); the first failing
@@ -225,9 +237,17 @@ def _arbitrate(  # noqa: PLR0917
     ofi = ob.get("ofi") if ob.get("ofi") is not None else (ob.get("imbalance") or {}).get("ofi_depth3")
     flow = {"ofi": _f(ofi), "cvd_slope": _f(cvd.get("slope")) if isinstance(cvd, Mapping) else None}
     both = two_sided(fired, side, now, _f(plan.get("nifty_fut")), tol if tol is not None else AT_LEVEL_PTS, flow)
+    if both is not None and brk is not None and brk["side"] == side:
+        # D: a confirmed breakout this trade goes with — the opposite signal is a lone burst or a fade price has
+        # run through, not an undecided market (owner 2026-12-07 15:12)
+        plan["two_sided_ignored"] = f"{both}; overridden by the confirmed break of {float(brk['level']):.0f}"
+        both = None
     vz = _f(((view.get("ind_live") or {}).get("vwap") or {}).get("z_at_snapshot"))
-    plan.update(archetype=arch, family=fam, regime=regime, evidence=ev, two_sided=both, vwap_z=vz)
+    plan.update(archetype=arch, family=fam, regime=regime, evidence=ev, two_sided=both, vwap_z=vz,
+                breakout=None if brk is None else dict(brk))  # fmt: skip
     if plan.get("blocked"):
+        return
+    if brk is not None and brk["side"] != side and _block(plan, "AGAINST_CONFIRMED_BREAKOUT"):
         return
     rb = regime_block(arch, side, regime, vz, min_z)
     if rb is not None and _block(plan, rb):

@@ -16,6 +16,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from engine.exe.session import last_entry_time
+
 IMBALANCE = {"IMBALANCE_UP": 1, "IMBALANCE_DOWN": -1}
 EXHAUSTION_KINDS = (
     "exhaustion",
@@ -161,10 +163,7 @@ def arming_state(c: Mapping[str, Any], cfg_exe: Any, now: dt.time, session_open:
         blocking.append("PCTILE_SOURCE_NONE")
     if c.get("dashboard_present") is not True:
         blocking.append("DASHBOARD_ABSENT")
-    hf = dt.time.fromisoformat(str(cfg_exe.HARD_FLAT_TIME))
-    fst = flat_start_time(hf, int(cfg_exe.FLAT_START_MIN))
-    last = dt.datetime.combine(dt.date(2000, 1, 1), fst) - dt.timedelta(minutes=int(cfg_exe.MIN_TIME_STOP_MIN))
-    if now >= last.time():
+    if now >= last_entry_time(cfg_exe):  # owner 2026-12-07 15:12: exe.LAST_ENTRY_TIME (15:05; was 14:54)
         blocking.append("TOO_LATE_FOR_TIME_STOP")
     floor = dt.datetime.combine(dt.date(2000, 1, 1), session_open) + dt.timedelta(
         minutes=int(cfg_exe.OPEN_BLACKOUT_MIN)

@@ -250,3 +250,20 @@ def test_oi_wall_is_compared_in_futures_terms(reg: Registry) -> None:
     assert (r.direction, r.level_price) == ("CE", 25080.0)
     put = {"strike": 25000.0, "role": "SUPPORT", "state": "BROKEN", "concentration": 2.0}
     assert fire(reg, "opt_oi_wall_break", price=25095.0, oi_walls=[put], cvd_slope=1.0, basis=80.0) is None
+
+
+def test_day_extreme_breakout(reg: Registry) -> None:
+    """Owner 2026-12-07 15:12: a closed bar beyond the session extreme on a volume surge with delta behind it."""
+    base = {"bar_closed": True, "bar_close": 25930.0, "prior_session_high": 25920.0, "prior_session_low": 25700.0,
+            "bar_delta": 900.0, "bar_volume": 3000.0, "bar_volume_pctile": 92.0, "cvd_slope": 4.0,
+            "price": 25931.0}  # fmt: skip
+    assert fire(reg, "day_extreme_breakout", **base) == "CE"
+    r = run_trigger(reg.get("day_extreme_breakout"), base)
+    assert (r.level_price, r.level_id) == (25920.0, "SESSION_HIGH")
+    assert fire(reg, "day_extreme_breakout", **{**base, "bar_close": 25922.0}) is None  # a test, not a break
+    assert fire(reg, "day_extreme_breakout", **{**base, "bar_volume_pctile": 70.0}) is None  # no surge
+    assert fire(reg, "day_extreme_breakout", **{**base, "bar_delta": 300.0}) is None  # 10 % of volume
+    assert fire(reg, "day_extreme_breakout", **{**base, "cvd_slope": -1.0}) is None
+    down = {**base, "bar_close": 25690.0, "bar_delta": -900.0, "cvd_slope": -2.0, "price": 25690.0}
+    assert fire(reg, "day_extreme_breakout", **down) == "PE"
+    assert run_trigger(reg.get("day_extreme_breakout"), {**base, "bar_volume_pctile": None}).status == "INPUT_NULL"

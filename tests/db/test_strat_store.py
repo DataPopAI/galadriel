@@ -27,15 +27,15 @@ def db() -> Iterator[psycopg.Connection]:
         yield conn
 
 
-def test_sync_registers_29_trials_once_and_a_tweak_is_a_new_version(db: psycopg.Connection) -> None:
+def test_sync_registers_30_trials_once_and_a_tweak_is_a_new_version(db: psycopg.Connection) -> None:
     reg = load_registry(15, 15)
-    assert len(ss.sync_registry(db, reg)) == 29
-    assert ss.n_trials(db) == 29
+    assert len(ss.sync_registry(db, reg)) == 30
+    assert ss.n_trials(db) == 30
     assert ss.sync_registry(db, reg) == []  # unchanged: nothing written, the count never moves
     e = reg.get("flow_ofi_thin_book")
     tweaked = replace(reg, entries={**reg.entries, e.id: replace(e, content_hash="deadbeefdeadbeef")})
     assert ss.sync_registry(db, tweaked) == [("flow_ofi_thin_book", 2)]  # test 11: version n+1
-    assert ss.n_trials(db) == 30
+    assert ss.n_trials(db) == 31
     with pytest.raises(psycopg.errors.CheckViolation, match="NO_SILENT_REVISION"):
         db.execute("UPDATE galadriel.strategy_registry SET source_sha256 = 'x' WHERE id = 'flow_ofi_thin_book'")
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 from engine.plumbing.clock import IST
-from engine.strat.arbitration import ARCHETYPE, evidence, family_of, regime_block, two_sided
+from engine.strat.arbitration import ARCHETYPE, confirmed_breakout, evidence, family_of, regime_block, two_sided
 
 NOW = dt.datetime(2026, 12, 4, 11, 31, tzinfo=IST)
 
@@ -87,3 +87,19 @@ def test_a_level_less_flow_signal_expires_when_its_flow_turns() -> None:
     assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": 120.0, "cvd_slope": 3.0}) is None  # flow turned up
     assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": -80.0, "cvd_slope": 3.0}) is not None  # still down
     assert two_sided(fired, "CE", NOW, 25686.0, 25.0, {"ofi": None}) is not None  # unknown: price test (6 < 25)
+
+
+def test_a_confirmed_breakout_overrides_a_two_sided_market() -> None:
+    """Owner 2026-12-07 15:12: while price holds beyond a broken session extreme, trades with the break ignore
+    opposite signals and trades against it are blocked; back inside, the break has failed."""
+    fired = [{"ts": "2026-12-04T11:20:00+05:30", "strategy": "day_extreme_breakout", "dir": "CE", "price": 25931.0,
+              "level_price": 25920.0},
+             {"ts": "2026-12-04T11:28:00+05:30", "strategy": "flow_ofi_thin_book", "dir": "PE", "price": 25935.0,
+              "level_price": None}]  # fmt: skip
+    b = confirmed_breakout(fired, NOW, 25940.0)
+    assert b is not None
+    assert (b["side"], b["level"]) == ("CE", 25920.0)
+    assert confirmed_breakout(fired, NOW, 25915.0) is None  # back inside the old high: a failed break
+    assert confirmed_breakout(fired, NOW + dt.timedelta(minutes=20), 25940.0) is None  # older than 15 min
+    assert regime_block("BREAKOUT", "CE", "IMBALANCE_DOWN") is None
+    assert regime_block("BREAKOUT", "CE", "BALANCE") is None

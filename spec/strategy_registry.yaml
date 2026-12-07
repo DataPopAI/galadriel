@@ -144,7 +144,7 @@ sample_size:
     expected_max_sharpe_under_null:
       formula: "E[max SR] ~ sqrt(V[SR]) * [(1-gamma) * Phi_inv(1 - 1/N) + gamma * Phi_inv(1 - 1/(N*e))]"
       gamma: 0.5772
-      at_N_29: "multiplier = 2.059 at 29 trials (23 registry entries + 6 book setups); 2.045 at 28, 1.997 at 25. Use the FULL trial count, always."
+      at_N_29: "multiplier = 2.059 at 29 trials (23 registry entries + 6 book setups); 2.045 at 28, 1.997 at 25. Use the FULL trial count, always. Since 2026-12-07 (day_extreme_breakout): 30 trials, multiplier 2.073."
       meaning: >
         With 29 trials, the best one will show a Sharpe ratio
         about 2.06 standard deviations above zero FROM NOISE ALONE. Estimate
@@ -202,7 +202,7 @@ field_contract:
 #
 # Six book-derived setups already live in orderflow_knowledge.yaml (four in
 # `setups`, two in `liquidity_setups`) and are NOT duplicated here. They count
-# toward the trial total for Benjamini-Hochberg: 6 + 23 = 29 trials, which
+# toward the trial total for Benjamini-Hochberg: 6 + 24 = 30 trials (29 before day_extreme_breakout, 2026-12-07), which
 # raises the multiple-testing bar for everything (p <= 0.00345, expected
 # maximum Sharpe from noise 2.059 x SD(SR)). Always use the full count.
 #
@@ -645,7 +645,7 @@ strategies:
       min_target_pts: 20
     regime_filter:
       - "Blocked before 10:15 IST: the IB does not exist yet and an incomplete IB is not a narrower IB, it is a different construct."
-      - "Blocked when the IB is wider than IB_MAX_WIDTH_ATR (default 1.5 ATR): a session that has already covered its expected range has no extension left to give."
+      - "(Removed owner 2026-12-07 15:12: the IB_MAX_WIDTH_ATR width block. Measured against the 1-minute ATR it blocked almost every session, including the 14:40 breakout that ran 90 pts.)"
       - "Blocked on expiry day."
     claimed_edge: {win_rate: 0.38, mean_r: 0.35}
     sample_target: 349
@@ -655,6 +655,55 @@ strategies:
       unfiltered range extension on Nifty is the strategy family that lost
       money across 806 sessions and nine variants. If the filter adds nothing,
       this is that strategy with extra steps.
+
+  - id: day_extreme_breakout
+    name: "Decisive break of the session high / low on a volume surge with delta behind it"
+    family: volume_profile
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    registered: "Owner 2026-12-07 15:12, after the 14:40-14:57 move (futures 25,878 → 25,970) fired no CE plan: only PE reversals and one CE OFI signal fired, the IB width block kept vp_ib_extension dark, and the 14:54 clock refused the 14:56 candle."
+    literature:
+      - cite: "Dalton, Jones & Dalton, 'Mind Over Markets' — range extension and initiative activity"
+        finding: "A new session extreme made by initiative buying (or selling), with volume expanding, is the auction moving to find the other side; a new extreme on thin volume and no initiative is the failure case."
+      - cite: "StrikeATM Nifty ORB backtest (exclusions.unfiltered_breakout)"
+        finding: "Unfiltered range breaks lost across nine variants and 806 sessions. This entry is the filtered case: a closed bar beyond the session extreme AND a volume surge AND delta behind the bar AND the CVD slope agreeing. If the filters add nothing it is that excluded strategy with extra steps."
+    mechanism: >
+      A 1-minute bar that CLOSES beyond everything the session has traded so far, on
+      a volume surge, with its own delta and the CVD slope pointing the same way, is
+      initiative participants accepting new prices — not a probe. Stops resting
+      beyond the extreme add fuel. Entering on the close of that bar buys the move
+      while the participants driving it are still active.
+    inputs:
+      available: [candles, cvd, footprint]
+      new: [prior_session_high, prior_session_low, bar_volume_pctile]
+    params:
+      BRK_MIN_PTS: {value: 3, method: fixed_points, provisional: true, note: "The bar must close at least this far beyond the prior session extreme: a close AT the high is a test, not a break."}
+      BRK_VOL_PCTILE: {value: 80, method: percentile, note: "The break bar's volume ranks at or above the 80th percentile of this session's 1-minute bars (the volume surge)."}
+      BRK_DELTA_FRAC: {value: 0.15, method: ratio, provisional: true, note: "Bar delta / bar volume at least 0.15 in the break direction (delta behind the bar)."}
+      BRK_MIN_SESSION_MIN: {value: 30, method: minutes, note: "No entry in the first 30 minutes: an extreme set from a few bars is the opening range, the measured loser."}
+    entry_rule: |
+      up_break   = bar_closed and bar_close > prior_session_high + BRK_MIN_PTS
+      down_break = bar_closed and bar_close < prior_session_low  - BRK_MIN_PTS
+      surge      = bar_volume_pctile >= BRK_VOL_PCTILE
+      long_ce    = up_break   and surge and bar_delta / bar_volume >=  BRK_DELTA_FRAC and cvd_slope > 0
+      long_pe    = down_break and surge and bar_delta / bar_volume <= -BRK_DELTA_FRAC and cvd_slope < 0
+    exit_rule: >
+      Thesis invalid on a close back inside the prior extreme (the level). Standard
+      premium stop and target; time stop 30 minutes; the 15:15 hard flat closes anything left.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 30
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked in the first BRK_MIN_SESSION_MIN minutes."
+      - "Blocked on expiry day."
+    claimed_edge: {win_rate: 0.40, mean_r: 0.30}
+    sample_target: 349
+    falsification: >
+      RETIRE if mean R is not positive over 349 trades, or if breaks that fail the
+      volume and delta filters (shadow-logged) do as well as those that pass: then
+      this is exclusions.unfiltered_breakout and must go.
 
 # ---------------------------------------------------------------------------
 # FAMILY C — FOOTPRINT (requires the stored grid, orderflow_knowledge v7)
@@ -1732,12 +1781,12 @@ open_questions:
 # EXPECTED SURVIVAL — the honest number
 # ============================================================================
 expected_survival:
-  registered: 23
+  registered: 24
   plus_book_setups: 6
-  total_trials: 29
+  total_trials: 30
 
   expectation: >
-    Two to four of these twenty-nine will reach LIVE. That is not pessimism; it
+    Two to four of these thirty will reach LIVE. That is not pessimism; it
     is what the multiple-testing arithmetic implies. With 29 trials, the best
     performer will show a Sharpe about 2.06 standard deviations above zero from
     noise alone, and the Benjamini-Hochberg threshold at q = 0.10 requires the

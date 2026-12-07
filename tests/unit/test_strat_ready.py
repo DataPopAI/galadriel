@@ -75,7 +75,7 @@ def test_unproven_is_never_rank_one(reg: Registry, cfg: Any) -> None:
     assert rl["eligible"], rl["ineligible_summary"]
     assert all(e["unproven"] and e["rank"] is None for e in rl["eligible"])
     assert rl["baseline"] == {"id": None, "label": "NO_BASELINE_EVIDENCE"}
-    assert rl["n_trials"] == 29
+    assert rl["n_trials"] == 30
 
 
 def test_eligibility_is_an_and_naming_the_failing_precondition(reg: Registry, cfg: Any) -> None:
@@ -176,7 +176,7 @@ def test_exit_plan_floors_and_targets(reg: Registry, cfg: Any) -> None:
     e = reg.get("seas_intraday_momentum")
     plan = strategy_exit_plan(_cand(e.id, "CE"), e, cfg)
     assert plan is not None
-    assert plan["clock_exit"] == "15:09"
+    assert plan["clock_exit"] == "15:10"
     assert plan["time_stop_min"] == 25.0
     assert plan["delta_band"] == [0.45, 0.65]
     assert plan["min_target_pts"] == 15.0

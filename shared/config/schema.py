@@ -146,14 +146,15 @@ class ExecutionConfig(_Desk):
     FILL_SPREAD_CONFOUND_PCTILE: int  # set; EXE §7.6A.2, §7.6A.3
     FI_REF: float | None  # calibrated; EXE §8.4, §14
     FLAT_MARKET_MIN: int  # set; EXE §6.2A.1, §15.12
-    FLAT_START_MIN: int  # set; EXE §6.2A.1, §6.2A.3, §7.1A, §9.2B, §15.12
+    FLAT_START_MIN: int  # set; EXE §6.2A.1, §6.2A.3, §7.1A, §9.2B, §15.12. Owner 2026-12-07 15:12: 5 (orderly exit 15:10, was 6 = 15:09) so a 15:05 entry has five minutes before the flatten
     F_MIN: float  # set; EXE §2, §5.1, §14
     HALVE_MIN_GAIN_R: float  # set; EXE §8.5A.6b, §8.5A.9
     HALVE_MIN_RUNWAY_MIN: int  # set; EXE §8.5A.6b, §8.5A.9
-    HARD_FLAT_TIME: dt.time  # set; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)
+    HARD_FLAT_TIME: dt.time  # set; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:10 (FLAT_START_MIN 5), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 15:05 (LAST_ENTRY_TIME, owner 2026-12-07 15:12 — was 14:54 = flat start − MIN_TIME_STOP_MIN)
     IV_COLLAPSE_PCT: float  # set; EXE §8.5A.9, §9.2, §9.2C
     IV_TIGHTEN_TRIGGER: float  # set; EXE §8.5B.5, §8.5B.8
     IV_WIDEN_TRIGGER: float  # set; EXE §8.5B.5, §8.5B.8
+    LAST_ENTRY_TIME: dt.time  # set; Owner 2026-12-07 15:12: new entries allowed after 14:54 (the 14:56 breakout candle was refused by the clock) and every position closed at 15:15. Overrides F20 (an entry must reach its time stop before the orderly flatten): a late entry's time stop is cut to the orderly flatten (15:10) and the 15:15 hard flat closes anything left. Never later than the orderly flatten start (tested)
     LIQ_MULT: float  # set; EXE §8.5B.2, §8.5B.8
     LIVE_TRADING_ENABLED: bool  # set; EXE §6.2B.7, §6.2B.7.3, §6.2B.8
     LIVE_UNCALIBRATED_ACK: bool  # set; EXE §6.2B.7, §6.2B.7.3, §6.2B.8
@@ -388,7 +389,7 @@ class OptionsConfig(_Desk):
     GEX_POSITIVE_THRESHOLD: float | None  # calibrated; OPT §4.4, §5.8, §11
     GEX_SIGN_CONVENTION: Literal['DEALER_LONG_CALLS_SHORT_PUTS', 'DEALER_SHORT_BOTH', 'DEALER_LONG_BOTH', 'NONE']  # set; OPT §4.4, §11; M (opt_gamma_regime)
     GREEK_TOLERANCE: float  # set; OPT §6.6, §11
-    HARD_FLAT_TIME: dt.time  # ref exe.HARD_FLAT_TIME; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:09 (FLAT_START_MIN 6), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 14:54 (flat start − MIN_TIME_STOP_MIN, so every entry can reach its own time stop)
+    HARD_FLAT_TIME: dt.time  # ref exe.HARD_FLAT_TIME; EXE §3.A.1a, §6.2A, §6.2A.1, §6.2A.2, §6.2B.2, §6.2B.3, §6.2B.6, §7.1A, §15.12; OPT §11. Owner 2026-12-07: intraday (MIS) equity and F&O positions are squared off by the broker at 15:20 (BROKER_SQUAREOFF_TIME), so the fund is flat by 15:15 — five minutes before, never left to the broker's auto square-off (was 15:29). Orderly exit 15:10 (FLAT_START_MIN 5), market exit 15:13 (FLAT_MARKET_MIN 2); last new entry 15:05 (LAST_ENTRY_TIME, owner 2026-12-07 15:12 — was 14:54 = flat start − MIN_TIME_STOP_MIN)
     IVP_MAX_FOR_BUYING: int  # set; OPT §5.4, §7, §11
     IV_BACKFILL_YEARS: int  # set; OPT §11 (was 3). Owner 2026-12-07 09:54: FYERS Prime history — expired NSE F&O from 10 Oct 2018, intraday active contracts from 4 Dec 2017, daily from 1998 (Plans & Limits page, read 2026-12-07); 8 years reaches back to Dec 2018
     IV_EWMA_SEC: int  # set; OPT §3.4, §11
@@ -667,7 +668,7 @@ class StrategiesConfig(_Desk):
     ECS_CALIBRATED: bool  # set; STRAT §7.A.3.6, §14
     EXPIRY_PIN_TOL_PTS: float  # provisional; REGISTRY exclusions.expiry_day_long_premium. Half the 50-pt Nifty strike interval: price within it sits at the pinning strike (Ni, Pearson & Poteshman 2005: clustering at high-OI strikes on expiration)
     FDR_Q: float  # set; STRAT §1.3, §14
-    IB_MAX_WIDTH_ATR: float  # set; REGISTRY vp_ib_extension regime_filter (default 1.5 ATR)
+    IB_MAX_WIDTH_ATR: float  # set; REGISTRY vp_ib_extension regime_filter (default 1.5 ATR). NOT APPLIED since owner 2026-12-07 15:12: it was measured against the 1-minute ATR (~15 pts) and blocked almost every session, including the 14:40 breakout
     LATENCY_EXCLUDE_MS: int | None  # runtime; STRAT §2.1, §14
     LCB_Z: float  # set; STRAT §10.3, §14, §16, §16.C
     MAX_CONDITION_DIMS: int  # set; STRAT §8.3, §14

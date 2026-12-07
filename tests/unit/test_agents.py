@@ -462,12 +462,13 @@ def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) 
     assert rt.book.st["trades_today"][-1]["reason"] == "TRAIL"
 
 
-def test_no_new_entry_after_1454_and_flat_by_1515(tmp_path: Path) -> None:
-    """Owner 2026-12-07: MIS square-off at 15:20 → last entry 14:54, hard flat 15:15 (5 min before the broker)."""
+def test_no_new_entry_after_1505_and_flat_by_1515(tmp_path: Path) -> None:
+    """Owner 2026-12-07 15:12: last entry 15:05 (was 14:54), hard flat 15:15 (5 min before the broker's 15:20)."""
     rt = runtime(tmp_path)
-    t = NOW.replace(hour=14, minute=53)
+    t = NOW.replace(hour=14, minute=56)
     assert rt.guard.window(t, dt.time(9, 15), dt.time(15, 30)) is None
-    assert rt.guard.window(t.replace(minute=54), dt.time(9, 15), dt.time(15, 30)) == "CLOSE_BLACKOUT"
+    assert rt.guard.window(t.replace(hour=15, minute=4), dt.time(9, 15), dt.time(15, 30)) is None
+    assert rt.guard.window(t.replace(hour=15, minute=5), dt.time(9, 15), dt.time(15, 30)) == "CLOSE_BLACKOUT"
 
 
 def test_option_book_sets_price_and_caps_size(tmp_path: Path) -> None:
@@ -564,3 +565,54 @@ def test_plans_price_from_the_live_views_raw_quotes() -> None:
     ce = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}[(25500, "CE")]
     assert not ce["stale"]
     assert ce["ask"] == 101.0
+
+
+def test_breakout_plan_goes_with_the_break_and_blocks_fades() -> None:
+    """Owner 2026-12-07 15:12 (the missed 14:40 move): a confirmed break of the session high is its own key
+    level, a lone opposite flow burst does not make the market two-sided, and a PE fade is blocked."""
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    v = view()
+    v["key_levels"] = [v["key_levels"][1]]  # only the resistance at 25,600: no support under price
+    ts = (NOW - dt.timedelta(seconds=30)).isoformat()
+    brk = {
+        "ts": ts,
+        "strategy": "day_extreme_breakout",
+        "dir": "CE",
+        "relation": "WITH",
+        "price": 25528.0,
+        "level": "SESSION_HIGH",
+        "level_price": 25520.0,
+        "target": None,
+        "why": ["closed above the high"],
+    }
+    fade = {
+        "ts": ts,
+        "strategy": "sweep_reversal",
+        "dir": "PE",
+        "relation": "AGAINST",
+        "price": 25529.0,
+        "level": "PDH",
+        "level_price": 25535.0,
+        "target": 25500.0,
+        "why": ["swept 25535"],
+    }
+    burst = {"ts": ts, "strategy": "flow_ofi_thin_book", "dir": "PE", "price": 25529.0, "level_price": None}
+    v["strategies"]["candidates"] = [fade, brk]
+    v["strategies"]["fired"] = [brk, fade, burst]
+    v["orderbook"]["ofi"] = -50.0  # the burst's own flow still points down
+    v["quotes"]["NSE:X25500PE"] = {**v["quotes"][SYM]}  # a tight PE book too
+    plans = {p["strategy"]: p for p in trade_plans(v, reg, CFG, NOW)}
+    ce, pe = plans["day_extreme_breakout"], plans["sweep_reversal"]
+    assert str(ce["at_level"]).startswith("with the confirmed break of 25520")
+    assert ce["two_sided"] is None
+    assert "overridden by the confirmed break" in ce["two_sided_ignored"]
+    assert ce.get("blocked") is None, ce
+    assert pe["blocked"] == "NOT_AT_KEY_LEVEL"
+    # a fade AT a key resistance is still refused while price holds beyond the broken high
+    v["key_levels"] = [{"price": 25532.0, "low": 25530.0, "high": 25534.0, "role": "RESISTANCE", "rank": 1,
+                        "score": 4.0, "sources": ["prev-day high"]}]  # fmt: skip
+    pe = {p["strategy"]: p for p in trade_plans(v, reg, CFG, NOW)}["sweep_reversal"]
+    assert pe["blocked"] == "AGAINST_CONFIRMED_BREAKOUT", pe

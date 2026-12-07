@@ -359,14 +359,33 @@ export function Dashboard({
         </div>
         <div className="right-col">
           <div className="card position">
-            {pos.length === 0 ? (
+            {pos.length === 0 && !eng && frame?.agents ? (
+              // owner 2026-12-07: the AI agents trade (paper); the legacy code engine is not running, so the
+              // card shows the agents' own position and status instead of "engine not running"
+              <div>
+                {frame.agents.position ? (
+                  <>
+                    <b>{frame.agents.mode}</b> · {frame.agents.position}
+                  </>
+                ) : (
+                  <>
+                    Flat — AI agents {frame.agents.rung.toLowerCase()}
+                    {frame.agents.decision
+                      ? ` · last: ${frame.agents.decision}`
+                      : ""}
+                  </>
+                )}
+                <br />
+                Trades today {frame.agents.trades_today}
+              </div>
+            ) : pos.length === 0 ? (
               <div>
                 Flat
                 {eng?.blocking
                   ? ` — ${eng.blocking}`
                   : eng
                     ? ""
-                    : " — engine not running"}
+                    : " — agents status unavailable"}
               </div>
             ) : (
               pos.map((p) => (

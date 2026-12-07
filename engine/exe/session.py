@@ -25,7 +25,7 @@ def _minus(t: dt.time, minutes: float) -> dt.time:
 def flat_schedule(cfg_exe: Any, expiring_contract: bool) -> dict[str, dt.time]:
     """§6.2A.1 / §6.2B.3 — orderly start, market escalation and must-be-flat, per CONTRACT.
 
-    Normal (owner 2026-12-07, MIS square-off 15:20): 15:09 orderly · 15:13 market · 15:15 flat.
+    Normal (owner 2026-12-07, MIS square-off 15:20): 15:10 orderly · 15:13 market · 15:15 flat.
     Expiring contracts: 14:50 orderly · 14:58 market
     · 15:00 flat (EXPIRY_FLAT_TIME), which also keeps them out of the 15:00–15:30 settlement VWAP."""
     if expiring_contract:
@@ -38,11 +38,17 @@ def flat_schedule(cfg_exe: Any, expiring_contract: bool) -> dict[str, dt.time]:
 
 
 def last_entry_time(cfg_exe: Any) -> dt.time:
-    """The last moment a NEW entry may open: the orderly flatten start (HARD_FLAT_TIME − FLAT_START_MIN) less
-    MIN_TIME_STOP_MIN, so every entry can reach its own time stop (F20). 15:15 flat → 14:54 (owner 2026-12-07:
-    MIS square-off at 15:20)."""
+    """The last moment a NEW entry may open.
+
+    Owner 2026-12-07 15:12: exe.LAST_ENTRY_TIME (15:05), never later than the orderly flatten start
+    (HARD_FLAT_TIME − FLAT_START_MIN = 15:10). This overrides F20 (orderly start − MIN_TIME_STOP_MIN = 14:54
+    before): the 14:56 breakout candle was refused by the clock. A late entry's time stop is cut to the orderly
+    flatten and the 15:15 hard flat closes anything left. Without LAST_ENTRY_TIME the F20 rule applies."""
     start = _minus(_t(cfg_exe.HARD_FLAT_TIME), float(cfg_exe.FLAT_START_MIN))
-    return _minus(start, float(cfg_exe.MIN_TIME_STOP_MIN))
+    owner = getattr(cfg_exe, "LAST_ENTRY_TIME", None)
+    if owner is None:
+        return _minus(start, float(cfg_exe.MIN_TIME_STOP_MIN))
+    return min(_t(owner), start)
 
 
 def flat_phase(now: dt.time, sched: Mapping[str, dt.time]) -> str:
@@ -72,8 +78,8 @@ def entry_clock(now: dt.time, cfg: Any, expiring_contract: bool, session_end: dt
     sched = flat_schedule(exe, expiring_contract)
     if now >= _t(exe.HARD_FLAT_TIME):
         out.append("HARD_FLAT_TIME")
-    # F20: an entry must be able to reach its own time stop before the orderly flatten starts
-    last = _minus(sched["orderly"], float(exe.MIN_TIME_STOP_MIN))
+    # F20, overridden by the owner's LAST_ENTRY_TIME (2026-12-07 15:12; see last_entry_time)
+    last = last_entry_time(exe) if not expiring_contract else _minus(sched["orderly"], float(exe.MIN_TIME_STOP_MIN))
     if now >= last:
         out.append("CANNOT_REACH_TIME_STOP")
     if expiring_contract and now >= _t(exe.EXPIRY_CUTOFF_TIME):

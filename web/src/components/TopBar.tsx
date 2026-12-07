@@ -8,12 +8,12 @@ import type { Frame } from "../types";
  * The PAPER/LIVE switch is display-only until the engine (Phase 10) exposes its confirmed switch.
  */
 
-// owner 2026-12-06 / 07: entries from 09:25; MIS square-off 15:20, so last entry 14:54, flat by 15:15
+// owner 2026-12-06 / 07: entries from 09:25; last entry 15:05 (owner 15:12, was 14:54); MIS square-off 15:20, flat by 15:15
 const DEADLINES: readonly [string, string][] = [
   ["09:15", "open"],
   ["09:25", "entries open"],
-  ["14:54", "last entry"],
-  ["15:09", "flat start"],
+  ["15:05", "last entry"],
+  ["15:10", "flat start"],
   ["15:15", "hard flat"],
 ];
 

@@ -171,7 +171,7 @@ def exclusion_guard(c: Candidate, x: Mapping[str, Any], reg: Registry, cfg: Any)
     elif shape == "D":
         pvah, pval = _v(x, "prior_vah"), _v(x, "prior_val")
         clears = (
-            c.strategy_id == "vp_value_area_acceptance"
+            c.strategy_id in ("vp_value_area_acceptance", "day_extreme_breakout")
             and pvah is not None
             and pval is not None
             and (c.signal_price > float(pvah) if c.direction == "CE" else c.signal_price < float(pval))

@@ -16,11 +16,11 @@ END_NORMAL = T(15, 30)  # until 7 Dec; 15:45 after (read from the calendar, neve
 
 def test_flat_schedule_normal_and_expiring() -> None:
     n = s.flat_schedule(CFG.exe, expiring_contract=False)
-    assert (n["orderly"], n["market"], n["flat"]) == (T(15, 9), T(15, 13), T(15, 15))  # MIS square-off 15:20
+    assert (n["orderly"], n["market"], n["flat"]) == (T(15, 10), T(15, 13), T(15, 15))  # MIS square-off 15:20
     e = s.flat_schedule(CFG.exe, expiring_contract=True)
     assert (e["orderly"], e["market"], e["flat"]) == (T(14, 50), T(14, 58), T(15, 0))
-    assert s.flat_phase(T(15, 8, 59), n) == "OPEN"
-    assert s.flat_phase(T(15, 9), n) == "ORDERLY_EXIT"
+    assert s.flat_phase(T(15, 9, 59), n) == "OPEN"
+    assert s.flat_phase(T(15, 10), n) == "ORDERLY_EXIT"
     assert s.flat_phase(T(15, 13), n) == "MARKET_EXIT"
     assert s.flat_phase(T(15, 15), n) == "MUST_BE_FLAT"
 
@@ -31,11 +31,15 @@ def test_hard_flat_breach_is_per_contract() -> None:
     assert s.hard_flat_breach(T(15, 15), pos, CFG.exe) == ["HARD_FLAT_BREACH:g1", "HARD_FLAT_BREACH:g2"]
 
 
-def test_entry_clock_last_entry_is_1454() -> None:
-    """Owner 2026-12-07: MIS square-off 15:20 → hard flat 15:15, orderly 15:09, last entry 14:54."""
-    assert s.entry_clock(T(14, 53), CFG, False, T(15, 45)) == []
-    assert "CANNOT_REACH_TIME_STOP" in s.entry_clock(T(14, 54), CFG, False, T(15, 45))
-    assert s.last_entry_time(CFG.exe) == T(14, 54)
+def test_entry_clock_last_entry_is_1505() -> None:
+    """Owner 2026-12-07: MIS square-off 15:20 → hard flat 15:15, orderly 15:10; last entry 15:05 (owner 15:12,
+    was 14:54), never after the orderly flatten."""
+    assert s.entry_clock(T(14, 56), CFG, False, T(15, 45)) == []  # the 14:56 breakout candle
+    assert s.entry_clock(T(15, 4), CFG, False, T(15, 45)) == []
+    assert "CANNOT_REACH_TIME_STOP" in s.entry_clock(T(15, 5), CFG, False, T(15, 45))
+    assert s.last_entry_time(CFG.exe) == T(15, 5)
+    late = CFG.exe.model_copy(update={"LAST_ENTRY_TIME": T(15, 14)})
+    assert s.last_entry_time(late) == T(15, 10)  # capped at the orderly flatten start
     assert "CLOSE_BLACKOUT" in s.entry_clock(T(15, 10), CFG, False, END_NORMAL)
     assert "EXPIRY_CUTOFF" in s.entry_clock(T(14, 0), CFG, True, END_NORMAL)
     # expiring contract: flat 15:00, orderly 14:50 → last entry 14:35, but the 14:00 cutoff is stricter

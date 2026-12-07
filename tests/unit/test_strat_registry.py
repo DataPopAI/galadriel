@@ -16,19 +16,19 @@ def _reg() -> Registry:
     return load_registry(15, 15)
 
 
-def test_trial_count_is_the_full_29() -> None:
+def test_trial_count_is_the_full_30() -> None:
     r = _reg()
-    assert r.n_trials == 29  # 23 registry entries + 6 book setups (Strategies §5.0.1)
+    assert r.n_trials == 30  # 24 registry entries + 6 book setups (Strategies §5.0.1)
     assert sum(1 for e in r.entries.values() if e.source == "BOOK") == 6
-    assert bh_threshold(1, r.n_trials, 0.10) == pytest.approx(0.00345, abs=1e-5)
-    assert expected_max_sharpe(r.n_trials, 1.0) == pytest.approx(2.059, abs=0.002)
+    assert bh_threshold(1, r.n_trials, 0.10) == pytest.approx(0.00333, abs=1e-5)
+    assert expected_max_sharpe(r.n_trials, 1.0) == pytest.approx(2.073, abs=0.002)
 
 
 def test_every_entry_declares_its_relation_and_each_entry_strategy_has_one_trigger() -> None:
     r = _reg()
     assert all(e.auction_relation in ("WITH", "AGAINST", "PER_TRADE", "NOT_AN_ENTRY") for e in r.entries.values())
     assert_trigger_coverage(list(r.entries.values()))
-    assert len(TRIGGERS) == 20  # 14 registry entry strategies + 6 book setups
+    assert len(TRIGGERS) == 21  # 15 registry entry strategies + 6 book setups
 
 
 def _write(tmp: Path, mutate) -> tuple[Path, Path]:  # type: ignore[no-untyped-def]

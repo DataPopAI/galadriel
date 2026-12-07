@@ -198,6 +198,28 @@ def trigger_vp_ib_extension(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
     return _none(e)
 
 
+def trigger_day_extreme_breakout(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
+    """A closed bar beyond the prior session extreme by BRK_MIN_PTS, volume pctile ≥ BRK_VOL_PCTILE, bar delta /
+    volume ≥ BRK_DELTA_FRAC in the break direction and the CVD slope agreeing (owner 2026-12-07 15:12)."""
+    closed, c, hi, lo, d, v, vp, slope = _need(
+        x, "bar_closed", "bar_close", "prior_session_high", "prior_session_low", "bar_delta", "bar_volume",
+        "bar_volume_pctile", "cvd_slope",
+    )  # fmt: skip
+    if not closed or float(v) <= 0 or float(vp) < float(e.param("BRK_VOL_PCTILE")):
+        return _none(e)
+    m, frac, ratio = float(e.param("BRK_MIN_PTS")), float(e.param("BRK_DELTA_FRAC")), float(d) / float(v)
+    px = float(x["price"]) if x.get("price") is not None else float(c)
+    if float(c) > float(hi) + m and ratio >= frac and float(slope) > 0:
+        return _fire(e, "CE", px, f"closed {float(c) - float(hi):.0f} pts above the session high on a "
+                     f"volume surge (pctile {float(vp):.0f}), delta {ratio:+.0%} of volume",
+                     level_price=float(hi), level_id="SESSION_HIGH")  # fmt: skip
+    if float(c) < float(lo) - m and ratio <= -frac and float(slope) < 0:
+        return _fire(e, "PE", px, f"closed {float(lo) - float(c):.0f} pts below the session low on a "
+                     f"volume surge (pctile {float(vp):.0f}), delta {ratio:+.0%} of volume",
+                     level_price=float(lo), level_id="SESSION_LOW")  # fmt: skip
+    return _none(e)
+
+
 # --- Family C — footprint ------------------------------------------------------------------------
 
 
@@ -456,6 +478,7 @@ TRIGGERS: dict[str, Callable[[Entry, Mapping[str, Any]], TriggerResult]] = {
     "vp_value_area_acceptance": trigger_vp_value_area_acceptance,
     "vp_lvn_traversal": trigger_vp_lvn_traversal,
     "vp_ib_extension": trigger_vp_ib_extension,
+    "day_extreme_breakout": trigger_day_extreme_breakout,
     "fp_unfinished_auction_return": trigger_fp_unfinished_auction_return,
     "fp_delta_divergence_reversal": trigger_fp_delta_divergence_reversal,
     "conf_absorption_at_naked_poc": trigger_conf_absorption_at_naked_poc,
