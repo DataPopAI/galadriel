@@ -386,6 +386,15 @@ def fill_vwap_curve(body: dict[str, Any]) -> None:
     """Every minute of today gets a VWAP point (owner 2026-12-07): a minute without the print-based value
     (before the recorder started, or a bar the view did not stamp) takes the session VWAP of the exchange's
     1-minute candles — cumulative typical price × volume from the open."""
+    acc: dict[str, list[float]] = {}  # history sessions: each its own VWAP (a live view started before this
+    for hb in body.get("history") or []:  # code carries history bars without one)
+        if hb.get("vwap") is not None:
+            continue
+        pv_ = acc.setdefault(str(hb.get("session")), [0.0, 0.0])
+        if hb.get("h") is not None and hb.get("l") is not None and hb.get("c") is not None and hb.get("v"):
+            pv_[0] += (float(hb["h"]) + float(hb["l"]) + float(hb["c"])) / 3 * float(hb["v"])
+            pv_[1] += float(hb["v"])
+        hb["vwap"] = round(pv_[0] / pv_[1], 2) if pv_[1] > 0 else None
     vc = body.get("vwap_curve")
     bars = body.get("bars") or []
     if not isinstance(vc, dict) or not bars:
