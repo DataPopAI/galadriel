@@ -76,6 +76,7 @@ AT_LEVEL_PTS = 8.0  # used only when no ATR is known yet (first 14 minutes)
 # owner 2026-12-07 15:30 (catch trending moves): archetypes that trade WITH the move, and the score a level ahead
 # needs to stop such a trade in a one-sided market (prev-day / weekly anchors score >= 3; today's own high / low 2)
 TREND_ARCHETYPES = ("CONTINUATION", "BREAKOUT")
+TARGET_MAX_MULT = 2.0  # the premium-risk target floor may ask at most this × the planned index travel
 WALL_MIN_SCORE = 3.0
 DELTA_FLOOR = 0.35
 MIN_STOP_FRAC = 0.05
@@ -188,6 +189,16 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         max_stop = float(cfg.opt.PREMIUM_STOP_PCT)  # the premium backstop (Options §9.2)
         stop = ask - d * stop_pts
         stop = min(ask * (1 - MIN_STOP_FRAC), max(ask * (1 - max_stop), stop))
+        # the target is floored at MIN_RR × the PREMIUM risk, not only the index stop: when the 5 % noise floor
+        # widens a tight structural stop, a target sized on index points alone fell below 1.5R and the plan was
+        # REWARD_RISK_BELOW_MIN_RR (2026-12-07: 806 plans, e.g. 14:58 absorption_breakout CE at R/R 1.39 with
+        # the move still running). Owner 2026-12-07 15:30: fix what kept the system out of trends. A target
+        # needing more than TARGET_MAX_MULT × the minimum target of index travel is left as it was (blocked).
+        need = float(cfg.risk.MIN_RR) * (ask - stop) / d if d > 0 else tgt_pts
+        if tgt_pts < need <= TARGET_MAX_MULT * max(min_t, tgt_pts):
+            tgt_pts = need
+            plan["points_to_target"] = round(tgt_pts, 2)
+            plan["target_floor"] = "MIN_RR x premium risk"
         target = ask + d * tgt_pts
         plan.update({
             "strike": leg["strike"], "symbol": leg.get("symbol"), "delta": round(d, 3), "bid": bid, "ask": ask,

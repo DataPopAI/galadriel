@@ -642,3 +642,20 @@ def test_a_with_trend_plan_stands_at_its_own_structure() -> None:
     (q,) = trade_plans(v, reg, CFG, NOW)
     assert q["market_read"]["score"] < 0.2
     assert q["blocked"] == "NOT_AT_KEY_LEVEL"
+
+
+def test_target_floors_at_min_rr_times_the_premium_risk() -> None:
+    """2026-12-07: the 5 % premium-stop floor widened tight structural stops, so index-sized targets fell under
+    1.5R (806 plans blocked REWARD_RISK_BELOW_MIN_RR). The target now covers MIN_RR × the premium risk."""
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    v = view()
+    c = v["strategies"]["candidates"][0]
+    c.update(level_price=25526.0, target=None)  # invalidation 25521: 9 pts, 4.5 premium < the 5 % floor
+    (p,) = trade_plans(v, reg, CFG, NOW)
+    assert p["stop_premium"] == 95.95  # 101 × 0.95
+    assert p["target_floor"] == "MIN_RR x premium risk"
+    assert p["reward_risk"] >= 1.5
+    assert p.get("blocked") != "REWARD_RISK_BELOW_MIN_RR"
