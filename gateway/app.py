@@ -382,6 +382,28 @@ def api_eod(request: Request, date: str = Query(default="")) -> Response:
     return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
 
 
+def fill_vwap_curve(body: dict[str, Any]) -> None:
+    """Every minute of today gets a VWAP point (owner 2026-12-07): a minute without the print-based value
+    (before the recorder started, or a bar the view did not stamp) takes the session VWAP of the exchange's
+    1-minute candles — cumulative typical price × volume from the open."""
+    vc = body.get("vwap_curve")
+    bars = body.get("bars") or []
+    if not isinstance(vc, dict) or not bars:
+        return
+    vals = list(vc.get("values") or [])
+    if len(vals) != len(bars) or all(v is not None for v in vals):
+        return
+    pv = vol = 0.0
+    for i, b in enumerate(bars):
+        h, lo, c, v = b.get("h"), b.get("l"), b.get("c"), b.get("v")
+        if h is not None and lo is not None and c is not None and v:
+            pv += (float(h) + float(lo) + float(c)) / 3 * float(v)
+            vol += float(v)
+        if vals[i] is None and vol > 0:
+            vals[i] = round(pv / vol, 2)
+    vc["values"] = vals
+
+
 def finish_body(body: dict[str, Any]) -> None:
     """What the chart shows on top of either view (owner 2026-12-06): the few key support / resistance levels
     (one list replacing zones + S/R), and the session's trade opportunities (live: from the live view; an
@@ -398,6 +420,7 @@ def finish_body(body: dict[str, Any]) -> None:
             body["key_levels"], body["fast_zones"] = [], []
     ctx = body.pop("level_context", None) or {}
     body.setdefault("profile_week", ctx.get("week_profile") or [])
+    fill_vwap_curve(body)
     day = (body.get("session") or {}).get("date")
     if "signals" in body:  # live: the live view's simulation is analysis only; tags = trades actually taken
         body["signals_sim"] = body.pop("signals")

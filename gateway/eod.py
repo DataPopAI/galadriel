@@ -235,12 +235,19 @@ def history_bars(conn: psycopg.Connection[Any], day: dt.date, sessions: int) -> 
            WHERE c.instrument = %s AND c.session_date = ANY(%s) ORDER BY c.ts""",
         (days, FUT, days),
     ).fetchall()
-    return [
-        {"t": ts.astimezone(_IST).isoformat(), "o": _f(o), "h": _f(h), "l": _f(lo), "c": _f(c), "v": _f(v),
-         "delta": None if b is None else float(b) - float(sl), "uncl": None, "src": "HISTORY",
-         "session": d.isoformat()}
-        for d, ts, o, h, lo, c, v, b, sl in rows
-    ]  # fmt: skip
+    out = []
+    acc: dict[Any, list[float]] = {}  # session → [Σ typical price × volume, Σ volume]
+    for d, ts, o, h, lo, c, v, b, sl in rows:
+        # each history session's own VWAP from its 1-minute candles (typical price, owner 2026-12-07)
+        pv = acc.setdefault(d, [0.0, 0.0])
+        hi_, lo_, cl_, vol = _f(h), _f(lo), _f(c), _f(v) or 0.0
+        if hi_ is not None and lo_ is not None and cl_ is not None and vol > 0:
+            pv[0] += (hi_ + lo_ + cl_) / 3 * vol
+            pv[1] += vol
+        out.append({"t": ts.astimezone(_IST).isoformat(), "o": _f(o), "h": hi_, "l": lo_, "c": cl_, "v": _f(v),
+                    "delta": None if b is None else float(b) - float(sl), "uncl": None, "src": "HISTORY",
+                    "session": d.isoformat(), "vwap": round(pv[0] / pv[1], 2) if pv[1] > 0 else None})  # fmt: skip
+    return out
 
 
 def level_context(conn: psycopg.Connection[Any], day: dt.date, cfg: Any = None) -> dict[str, Any]:

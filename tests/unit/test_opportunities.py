@@ -237,3 +237,14 @@ def test_taken_trade_shows_each_exit_as_it_happens(tmp_path: Path, monkeypatch: 
         5100.0,
         4,
     )
+
+
+def test_vwap_curve_has_a_point_every_minute() -> None:
+    """Owner 2026-12-07: minutes the live view did not stamp get the candle VWAP; stamped ones are kept."""
+    from gateway.app import fill_vwap_curve
+
+    bars = [{"h": 101.0, "l": 99.0, "c": 100.0, "v": 10.0}, {"h": 103.0, "l": 101.0, "c": 102.0, "v": 30.0},
+            {"h": 104.0, "l": 102.0, "c": 103.0, "v": 10.0}]  # fmt: skip
+    body = {"bars": bars, "vwap_curve": {"values": [None, 101.7, None]}}
+    fill_vwap_curve(body)
+    assert body["vwap_curve"]["values"] == [100.0, 101.7, round((1000 + 3060 + 1030) / 50, 2)]

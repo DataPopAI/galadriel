@@ -16,6 +16,8 @@ export interface EodBar {
   readonly cells?: readonly (readonly number[])[];
   /** History bars only: the session they belong to. */
   readonly session?: string;
+  /** History bars only: that session's VWAP at this minute (1-minute candles, typical price). */
+  readonly vwap?: number | null;
 }
 /** One ladder row, Orderbook §12.1 per_row (lots; pulled_est is an order count, estimated). */
 export interface ObRow {

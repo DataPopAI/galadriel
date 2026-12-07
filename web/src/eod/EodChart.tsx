@@ -50,6 +50,7 @@ function aggregate(
             ? null
             : (p.delta ?? 0) + (b.delta ?? 0),
         uncl: b.uncl,
+        vwap: b.vwap ?? null,
         forming: b.forming ?? false,
         last1m: isToday ? k : -1,
       };
@@ -736,10 +737,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     else if (reg === "plot" && !hitDrawing(px, py)) resetAll();
   };
 
-  // the session VWAP when each tf bar's last minute closed; history bars have none
+  // the session VWAP when each tf bar's last minute closed; history bars carry their own session's VWAP
   const curve = useMemo(() => {
     const c1 = eod.vwap_curve?.values ?? [];
-    return bars.map((b) => (b.last1m >= 0 ? (c1[b.last1m] ?? null) : null));
+    return bars.map((b) =>
+      b.last1m >= 0 ? (c1[b.last1m] ?? null) : (b.vwap ?? null),
+    );
   }, [bars, eod.vwap_curve]);
   const sig = useMemo(() => {
     const s1 = eod.vwap_curve?.sigma ?? [];
@@ -892,14 +895,23 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         </text>
       </g>
     );
-  const vwapPath = curve
-    .map((v, i) =>
-      v === null || i < i0 - 1 || i > i1
-        ? null
-        : `${x(i).toFixed(1)},${y(v).toFixed(1)}`,
-    )
-    .filter((s): s is string => s !== null)
-    .join(" ");
+  // one line per session: VWAP restarts at every open, so sessions are never joined
+  const vwapPaths: string[] = [];
+  {
+    let seg: string[] = [];
+    let day = "";
+    curve.forEach((v, i) => {
+      const d = bars[i]?.day ?? "";
+      if (d !== day) {
+        if (seg.length > 1) vwapPaths.push(seg.join(" "));
+        seg = [];
+        day = d;
+      }
+      if (v !== null && i >= i0 - 1 && i <= i1)
+        seg.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+    });
+    if (seg.length > 1) vwapPaths.push(seg.join(" "));
+  }
 
   const bandPaths = (eod.vwap_curve?.bands ?? [1, 2]).slice(0, 2).flatMap((k) =>
     [1, -1].map((sgn) => ({
@@ -1456,9 +1468,13 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   />
                 ) : null,
               )}
-              {vwapPath ? (
-                <polyline points={vwapPath} className="vwap-curve" />
-              ) : null}
+              {vwapPaths.map((pts, k) => (
+                <polyline
+                  key={`vw${String(k)}`}
+                  points={pts}
+                  className="vwap-curve"
+                />
+              ))}
               {lvl(eod.indicators?.poc, "lvl poc", "POC")}
               {showBubbles
                 ? (eod.bubbles ?? []).map((bb) => {
