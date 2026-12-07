@@ -77,9 +77,32 @@ AT_LEVEL_PTS = 8.0  # used only when no ATR is known yet (first 14 minutes)
 # needs to stop such a trade in a one-sided market (prev-day / weekly anchors score >= 3; today's own high / low 2)
 TREND_ARCHETYPES = ("CONTINUATION", "BREAKOUT")
 TARGET_MAX_MULT = 2.0
-# a reversal (trap, sweep, divergence, exhaustion) needs a level scoring at least this (engine/ind/key_levels.py
-# votes: previous-day POC / high / low 3, weekly POC 3, PWH / PWL 3, IB 2.5 + anything, untouched swing 2.5 + ...)
-MAJOR_LEVEL_SCORE = 3.0  # the premium-risk target floor may ask at most this × the planned index travel
+# a reversal (trap, sweep, divergence, exhaustion) needs one of these anchors among its key level's sources
+# (engine/ind/key_levels.py labels): the previous day's and week's profile and extremes, the calendar and long
+# extremes, the Initial Balance, untouched swing extremes, today's extremes (a sweep of the day's high / low),
+# option-OI walls, and swing S/R respected 3+ times. HVNs, today's developing POC / VAH / VAL, order blocks,
+# anchored VWAPs and the week open are context, not anchors.
+MAJOR_ANCHORS = ("prev-day POC", "prev-day high", "prev-day low", "prev-day VAH", "prev-day VAL", "prev-day close",
+                 "week POC", "week VAH", "week VAL", "prev-week", "prev-month", "prev-quarter", "6-month",
+                 "52-week", "IB high", "IB low", "untouched", "today high", "today low", "call OI wall",
+                 "put OI wall")  # fmt: skip
+
+
+def major_anchor(lv: Mapping[str, Any]) -> bool:
+    """True when a key level carries an important anchor (MAJOR_ANCHORS, or swing S/R touched 3+ times)."""
+    for src in lv.get("sources") or []:
+        s = str(src)
+        if s.startswith(MAJOR_ANCHORS):
+            return True
+        if s.startswith("swing S/R ×"):
+            try:
+                if int(s.split("×", 1)[1].split(maxsplit=1)[0]) >= 3:
+                    return True
+            except (ValueError, IndexError):
+                continue
+    return False  # the premium-risk target floor may ask at most this × the planned index travel
+
+
 WALL_MIN_SCORE = 3.0
 DELTA_FLOOR = 0.35
 MIN_STOP_FRAC = 0.05
@@ -222,11 +245,12 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         # high / low, a swing zone): only a level scoring WALL_MIN_SCORE or more is a wall (owner 2026-12-07 15:30)
         _room(plan, view, fut, up, min_t, WALL_MIN_SCORE if trend_ok and lean >= ONE_SIDED_MIN else 0.0)
         hit = key_level_at(view, fut, side, level, allowance, tol)
-        if hit is not None and arch == "REVERSAL" and float(hit[1].get("score") or 0.0) < MAJOR_LEVEL_SCORE:
+        if hit is not None and arch == "REVERSAL" and not major_anchor(hit[1]):
             # owner 2026-12-07 18:39: traps happen at every price; a reversal is traded only where the trap sits on
-            # an important level (previous-day / weekly volume-profile POC-VAH-VAL, PDH / PDL, IB, untouched
-            # swing extremes, option walls, or a confluence) — a lone swing zone or today's own high is not one
-            plan["minor_level"] = f"{hit[0]} (score {float(hit[1].get('score') or 0.0):.1f} < {MAJOR_LEVEL_SCORE:.0f})"
+            # an important level (major_anchor) — volume nodes and today's own developing POC / VA are not one
+            # (12:03 trapped_reversal CE at "today POC + prev-day HVN + week HVN" and 12:06 divergence CE at
+            # "today VAL + prev-day HVN" were both stopped out in a short-term downtrend)
+            plan["minor_level"] = f"{hit[0]}: no major anchor"
             hit = None
         plan["at_level"] = None if hit is None else hit[0]
         plan["level_score"] = None if hit is None else hit[1].get("score")
