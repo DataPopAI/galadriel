@@ -213,6 +213,7 @@ class OpportunityTracker:
                 "strike": p.get("strike"), "reward_risk": p.get("reward_risk"), "atr_1m": p.get("atr_1m"),
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
                 "detail": p.get("two_sided") if why == "TWO_SIDED_MARKET" else p.get("at_level"),
+                "market_read": (p.get("market_read") or {}).get("score"), "archetype": p.get("archetype"),
             })  # fmt: skip
 
     @property
@@ -289,7 +290,8 @@ class OpportunityTracker:
                 "weight_shadow": p.get("strategy_weight"), "atr_1m": p.get("atr_1m"),
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
                 "capital": self.capital, "size_mult": mult, "profile_shape": profile_shape(view),
-                "relaxed": p.get("relaxed") or [],
+                "relaxed": p.get("relaxed") or [], "market_read": p.get("market_read"),
+                "two_sided_ignored": p.get("two_sided_ignored"),
             })  # fmt: skip
 
     def update(
