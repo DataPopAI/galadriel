@@ -84,7 +84,6 @@ def _hours(cfg: Any) -> tuple[dt.time, dt.time]:
     return a, b
 
 
-
 BRIEF_GRACE_SEC = 180.0  # a brief may lag its brief_every_sec cycle by a slow model call, never more
 
 
@@ -93,6 +92,7 @@ def brief_age(b: Mapping[str, Any], now: dt.datetime) -> float:
         return (now - dt.datetime.fromisoformat(str(b.get("ts")))).total_seconds()
     except (TypeError, ValueError):
         return float("inf")
+
 
 class AgentRuntime:
     """Everything except the clock and the files: tests drive ``tick`` and ``think`` directly."""

@@ -551,3 +551,16 @@ def test_option_books_follow_the_subscription() -> None:
     od.on_update(snap("NSE:A25950CE"), 3)  # a late frame from the closed socket is ignored
     od.on_update(snap("NSE:A25750CE"), 3)
     assert set(od.summaries(4, 65)) == {"NSE:A25750CE"}
+
+
+def test_plans_price_from_the_live_views_raw_quotes() -> None:
+    """The live view's own plan view carries quotes stamped ``ns`` (not ``ts``): they must count as fresh
+    (2026-12-07 10:47: every plan read NO_LIQUID_STRIKE in the opportunity tracker)."""
+    from agents.facts import near_atm_quotes
+
+    v = view()
+    v.pop("live")
+    v["quotes"] = {SYM: {"bid": 100.0, "ask": 101.0, "ltp": 100.5, "ns": int(NOW.timestamp() * 1e9) - 1_000_000_000}}
+    ce = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}[(25500, "CE")]
+    assert not ce["stale"]
+    assert ce["ask"] == 101.0

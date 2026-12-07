@@ -85,7 +85,7 @@ def leg_quote(view: Mapping[str, Any], row: Mapping[str, Any], now: dt.datetime)
     if dp and ok and view_age is not None:
         cands.append(("depth", float(dp["age_sec"]) + max(view_age, 0.0), dp["bid"], dp["ask"], None, dp))
     q = (view.get("quotes") or {}).get(sym) or {}
-    qa = _age(q.get("ts"), now) if q else None
+    qa = _age(q.get("ts"), now) if q.get("ts") else (now.timestamp() - int(q["ns"]) / 1e9 if q.get("ns") else None)
     if qa is not None:
         cands.append(("quote", qa, q.get("bid"), q.get("ask"), q.get("ltp"), None))
     ca = _age((view.get("options") or {}).get("snapshot_ts"), now)

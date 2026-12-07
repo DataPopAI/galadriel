@@ -58,13 +58,13 @@ def validate_decision(reply: Mapping[str, Any], has_position: bool) -> dict[str,
     return d
 
 
-
 def _age_sec(ts: Any, now: dt.datetime) -> float | None:
     """How old a desk brief is when Execution reads it (each desk re-briefs on its own cycle)."""
     try:
         return round((now - dt.datetime.fromisoformat(str(ts))).total_seconds())
     except (TypeError, ValueError):
         return None
+
 
 class ExecutionAgent:
     def __init__(self, gate: LlmGate, s: Settings):

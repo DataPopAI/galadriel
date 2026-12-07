@@ -204,6 +204,7 @@ class LiveView:
         self.last_ind: dict[str, Any] = {}
         self.last_ob: dict[str, Any] = {}
         self.vwap_at: dict[int, float | None] = {}  # bar_ts → session VWAP when that minute closed
+        self.vwap_n = 0  # footprint bars already given their VWAP point
         self.sd_at: dict[int, float | None] = {}  # bar_ts → its σ (Indicators §4.3 bands)
         self.chain: dict[str, Any] | None = None
         self.chains: dict[str, dict[str, Any]] = {}  # expiry ISO date → newest chain record of that expiry
@@ -330,7 +331,7 @@ class LiveView:
                  "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta, "expiry": exp}
                 for g in ch.legs]  # fmt: skip
         desk = {"atm_strike": self.opt_snap.get("atm_strike"), "basis": self.opt_snap.get("basis")}
-        return {"desk": desk, "spot": ch.spot, "rows": rows}
+        return {"desk": desk, "spot": ch.spot, "rows": rows, "snapshot_ts": _iso(int(self.chain["ns"]))}
 
     def _quote_age(self, sym: str | None, now_ns: int) -> float | None:
         """Seconds since the price a plan used for ``sym``: the data socket's quote, else the chain's."""
@@ -373,6 +374,12 @@ class LiveView:
                 self.pending.append((r.local_ns, s, self.seq, r))
                 self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)
         for r in self.tails["tbt_opt"].poll(self.max_frames):
+            if r.kind is Kind.META:
+                try:
+                    self.optdepth.on_meta(r.json())
+                except ValueError:
+                    log.debug("tbt_opt meta not decoded", exc_info=True)
+                continue
             if r.kind is Kind.RAW and r.local_ns <= cut:
                 try:
                     _err, ups = decode_depth(r.payload)
@@ -419,14 +426,16 @@ class LiveView:
             self.ob.profile = self.ind.profile_input(self.next_ind)
             self.next_ind += self.ind_ns
         while ns >= self.next_pub:
-            n_before = len(self.ob.fp.bars)
             self.last_ob = self.ob.publish_snapshot(self.next_pub)
-            if len(self.ob.fp.bars) > n_before:
+            if len(self.ob.fp.bars) > self.vwap_n:
+                # every bar closed since the last publish — by this snapshot or by a print in between
+                # (2026-12-07: bars closed by a print were skipped, so 52 of 96 minutes had no VWAP point)
                 vs_ = (self.last_ind.get("vwap") or {}).get("session") or {}
                 v, sd_ = vs_.get("value"), vs_.get("stddev")
-                for b in self.ob.fp.bars[n_before:]:
+                for b in self.ob.fp.bars[self.vwap_n :]:
                     self.vwap_at[b.bar_ts] = v
                     self.sd_at[b.bar_ts] = sd_
+                self.vwap_n = len(self.ob.fp.bars)
             self.next_pub += self.pub_ns
             self.asm.observe(self.last_ob)
             if self.next_eval is None:
@@ -807,6 +816,15 @@ class LiveView:
         vs = (self.last_ind.get("vwap") or {}).get("session") or {}
         vnow = vs.get("value")
         curve = [self.vwap_at.get(t, vnow if t == cur_ts else None) for t in all_ts]
+        # a minute with no print-based point (before the recorder started, a gap) gets the candle VWAP:
+        # cumulative typical price × volume of the exchange's 1-minute candles from the open
+        cpv = cv = 0.0
+        for i, br in enumerate(bars):
+            if br.get("h") is not None and br.get("l") is not None and br.get("c") is not None and br.get("v"):
+                cpv += (float(br["h"]) + float(br["l"]) + float(br["c"])) / 3 * float(br["v"])
+                cv += float(br["v"])
+            if curve[i] is None and cv > 0:
+                curve[i] = round(cpv / cv, 2)
         sigma = [self.sd_at.get(t, vs.get("stddev") if t == cur_ts else None) for t in all_ts]
         today, profile, prof_rows, last = self._today_profile(bars)
         live_lv: list[tuple[float, str, str]] = list(self.static.get("archive_levels") or [])
