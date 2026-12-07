@@ -185,6 +185,8 @@ export interface Signal {
   readonly confirmation?: string | null;
   readonly exit_ts?: string | null;
   readonly source?: string;
+  /** The system's own simulated trade, drawn only on a day the agents took none (owner 2026-12-07). */
+  readonly sim?: boolean;
   readonly mode?: string;
   readonly lots?: number | null;
   readonly lot?: number | null;

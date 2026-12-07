@@ -1548,7 +1548,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? tag(
                             ie,
                             buy ? y(be.l) + 8 : y(be.h) - 24,
-                            `BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
+                            `${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
                             buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
                           )
@@ -1574,9 +1574,51 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                           y2={buy ? y(bx.h) - 8 : y(bx.l) + 8}
                         />
                       ) : null;
+                    // trade bubbles (owner 2026-12-07 18:07): a circle at the entry and at the exit, sized by
+                    // the lots, green CE / red PE in, blue win / grey loss out; SIM = the system's simulation
+                    const r =
+                      6 + Math.min(8, 2 * Math.sqrt(Math.max(1, sg.lots ?? 1)));
+                    const bubble = (
+                      i: number | undefined,
+                      price: number | undefined,
+                      cls: string,
+                      what: string,
+                    ): React.JSX.Element | null =>
+                      i === undefined ||
+                      price === undefined ||
+                      i < i0 ||
+                      i >= i1 ? null : (
+                        <circle
+                          key={`tb${cls}${sg.ts}`}
+                          cx={x(i)}
+                          cy={y(price)}
+                          r={r}
+                          className={`trade-bubble ${cls}${sg.sim ? " sim" : ""}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setPicked(sg);
+                          }}
+                        >
+                          <title>{`${sg.sim ? "SIM " : ""}${what} ${String(sg.strike ?? "")} ${sg.side} · ${sg.strategy ?? ""}`}</title>
+                        </circle>
+                      );
+                    const bIn = bubble(
+                      ie,
+                      sg.fut ?? be?.c,
+                      buy ? "in ce" : "in pe",
+                      "BUY",
+                    );
+                    const bOut = bubble(
+                      ix,
+                      bx?.c,
+                      `out ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
+                      "EXIT",
+                    );
                     return (
                       <g key={`trade${sg.ts}`}>
                         {link}
+                        {bIn}
+                        {bOut}
                         {entry}
                         {exit}
                       </g>
@@ -1880,7 +1922,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             const src =
               tr[0]?.kind === "TAKEN"
                 ? "trades taken"
-                : "trades the system took in the replay";
+                : tr[0]?.sim
+                  ? "simulated trades (SIM: the system's own paper simulation; the agents took none)"
+                  : "trades the system took in the replay";
             return ` Tags: ${String(tr.length)} ${src} (${String(won.length)} won of ${String(closed.length)} closed, ${pl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pl)).toLocaleString("en-IN")} net after costs on the risk code's lots).${histNote}`;
           })()}
         </div>

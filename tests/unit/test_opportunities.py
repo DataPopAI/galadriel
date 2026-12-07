@@ -143,7 +143,7 @@ def test_tags_are_trades_only_replay_days_show_the_replay() -> None:
     rep = {"kind": "SIGNAL", "source": "REPLAY", "ts": "b"}
     taken = {"kind": "TAKEN", "ts": "c"}
     assert trade_tags([sim, taken]) == [taken]  # a live day: only what was really traded
-    assert trade_tags([sim]) == []  # no trade, no tag
+    assert trade_tags([sim]) == [{**sim, "sim": True}]  # no trade taken: the simulation, marked (owner 2026-12-07)
     assert trade_tags([rep, taken]) == [rep]  # a replayed day: the replay's trades
 
 

@@ -258,6 +258,13 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .eod-chart .zone.res rect { fill: #ef4444; } .eod-chart .zone.sup rect { fill: #22c55e; }
 .eod-chart .zone-label { font-size: 9.5px; fill: #cbd5e1; }
 .eod-chart .bubble { stroke-width: 1; fill-opacity: 0.25; }
+/* trade bubbles (owner 2026-12-07): entry and exit of each trade */
+.eod-chart .trade-bubble { stroke-width: 2; fill-opacity: 0.55; cursor: pointer; }
+.eod-chart .trade-bubble.in.ce { fill: #22c55e; stroke: #bbf7d0; }
+.eod-chart .trade-bubble.in.pe { fill: #ef4444; stroke: #fecaca; }
+.eod-chart .trade-bubble.out.win { fill: #3b82f6; stroke: #bfdbfe; }
+.eod-chart .trade-bubble.out.loss { fill: #78716c; stroke: #e7e5e4; }
+.eod-chart .trade-bubble.sim { stroke-dasharray: 3 2; }
 .eod-chart .bubble.buy { fill: #22c55e; stroke: #22c55e; } .eod-chart .bubble.sell { fill: #ef4444; stroke: #ef4444; }
 .eod-chart .crosshair { stroke: rgba(148,163,184,0.5); stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
 .eod-chart .tip { fill: #0f172a; stroke: #334155; }

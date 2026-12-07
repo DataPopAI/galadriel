@@ -70,8 +70,8 @@ def signals_path(day: str) -> Path:
 
 def write_signals(day: str, items: list[dict[str, Any]], source: str = "LIVE_SIM") -> None:
     """``source``: REPLAY (a replay of a recorded day through the system — its simulated trades are the chart's
-    trade tags for that day) or LIVE_SIM (the live view's own simulation alongside real trading — kept for
-    analysis, never drawn: live days show only the trades actually entered and exited)."""
+    trade tags for that day) or LIVE_SIM (the live view's own simulation alongside real trading — drawn only on a
+    day the agents took no trade, marked sim; owner 2026-12-07 18:07)."""
     p = signals_path(day)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps([{**o, "source": source} for o in items], default=str))
@@ -105,7 +105,12 @@ def trade_tags(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     replay = [o for o in items if o.get("kind") == "SIGNAL" and o.get("source") == "REPLAY"]
     if replay:
         return replay
-    return [o for o in items if o.get("kind") == "TAKEN"]
+    taken = [o for o in items if o.get("kind") == "TAKEN"]
+    if taken:
+        return taken
+    # owner 2026-12-07 18:07: show the day's trades on the chart — on a day the agents took none, the system's
+    # own simulated paper trades (the live view's tracker, LIVE_SIM) are drawn, marked sim, never as taken
+    return [{**o, "sim": True} for o in items if o.get("kind") == "SIGNAL" and o.get("source") == "LIVE_SIM"]
 
 
 def taken_trades(day: str) -> list[dict[str, Any]]:
