@@ -77,6 +77,7 @@ class RecorderService:
         self.candles: CandlePoller | None = None
         self.poll_lock = threading.Lock()  # the chain poller's thread and a Refresh never poll at once
         self.backfill_options: Any = None  # set by the candle poller: option legs' 1-minute OI from the open
+        self.backfill_done = False  # once all legs are back-filled today, a refresh never repeats it
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -316,9 +317,11 @@ class RecorderService:
                 if self.candles is not None and not self.candles.stopped:
                     self.candles.step(today, time.monotonic())
                     done.append("today's 1-minute futures candles re-fetched (fills missed minutes)")
-                if self.backfill_options is not None:
+                if self.backfill_options is not None and not self.backfill_done:
                     n = self.backfill_options()
-                    done.append(f"option OI history from the open re-fetched for {n} legs")
+                    done.append(f"option OI history from the open fetched for {n} legs")
+                elif self.backfill_done:
+                    done.append("option OI history already back-filled today (not repeated)")
             except Exception as exc:  # a refresh never breaks the recorder
                 done.append(f"error: {exc!r}"[:200])
             done.append("chain snapshots of missed minutes cannot be fetched (no chain history at Fyers)")
@@ -424,10 +427,20 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
     late = time.time() > t_open + 60  # started after the open (sign-in after 09:15): back-fill option OI
     backfilled = False
 
+    backfill_lock = threading.Lock()
+
     def backfill_options() -> int:
         """Late start (and the dashboard's Refresh): one 1-minute history request (with OI) per leg of the
         first trade-expiry chain, recorded in ``option_candles`` — the ΔOI window and OI age then reach back to
         the open. Returns the legs fetched."""
+        if not backfill_lock.acquire(blocking=False):  # one back-fill at a time (late start vs refresh)
+            return 0
+        try:
+            return _backfill()
+        finally:
+            backfill_lock.release()
+
+    def _backfill() -> int:
         syms = list(svc.poller.primary_symbols) if svc.poller is not None else []
         n = 0
         for sym in syms:
@@ -445,6 +458,7 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
             recorder.json("option_candles", time.time_ns(), 0, {"symbol": sym, "resp": resp})
             n += 1
         log.info("option OI back-filled for %d legs from the open", n)
+        svc.backfill_done = bool(syms) and n == len(syms)
         return n
 
     svc.backfill_options = backfill_options

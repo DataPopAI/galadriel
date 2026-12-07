@@ -84,3 +84,20 @@ def test_poller_cycles_primary_and_secondary_under_budget(tmp_path: Path) -> Non
     p2 = ChainPoller(lambda e: {"code": -16, "s": "error"}, lambda ns, o: None, b, 6, 4, 1, lambda: "x")
     p2.step(dt.date(2026, 12, 8), 100.0)
     assert p2.stopped is not None  # an expired token stops the poller, never retried
+
+
+def test_history_cannot_take_the_chain_slots() -> None:
+    """2026-12-07: a 66-leg OI back-fill took every per-minute slot and the chain poll was skipped for minutes."""
+    from engine.plumbing.budget import Priority, chain_reserve_slots
+
+    b = ApiBudget({Category.DATA: Limits(5, 50, 5000)}, 0.8, chain_slots=chain_reserve_slots(6))
+    t, hist = 0.0, 0
+    for _ in range(200):  # history as fast as it is allowed, over one minute
+        if b.try_acquire(Category.DATA, Priority.HISTORY, t):
+            hist += 1
+        t += 0.25
+        if t >= 59:
+            break
+    assert hist == 40 - 12  # 40/min after API_BUDGET_FRAC, 12 kept for the chain
+    for k in range(10):  # the chain still gets a call every 6 s in that minute
+        assert b.try_acquire(Category.DATA, Priority.CHAIN, 59.0 + k * 0.3)

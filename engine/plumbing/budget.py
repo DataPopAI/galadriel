@@ -42,6 +42,7 @@ __all__ = [
     "Priority",
     "RateLimitGuard",
     "chain_refresh_sec",
+    "chain_reserve_slots",
     "data_budget",
     "session_chain_reserve",
 ]
@@ -164,8 +165,14 @@ class ApiBudget:
         day_frac: float | None = None,
         ledger: DailyLedger | None = None,
         history_reserve: Callable[[], int] | None = None,
+        *,
+        chain_slots: Mapping[str, int] | None = None,
     ) -> None:
         self._base = {c: lim.scaled(frac) for c, lim in limits.items()}
+        # Per-second / per-minute slots only CHAIN and above may take (2026-12-07: a 66-leg OI back-fill
+        # filled every per-minute slot, the chain poll was skipped for minutes, Options read DATA UPDATE FAILED
+        # and each watchdog refresh re-ran the back-fill). Quotes and history see the window minus these.
+        self._chain_slots = dict(chain_slots or {})
         self._ledger = ledger
         self._reserve = history_reserve
         self._day_cap = {
@@ -186,7 +193,10 @@ class ApiBudget:
         cap: int = getattr(self._base[cat], name)
         if prio is Priority.PROTECTIVE:
             return cap
-        return max(1, math.floor(cap * self._scale_nonprotective))
+        cap = max(1, math.floor(cap * self._scale_nonprotective))
+        if prio > Priority.CHAIN:
+            cap = max(1, cap - self._chain_slots.get(name, 0))
+        return cap
 
     def try_acquire(self, cat: Category, prio: Priority, now: float) -> bool:
         """Take a slot now, or refuse. A refused request must not be sent."""
@@ -295,4 +305,11 @@ def data_budget(cfg: object, root: Path) -> ApiBudget:
         float(sysc.API_BUDGET_DAY_FRAC),
         DailyLedger(root),
         reserve,
+        chain_slots=chain_reserve_slots(refresh),
     )
+
+
+def chain_reserve_slots(refresh_sec: float) -> dict[str, int]:
+    """Window slots kept for the chain poll: one call per cycle per minute plus 2 spare, and 1 a second.
+    STANDARD (6 s, 40/min and 4/s after API_BUDGET_FRAC): quotes and history get 28/min and 3/s."""
+    return {"per_sec": 1, "per_min": math.ceil(60.0 / refresh_sec) + 2}
