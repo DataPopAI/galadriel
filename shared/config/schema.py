@@ -427,7 +427,7 @@ class OptionsConfig(_Desk):
     MIN_MODELED_EDGE_MULT: float  # set; OPT §7.5, §11
     MIN_PREMIUM: float  # set; OPT §3.2, §11
     MIN_ROOM_PTS: float  # set; OPT §7, §11
-    MIN_RR: float  # ref risk.MIN_RR; RISK §4.4, §11. Owner 2026-12-07 12:18: reward / risk at least 1:2 (was 1.5); every plan's target is at least MIN_RR x its stop distance
+    MIN_RR: float  # ref risk.MIN_RR; RISK §4.4, §11. Owner 2026-12-07 12:36: reward / risk at least 1:1 (was 1.5; 2.0 for 12 minutes at 12:24). Plans keep their strategy's own target (knowledge setups max(15, 1.5 x stop)); MIN_RR is the floor
     MIN_STRIKE_OI: int  # provisional; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS). Spec default 50,000 rejected 62 % of near-ATM (±10 strikes) legs on 2026-12-03 (median 38,637 lots; p05 912, p10 2,582, p25 8,774); set ≈ p25 (rejects ~25 %), recheck over 20 sessions
     MIN_STRIKE_SCORE: float  # set; OPT §6.5, §7, §11
     MIN_STRIKE_VOLUME: int  # set; OPT §3.1, §3.2, §11 (contracts; the desk scales by LOT when OI_UNIT = UNITS)
@@ -621,7 +621,7 @@ class RiskConfig(_Desk):
     MAX_TOLERABLE_DD: float  # set; RISK §1.3, §1.3A, §1.3A.2, §7.1, §11, §12, §13, §14
     MAX_TRADE_RISK_PCT: float  # set; Owner decision 2026-12-02 23:14: loss at the stop of one trade ≤ 10% of capital (AFFORD sizing)
     MAX_WEEKLY_LOSS: float | None  # derived; RISK §7.1, §11
-    MIN_RR: float  # set; RISK §4.4, §11. Owner 2026-12-07 12:18: reward / risk at least 1:2 (was 1.5); every plan's target is at least MIN_RR x its stop distance
+    MIN_RR: float  # set; RISK §4.4, §11. Owner 2026-12-07 12:36: reward / risk at least 1:1 (was 1.5; 2.0 for 12 minutes at 12:24). Plans keep their strategy's own target (knowledge setups max(15, 1.5 x stop)); MIN_RR is the floor
     MIN_SAMPLE: int  # set; RISK §3.2, §3.3, §5.4, §11, §12
     MIN_WEEK_TRADES: int  # set; RISK §5.2, §11
     MONTHLY_LOSS_PCT: float  # set; RISK §7.1, §11. Raised to MAX_TOLERABLE_DD with the 15% daily rule (Owner decision 2026-12-02 23:14) — at 0.12 it would stop trading before the owner's daily limit could ever bind

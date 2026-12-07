@@ -19,7 +19,7 @@ Why (the research, OPEN_VALUES "Trap-reversal exits"):
 The rule (futures points; ATR = Wilder ATR(14) of 1-minute bars, the same one the location rule uses):
 
 1. Before the first target nothing changes: premium stop, invalidation, the unpaid time stop, hard flat.
-2. At the first target (the plan's target premium — max(15 pts, risk.MIN_RR 2 × stop distance), room-checked against
+2. At the first target (the plan's target premium — max(15 pts, 1.5 × stop distance), room-checked against
    the next opposing key level) sell ``floor(lots / 2)`` lots. The rest is the runner (all of it with 1 lot).
 3. The runner's stop moves to the entry futures price (breakeven: it cannot turn into a loss on the
    underlying), then trails the best futures price since entry by k × ATR, ratcheting only in the trade's

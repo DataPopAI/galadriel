@@ -9,12 +9,12 @@ Every Saturday and Sunday (markets closed) the week's recorded sessions are repl
    ``NO_FOLLOW_THROUGH`` (time stop: the move never came), ``TRAIL_GAVE_BACK`` / ``TRAIL_ADDED`` (runner exit
    against the all-at-first-target arm).
 2. **Every setup the gates refused** — a counterfactual on the recorded futures path: from the minute after
-   the refusal, would the trade have reached its minimum target (max(15, 2 × stop distance)) before its
+   the refusal, would the trade have reached its minimum target (max(15, 1.5 × stop distance)) before its
    invalidation, within the strategy time stop? A bar that touches both counts as a loss (conservative).
    Refusals are de-duplicated per strategy, side and 5-minute bucket (a trigger re-fires every 2 s).
 3. **What each gate is worth** — per gate × strategy: wins it blocked, losses it saved, timeouts, with a Wilson
    95 % interval on the blocked win rate. A gate whose blocked trades win clearly more often than the
-   break-even rate (1 ÷ (1 + R:R) = 33 % at R:R 2), on ≥ 30 refusals, is PROPOSED for relaxing; one whose
+   break-even rate (1 ÷ (1 + R:R) = 40 % at R:R 1.5), on ≥ 30 refusals, is PROPOSED for relaxing; one whose
    blocked trades lose clearly is CONFIRMED. Proposals are never applied by code: rule changes stay the
    owner's (standing rule), and the learned layers D / E (engine/strat/learned.py) take over automatically
    after the PAPER month.
@@ -46,8 +46,8 @@ FAST_FAIL_MIN = 5.0
 CF_TIME_STOP_MIN = 25
 CF_BUCKET_MIN = 5
 MIN_TARGET_PTS = 15.0
-RR = 2.0  # risk.MIN_RR (owner 2026-12-07: 1:2 minimum)
-BREAKEVEN_WR = 1.0 / (1.0 + RR)  # 0.33: the win rate at which a 1:2 trade breaks even before costs
+RR = 1.5  # the plans' target rule max(15, 1.5 × stop) (risk.MIN_RR 1.0 is only the floor)
+BREAKEVEN_WR = 1.0 / (1.0 + RR)  # 0.40: the win rate at which a 1.5 R:R trade breaks even before costs
 MIN_EVIDENCE = 30
 NOT_SIMULATED = frozenset({"PRICE_ALREADY_BEYOND_INVALIDATION", "NO_LIQUID_STRIKE", "QUOTE_STALE", "POSITION_OPEN",
                            "MAX_TRADES_DAY", "CAPITAL_INSUFFICIENT"})  # fmt: skip

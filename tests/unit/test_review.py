@@ -44,7 +44,7 @@ def test_grade_tags_with_their_evidence() -> None:
 
 def test_counterfactual_on_recorded_bars() -> None:
     r = {"ts": T0, "why": "TWO_SIDED_MARKET", "side": "CE", "fut": 25686.0, "invalidation": 25580.4}
-    # stop 105.6 pts → target 2 × = 211.2 → 25,897.2 (risk.MIN_RR 2)
+    # stop 105.6 pts → target 1.5 × = 158.4 → 25,844.4
     assert counterfactual(r, [bar(8, 25700, 25650), bar(9, 25900, 25700)]) == "WIN"
     assert counterfactual(r, [bar(8, 25700, 25570)]) == "LOSS"
     assert counterfactual(r, [bar(8, 25900, 25570)]) == "LOSS"  # both in one bar: counted as a loss

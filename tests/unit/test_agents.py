@@ -219,7 +219,7 @@ def test_entry_must_follow_a_strategy_plan(tmp_path: Path) -> None:
     r = g.check_entry({**d, "strike": 25550}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
     assert r.reason == "STRIKE_NOT_PLAN_STRIKE"
     r = g.check_entry({**d, "target_premium": 105.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
-    assert r.reason == "RR_BELOW_MIN"  # (105 − 101) / (101 − 93.5) = 0.53 < risk.MIN_RR 2
+    assert r.reason == "RR_BELOW_MIN"  # (105 − 101) / (101 − 93.5) = 0.53 < risk.MIN_RR 1
     r = g.check_entry({**d, "stop_premium": 85.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan)
     assert r.reason == "STOP_WIDER_THAN_PLAN"
     assert g.check_entry({**d, "stop_premium": 95.0}, q, book, NOW, rt.t_open, rt.t_close, True, plan).ok

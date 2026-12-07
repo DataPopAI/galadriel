@@ -64,7 +64,7 @@ def test_hash_changes_with_a_value() -> None:
         ("exe.LIVE_TRADING_ENABLED", False),
         ("exe.MODE_SWITCH", "PAPER"),
         ("exe.MAX_SLIP_PCT", 0.005),
-        ("risk.MIN_RR", 2.0),
+        ("risk.MIN_RR", 1.0),
         ("risk.DAILY_LOSS_PCT", 0.15),  # owner decision 2026-12-02 (spec default 0.04, Risk §4.5)
         ("risk.KILL_SWITCH", False),
         ("risk.CLOSE_BLACKOUT_MIN", 20),
@@ -100,7 +100,7 @@ def test_refs_resolve_to_the_owner_value() -> None:
         assert c.is_ref
         assert c.owner == "exe"
         assert c.value == 10
-    assert t["opt.MIN_RR"] == t["risk.MIN_RR"] == 2.0
+    assert t["opt.MIN_RR"] == t["risk.MIN_RR"] == 1.0
     assert t["opt.HARD_FLAT_TIME"] == t["exe.HARD_FLAT_TIME"]
     assert t["ind.MAX_UNCLASSIFIED_PCT"] == t["ob.MAX_UNCLASSIFIED_PCT"]
 

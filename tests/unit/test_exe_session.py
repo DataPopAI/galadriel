@@ -47,7 +47,7 @@ def test_anti_scalping_worked_example() -> None:
     # §6.3: ₹150 round trip × 5 = ₹750 needed; a ₹10 premium move × 65 = ₹650 fails, ₹12 × 65 passes
     assert "GAIN_COST_BELOW_MULT" in s.anti_scalping_gate(650, 150, 18, 20, 2.0, CFG)
     assert s.anti_scalping_gate(780, 150, 18, 20, 2.0, CFG) == []
-    assert s.anti_scalping_gate(780, 150, 12, 10, 1.2, CFG) == [
+    assert s.anti_scalping_gate(780, 150, 12, 10, 0.9, CFG) == [  # R:R 0.9 < opt.MIN_RR 1.0
         "TARGET_BELOW_MIN_PTS",
         "TIME_STOP_BELOW_MIN",
         "RR_BELOW_MIN",
