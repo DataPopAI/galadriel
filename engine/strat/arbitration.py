@@ -129,7 +129,8 @@ def regime_block(  # noqa: PLR0917
     """A: the reason the regime forbids this archetype on this side, or None. ``read``: the whole-market score
     (``market_read``) — the auction-state label lags a move, so a market read one-sided our way lets a
     continuation out of BALANCE (ONE_SIDED_MIN) and a non-reversal trade past a stale opposite imbalance
-    (STRONG_MIN) (owner 2026-12-07 15:30: catch trending moves)."""
+    (STRONG_MIN) (owner 2026-12-07 15:30: catch trending moves); and a REVERSAL fading a read STRONG_MIN the
+    other way is AGAINST_ONE_SIDED_MARKET unless the move is stretched (|VWAP z| >= min_z)."""
     r = str(regime or "UNDEFINED")
     if archetype == "BREAKOUT":
         return None
@@ -139,7 +140,12 @@ def regime_block(  # noqa: PLR0917
             return None
         return "REGIME_BALANCE_NO_CONTINUATION"
     against = (r == "IMBALANCE_UP" and side == "PE") or (r == "IMBALANCE_DOWN" and side == "CE")
+    stretched = vwap_z is not None and abs(float(vwap_z)) >= min_z
     if not against:
+        # the mirror of the lag rule: a fade against a market read strongly one-sided the other way, while the
+        # label still says BALANCE / TRANSITION, is fading a trend in progress unless the move is stretched
+        if archetype == "REVERSAL" and lean is not None and lean <= -STRONG_MIN and not stretched:
+            return "AGAINST_ONE_SIDED_MARKET"
         return None
     if archetype != "REVERSAL" and lean is not None and lean >= STRONG_MIN:
         return None
