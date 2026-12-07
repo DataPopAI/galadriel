@@ -1,6 +1,6 @@
 """Read-only study: which moves the system had a chance to trade, and which gate or missing signal stopped it.
 
-    uv run python tools/trend_study.py [YYYY-MM-DD] [MOVE_PTS] [HORIZON_MIN]
+    uv run python tools/trend_study.py [YYYY-MM-DD] [MOVE_PTS] [HORIZON_MIN] [VIEW_JSON]
 
 For one session (default today): the 1-minute futures bars (live view, or the archived view for a past day),
 the tracker's rejected plans (signals/<day>.rejects.json) and the agents' journal. A "move" is a bar from
@@ -57,8 +57,8 @@ def moves(bars: list[dict[str, Any]], pts: float, horizon: int) -> list[tuple[st
     return out
 
 
-def main(day: str, pts: float, horizon: int) -> None:
-    view = _load(live_view_path()) or {}
+def main(day: str, pts: float, horizon: int, view_path: Path | None = None) -> None:
+    view = _load(view_path or live_view_path()) or {}
     bars = [b for b in view.get("bars") or [] if str(b.get("t", ""))[:10] == day and not b.get("forming")]
     rej = _load(signals_path(day).with_suffix(".rejects.json")) or []
     print(f"{day}: {len(bars)} bars, {len(rej)} rejected plans")
@@ -98,4 +98,4 @@ def main(day: str, pts: float, horizon: int) -> None:
 if __name__ == "__main__":
     a = sys.argv[1:]
     main(a[0] if a else dt.datetime.now(IST).date().isoformat(), float(a[1]) if len(a) > 1 else 30.0,
-         int(a[2]) if len(a) > 2 else 15)  # fmt: skip
+         int(a[2]) if len(a) > 2 else 15, Path(a[3]) if len(a) > 3 else None)  # fmt: skip
