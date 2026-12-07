@@ -76,7 +76,7 @@ def test_hash_changes_with_a_value() -> None:
         ("ind.NAKED_POC_LOOKBACK", 60),
         ("ob.MAX_UNCLASSIFIED_PCT", 0.10),
         ("system.VETO_TTL_SEC", 120),
-        ("system.FYERS_PLAN", "STANDARD"),
+        ("system.FYERS_PLAN", "PRIME"),
         ("tg.TG_TRANSPORT", "LONG_POLL"),
         ("mem.EMBED_MODEL", "text-embedding-3-small"),  # owner choice; xAI has no embedding model
         ("mem.EMBED_DIM", 1536),

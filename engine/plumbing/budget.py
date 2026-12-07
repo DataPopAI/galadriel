@@ -328,5 +328,6 @@ def data_budget(cfg: object, root: Path) -> ApiBudget:
 
 def chain_reserve_slots(refresh_sec: float) -> dict[str, int]:
     """Window slots kept for the chain poll: one call per cycle per minute plus 2 spare, and 1 a second.
-    STANDARD (6 s, 40/min and 4/s after API_BUDGET_FRAC): quotes and history get 28/min and 3/s."""
+    STANDARD (6 s, 40/min and 4/s after API_BUDGET_FRAC): quotes and history get 28/min and 3/s; PRIME (3 s,
+    400/min and 8/s): 378/min and 7/s."""
     return {"per_sec": 1, "per_min": math.ceil(60.0 / refresh_sec) + 2}

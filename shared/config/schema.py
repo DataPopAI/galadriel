@@ -25,13 +25,15 @@ class SystemConfig(_Desk):
     APP_BASE_URL: str  # set; TG §7
     CLOCK_DRIFT_BLOCK_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
     CLOCK_DRIFT_WARN_MS: int  # provisional; FUNCTION_CATALOG §5.9 (P)
+    DATA_SOCKET_OPTION_EXPIRIES: Mapping[str, float]  # set; Option expiries streamed on the data socket (nearest first): PRIME adds the next expiry, so the trade expiry is live even when the nearest is excluded by MIN_DTE
+    DATA_SOCKET_OPTION_STRIKES: Mapping[str, float]  # set; Strikes each side of the reference price whose CE and PE stream on the data socket. Fyers data socket: 100 symbols Standard, 5,000 Prime (Plans & Limits page, read 2026-12-07). PRIME: 20 each side × 2 types × DATA_SOCKET_OPTION_EXPIRIES 2 = 164 symbols with futures, spot and VIX
     ENGINE_LOOP_BUDGET_MS: int  # set; SYSTEM_ARCHITECTURE §3.C.4; FUNCTION_CATALOG §5.9
     EVENT_DROP_ALARM: int  # provisional; SYSTEM_ARCHITECTURE §3.A.3. Set 2026-12-02 (owner delegated): 5 drops/s sustained = the subscriber is persistently behind (EVENT_MAX_AGE_MS 500 already discards stale events). Re-check against the recorded event rate
     EVENT_MAX_AGE_MS: int  # set; SYSTEM_ARCHITECTURE §3.A.3
     FYERS_APP_PROFILE: Literal['DEV', 'PROD'] | None  # secret; TG §0.1, §7
     FYERS_DATA_LIMITS: Mapping[str, Any]  # set; OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)
     FYERS_HISTORY_MAX_DAYS: Mapping[str, float]  # set; Indicators §7.3 (100 days per minute request); Fyers history docs (366 days per daily request) — re-verify
-    FYERS_PLAN: Literal['STANDARD', 'PRIME']  # set; M35; OPT §2.4
+    FYERS_PLAN: Literal['STANDARD', 'PRIME']  # set; M35; OPT §2.4. Owner 2026-12-07 09:43: FYERS Prime subscribed and active (was STANDARD)
     FYERS_REDIRECT_URL: str  # set; TG §7
     FYERS_TRANSACTION_LIMITS: Mapping[str, Any]  # set; Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day
     RUNTIME_PROMPT_MAX_TOKENS: int  # set; M26.11

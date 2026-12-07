@@ -47,7 +47,6 @@ log = logging.getLogger("galadriel.recorder")
 UNDERLYING = "NIFTY"
 VIX = "INDIAVIX"
 CHAIN_SYMBOL = "NSE:NIFTY50-INDEX"  # options-chain-v3 takes the -INDEX underlying
-OPTION_STRIKES_EACH_SIDE = 10
 POST_CLOSE_MIN = 10
 TOKEN_POLL_SEC = 20
 
@@ -166,8 +165,14 @@ class RecorderService:
         ref = self.reference_price(rec, fut.ticker)
         options: list[str] = []
         expiries = master.option_expiries(UNDERLYING, today)
+        plan = str(self.cfg.system.FYERS_PLAN)
+        n_side = int(self.cfg.system.DATA_SOCKET_OPTION_STRIKES[plan])
+        n_exp = int(self.cfg.system.DATA_SOCKET_OPTION_EXPIRIES[plan])
         if ref is not None and expiries:
-            options = [i.ticker for i in master.options_around(UNDERLYING, expiries[0], ref, OPTION_STRIKES_EACH_SIDE)]
+            for exp in expiries[:n_exp]:
+                options += [i.ticker for i in master.options_around(UNDERLYING, exp, ref, n_side)]
+        log.info("data socket: %d option legs (%s plan: %d strikes each side, %d expiries)",
+                 len(options), plan, n_side, n_exp)  # fmt: skip
         data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options]
 
         recorder = Recorder(recordings_dir(), today.isoformat())
@@ -187,7 +192,12 @@ class RecorderService:
             },
             "spot": spot.ticker,
             "vix": vix.ticker,
-            "options": {"expiry": expiries[0] if expiries else None, "ref_price": ref, "tickers": options},
+            "options": {
+                "expiry": expiries[0] if expiries else None,
+                "expiries": expiries[:n_exp],
+                "ref_price": ref,
+                "tickers": options,
+            },
             "hours": [hours.open.isoformat(), hours.close.isoformat()],
         }
         for stream in ("tbt", "data", "order", "chain"):

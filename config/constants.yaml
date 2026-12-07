@@ -28,7 +28,9 @@ system:
   AGENT_VETO_MODE: {value: SHADOW, unit: str, src: "M26.11"}
   APP_BASE_URL: {value: "https://trade.blemai.app", unit: url, src: "TG §7"}
   FYERS_APP_PROFILE: {value: null, unit: enum, status: secret, choices: [DEV, PROD], src: "TG §0.1, §7"}
-  FYERS_PLAN: {value: STANDARD, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4"}
+  FYERS_PLAN: {value: PRIME, unit: enum, choices: [STANDARD, PRIME], src: "M35; OPT §2.4. Owner 2026-12-07 09:43: FYERS Prime subscribed and active (was STANDARD)"}
+  DATA_SOCKET_OPTION_STRIKES: {value: {STANDARD: 10, PRIME: 20}, unit: table, src: "Strikes each side of the reference price whose CE and PE stream on the data socket. Fyers data socket: 100 symbols Standard, 5,000 Prime (Plans & Limits page, read 2026-12-07). PRIME: 20 each side × 2 types × DATA_SOCKET_OPTION_EXPIRIES 2 = 164 symbols with futures, spot and VIX"}
+  DATA_SOCKET_OPTION_EXPIRIES: {value: {STANDARD: 1, PRIME: 2}, unit: table, src: "Option expiries streamed on the data socket (nearest first): PRIME adds the next expiry, so the trade expiry is live even when the nearest is excluded by MIN_DTE"}
   FYERS_DATA_LIMITS: {value: {STANDARD: {per_sec: 5, per_min: 50, per_day: 5000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "OPT §2.4 (Fyers plans from 16 Oct 2026; re-verify at build time)"}
   FYERS_TRANSACTION_LIMITS: {value: {STANDARD: {per_sec: 10, per_min: 200, per_day: 100000}, PRIME: {per_sec: 10, per_min: 500, per_day: 500000}}, unit: table, src: "Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day"}
   API_BUDGET_FRAC: {value: 0.8, unit: frac, src: "FUNCTION_CATALOG §5.9; BUILD_PLAN 4.2 (per-second and per-minute windows)"}
