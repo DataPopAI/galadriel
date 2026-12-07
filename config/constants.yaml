@@ -627,7 +627,7 @@ risk:
   MAX_PREMIUM_ABS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §4.2, §11"}
   MAX_TOLERABLE_DD: {value: 0.2, unit: ratio, src: "RISK §1.3, §1.3A, §1.3A.2, §7.1, §11, §12, §13, §14"}
   MAX_WEEKLY_LOSS: {value: null, unit: ratio, status: derived, note: "derived at runtime; see src", src: "RISK §7.1, §11"}
-  MIN_RR: {value: 1.0, unit: ratio, src: "RISK §4.4, §11. Owner 2026-12-07 12:36: reward / risk at least 1:1 (was 1.5; 2.0 for 12 minutes at 12:24). Plans keep their strategy's own target (knowledge setups max(15, 1.5 x stop)); MIN_RR is the floor"}
+  MIN_RR: {value: 1.5, unit: ratio, src: "RISK §4.4, §11. Owner 2026-12-07 12:50: floor back to 1.5 (tried 2.0 at 12:24 and 1.0 at 12:39). Plans keep their strategy's own target (knowledge setups max(15, 1.5 x stop)); MIN_RR is the floor. Re-set from measured win rates after the PAPER month"}
   MIN_SAMPLE: {value: 30, unit: count, src: "RISK §3.2, §3.3, §5.4, §11, §12"}
   MIN_WEEK_TRADES: {value: 4, unit: trades, src: "RISK §5.2, §11"}
   MONTHLY_LOSS_PCT: {value: 0.20, unit: frac, src: "RISK §7.1, §11. Raised to MAX_TOLERABLE_DD with the 15% daily rule (Owner decision 2026-12-02 23:14) — at 0.12 it would stop trading before the owner's daily limit could ever bind"}

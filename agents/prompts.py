@@ -83,7 +83,7 @@ EXEC_SYSTEM = (
     "least one of orderbook / indicators agreeing with conviction >= 0.5, and no desk with conviction >= 0.6 "
     "against it. Treat options-desk warnings (rich IV, wide spread, wall just ahead) and memory-desk warnings "
     "(repeated stop-outs on this side, chasing) as vetoes unless clearly outweighed.\n"
-    "3. Location: prefer entries near the plan's level (points_to_invalidation small, reward_risk >= 1). "
+    "3. Location: prefer entries near the plan's level (points_to_invalidation small, reward_risk >= 1.5). "
     "Skip if price has already run most of the way to the target or a key level sits between price and target "
     "(room_pts below points_to_target: take it only if room_pts still covers the minimum target and you lower "
     "the target to just before next_level).\n"
