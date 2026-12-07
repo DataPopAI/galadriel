@@ -58,7 +58,7 @@ class Candidate:
 
 @dataclass(frozen=True)
 class ConflictResult:
-    candidates: tuple[Candidate, ...]  # at most one survives; empty on conflict
+    candidates: tuple[Candidate, ...]  # same direction, lead first (one trade is taken); empty on conflict
     conflict: bool
     agreeing: tuple[str, ...] = ()  # same-direction strategies folded into the one candidate (context only)
     log: tuple[str, ...] = ()
@@ -146,10 +146,13 @@ def conflicting_triggers(cands: Sequence[Candidate], read_score: float | None = 
         cands = [c for c in cands if c.direction == keep]
         log = (f"STRATEGY_CONFLICT_RESOLVED {ids} -> {keep} (market read {float(read_score):+.2f})",)
         ordered = sorted(cands, key=lambda c: (c.rank is None, c.rank if c.rank is not None else 0, c.strategy_id))
-        return ConflictResult((ordered[0],), False, tuple(c.strategy_id for c in ordered[1:]), log=log)
+        return ConflictResult(tuple(ordered), False, tuple(c.strategy_id for c in ordered[1:]), log=log)
     ordered = sorted(cands, key=lambda c: (c.rank is None, c.rank if c.rank is not None else 0, c.strategy_id))
-    lead = ordered[0]
-    return ConflictResult((lead,), False, tuple(c.strategy_id for c in ordered[1:]))
+    # every agreeing strategy keeps its own candidate (lead first): each gets its own plan — its own level, stop
+    # and target — and the code / Execution agent still takes ONE trade. Before 2026-12-07 only the lead
+    # survived, picked alphabetically until LCB ranks exist: flow_surge_momentum fired on the 14:47 and 14:48
+    # surge bars but was folded into absorption_breakout's plan, which a level ahead blocked.
+    return ConflictResult(tuple(ordered), False, tuple(c.strategy_id for c in ordered[1:]))
 
 
 def _clock(s: str) -> dt.time:

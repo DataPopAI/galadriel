@@ -127,7 +127,7 @@ def test_opposite_triggers_follow_a_leaning_market_read() -> None:
     """Owner 2026-12-07 15:30: a fade firing against a trend at the same evaluation no longer kills both."""
     r = conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], 0.45)
     assert not r.conflict
-    assert [c.strategy_id for c in r.candidates] == ["a"]
+    assert [c.strategy_id for c in r.candidates] == ["a"]  # the PE side dropped
     assert r.log[0].startswith("STRATEGY_CONFLICT_RESOLVED")
     assert conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], -0.3).candidates[0].strategy_id == "b"
     assert conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], 0.1).conflict  # undecided
@@ -137,7 +137,7 @@ def test_agreeing_triggers_are_one_trade() -> None:
     """Test 22: one candidate, the higher-ranked; agreement is context, never size."""
     r = conflicting_triggers([_cand("b", "CE", 2), _cand("a", "CE", 1)])
     assert not r.conflict
-    assert [c.strategy_id for c in r.candidates] == ["a"]
+    assert [c.strategy_id for c in r.candidates] == ["a", "b"]  # lead first; each keeps its own plan (2026-12-07)
     assert r.agreeing == ("b",)
 
 

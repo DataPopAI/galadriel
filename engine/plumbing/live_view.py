@@ -338,7 +338,8 @@ class LiveView:
             st["candidates"].append({"ts": c.trigger_ts, "strategy": c.strategy_id, "dir": c.direction,
                                      "relation": c.relation, "price": c.signal_price, "level": c.level_id,
                                      "level_price": c.level_price, "target": c.target_price,
-                                     "agreeing": list(res.agreeing), "why": list(c.reasons)})  # fmt: skip
+                                     "agreeing": [o.strategy_id for o in res.candidates if o is not c],
+                                     "why": list(c.reasons)})  # fmt: skip
         st["candidates"] = st["candidates"][-STRAT_KEEP:]
         fut = self._fut_price()
         if res.candidates:
