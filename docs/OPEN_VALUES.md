@@ -57,6 +57,7 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 ## Resolved
 | Value | Set to | Basis |
 |---|---|---|
+| **system.FYERS_PLAN** | **PRIME** (was STANDARD) — Data API 10/s, 500/min, 500,000/day (8/s, 400/min after API_BUDGET_FRAC; 22/min + 1/s kept for the chain poll); chain every 3 s (opt.CHAIN_REFRESH_SEC PRIME); data socket CE/PE 20 strikes each side × 2 nearest expiries (164 symbols of 5,000; system.DATA_SOCKET_OPTION_STRIKES / _EXPIRIES) | Owner 2026-12-07 09:43 (Prime active). Deployed 09:50 (4e38eec): chain 20 polls/min, 0 skipped, 0 rate-limit hits. Fyers Plans & Limits page, read 2026-12-07 |
 | opt.OI_UNIT | UNITS | Live chain 2026-12-02 12:51 IST: 22/22 OI and all volumes divisible by 65 (8d7d5af) |
 | opt.ATR_PERIOD | 14 | Wilder default; matches ADX_PERIOD 14 and SWING_ATR_WIN 14. Now feeds OB trap tolerances, Indicators ER guards (auction_state) and opening type |
 | opt.IV_SPIKE_MIN | 30 min (provisional) | Registry holding horizon (time stops 15–40 min). Calibration scheduled below |
