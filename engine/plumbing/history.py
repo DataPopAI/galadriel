@@ -57,19 +57,47 @@ class Candle:
 
 
 def parse_candles(resp: Any) -> list[Candle]:
+    """Candles from a history response. ``s: no_data`` is a valid empty result (Fyers expired-F&O docs: "treat this
+    as an empty result, not a failure"); optional columns are read by NAME from ``columns`` when present."""
+    if isinstance(resp, dict) and resp.get("s") == "no_data":
+        return []
     if not isinstance(resp, dict) or resp.get("s") != "ok":
         msg = resp.get("message") if isinstance(resp, dict) else resp
         raise HistoryError(f"history refused: {msg}")
     rows = resp.get("candles") or []
+    cols = list(resp.get("columns") or [])
+    i_oi = cols.index("open_interest") if "open_interest" in cols else (6 if not cols else None)
     out = []
     for r in rows:
         vol = int(r[5]) if len(r) > 5 and r[5] is not None else None
-        oi = int(r[6]) if len(r) > 6 and r[6] is not None else None
+        oi = int(r[i_oi]) if i_oi is not None and len(r) > i_oi and r[i_oi] is not None else None
         o, h, lo, c = float(r[1]), float(r[2]), float(r[3]), float(r[4])
         # a vendor bar whose high / low does not contain its open and close (seen in old daily history,
         # 2026-12-07 8-year backfill: candles_daily_check violation) is widened to contain them, never dropped
         h, lo = max(o, h, lo, c), min(o, h, lo, c)
         out.append(Candle(int(r[0]), o, h, lo, c, vol, oi))
+    return out
+
+
+GREEK_COLUMNS = {"implied_volatility": "iv", "iv": "iv", "delta": "delta", "gamma": "gamma", "theta": "theta",
+                 "vega": "vega"}  # fmt: skip
+
+
+def parse_expired_rows(resp: Any) -> list[dict[str, Any]]:
+    """Expired-F&O rows as dicts by column name (Fyers: only the first six columns are fixed). Greek values may
+    be null for a candle and stay null — never carried forward or zeroed. ``no_data`` → []."""
+    if isinstance(resp, dict) and resp.get("s") == "no_data":
+        return []
+    if not isinstance(resp, dict) or resp.get("s") != "ok":
+        msg = resp.get("message") if isinstance(resp, dict) else resp
+        raise HistoryError(f"expired history refused: {msg} {resp.get('data') if isinstance(resp, dict) else ''}")
+    cols = list(resp.get("columns") or ["timestamp", "open", "high", "low", "close", "volume"])
+    out = []
+    for r in resp.get("candles") or []:
+        row: dict[str, Any] = {GREEK_COLUMNS.get(c, c): (r[i] if i < len(r) else None) for i, c in enumerate(cols)}
+        o, h, lo, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+        row.update(ts=int(row.pop("timestamp")), open=o, high=max(o, h, lo, c), low=min(o, h, lo, c), close=c)
+        out.append(row)
     return out
 
 
@@ -173,6 +201,8 @@ class HistoryClient:
             }
             if expired:
                 params["date_format"] = 1
+                if oi:
+                    params["include_oi"] = 1  # expired F&O API flag (the live API calls it oi_flag)
                 resp = self._call(self.m.fno_historical_data, params, purpose)
             else:
                 if oi:
@@ -191,6 +221,32 @@ class HistoryClient:
                 seen.add(c.ts)
                 uniq.append(c)
         return uniq
+
+    def expired_rows(
+        self,
+        symbol: str,
+        resolution: str,
+        start: dt.date,
+        end: dt.date,
+        purpose: str,
+        *,
+        oi: bool = True,
+        greeks: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Expired F&O candles with OI and, for CE / PE, Greeks (iv in percent, delta, gamma, theta, vega) —
+        Fyers ``/data/history/fno/expired/historical-data``: 100 days a request for minute resolutions, 30 for
+        seconds (``5S``); data from 10 Oct 2018 on NSE. ``include_greeks`` is refused for futures."""
+        if greeks and not (symbol.endswith("CE") or symbol.endswith("PE")):
+            raise HistoryError(f"{symbol}: Greeks exist only for CE / PE contracts")
+        cap = 30 if resolution.upper().endswith("S") else self.max_days["minute"]
+        out: dict[int, dict[str, Any]] = {}
+        for a, b in pages(start, end, cap):
+            params: dict[str, Any] = {"symbol": symbol, "resolution": resolution, "date_format": 1,
+                                      "range_from": a.isoformat(), "range_to": b.isoformat(),
+                                      "include_oi": 1 if oi else 0, "include_greeks": 1 if greeks else 0}  # fmt: skip
+            for row in parse_expired_rows(self._call(self.m.fno_historical_data, params, purpose)):
+                out[int(row["ts"])] = row
+        return [out[k] for k in sorted(out)]
 
     def expiry_dates(self, underlying: str, start: dt.date, end: dt.date) -> tuple[list[dt.date], list[dt.date]]:
         """(futures expiries, option expiries) in ``start..end`` — read from Fyers, never assumed."""

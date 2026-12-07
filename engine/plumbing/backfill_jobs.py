@@ -42,7 +42,7 @@ from engine.plumbing.symbols import FO_URL, SymbolMaster, parse_master
 from shared.config import startup
 
 log = logging.getLogger("galadriel.backfill")
-JOBS = ("daily", "spot_1m", "futures_1m", "rfr", "iv", "assumptions")
+JOBS = ("daily", "spot_1m", "futures_1m", "rfr", "iv", "greeks", "assumptions")
 
 
 def _market_window() -> str | None:
@@ -511,6 +511,54 @@ class Runner:
         )
 
     # -- 5.4 assumptions ------------------------------------------------------------------------------------
+
+    def job_greeks(self) -> str:
+        """Expired option 1-minute candles WITH Greeks (iv %, delta, gamma, theta, vega) and OI, for backtests on
+        real option prices (owner 2026-12-07; Fyers expired-F&O API, data from 10 Oct 2018). For each of the
+        last ``IV_SKEW_HISTORY_DAYS`` sessions, the trade expiry (nearest with DTE >= MIN_DTE) and ATM ±2 strikes,
+        CE and PE, from each leg's first needed session to its expiry. Immutable, so cached on disk
+        (cache/greeks/<symbol>.json) and never fetched twice; a refused leg or expiry is counted, not guessed."""
+        opt = self.cfg.opt
+        days, spot, _fut, _rfr = self._iv_days(int(opt.IV_SKEW_HISTORY_DAYS))
+        _, opt_exp = self.expiries()
+        by_expiry: dict[dt.date, list[dt.date]] = collections.defaultdict(list)
+        for d in days:
+            e = expiry_for(opt_exp, d, int(opt.MIN_DTE))
+            if e is not None and e <= self.yesterday:
+                by_expiry[e].append(d)
+        out_dir = cache_dir() / "greeks"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stats: collections.Counter[str] = collections.Counter()
+        for e, edays in sorted(by_expiry.items()):
+            try:
+                chain = {p: t for t in self._cached_contracts(e) if (p := parse_option(t))}
+            except HistoryError:
+                stats["expiry_refused"] += 1
+                continue
+            strikes = sorted({k for k, _ in chain})
+            legs: set[str] = set()
+            for d in edays:
+                if d not in spot or not strikes:
+                    continue
+                i = min(range(len(strikes)), key=lambda j: abs(strikes[j] - spot[d]))
+                for off in range(-2, 3):
+                    if 0 <= i + off < len(strikes):
+                        legs |= {chain[(strikes[i + off], k)] for k in ("CE", "PE") if (strikes[i + off], k) in chain}
+            for sym in sorted(legs):
+                f = out_dir / f"{sym.replace(':', '_')}.json"
+                if f.exists():
+                    stats["cached"] += 1
+                    continue
+                try:
+                    rows = self.client.expired_rows(sym, "1", min(edays), e, "GREEKS_BACKFILL", oi=True, greeks=True)
+                except HistoryError as exc:
+                    log.warning("%s: refused (%s)", sym, exc)
+                    stats["leg_refused"] += 1
+                    continue
+                f.write_text(json.dumps({"symbol": sym, "expiry": e.isoformat(), "rows": rows}), encoding="utf-8")
+                stats["legs"] += 1
+                stats["rows"] += len(rows)
+        return f"{len(by_expiry)} expiries; {dict(stats)}; files in {out_dir}"
 
     def job_assumptions(self) -> str:
         res: list[tuple[str, str, str, str, dict[str, Any]]] = []

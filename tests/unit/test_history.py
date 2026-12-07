@@ -246,3 +246,42 @@ def test_parse_candles_widens_an_inconsistent_bar() -> None:
     """2026-12-07 8-year backfill: an old vendor bar with low above its open broke candles_daily_check."""
     (c,) = parse_candles({"s": "ok", "candles": [[1500000000, 100.0, 105.0, 101.0, 104.0, 10]]})
     assert (c.open, c.high, c.low, c.close) == (100.0, 105.0, 100.0, 104.0)
+
+
+def test_expired_no_data_is_an_empty_result() -> None:
+    """Fyers expired-F&O docs: s == no_data with an empty candles array is a valid empty result, not a failure
+    (it was raised as 'history refused: None' and failed the 8-year IV job)."""
+    assert parse_candles({"s": "no_data", "candles": [], "columns": ["timestamp"]}) == []
+
+
+def test_expired_rows_read_columns_by_name() -> None:
+    from engine.plumbing.history import parse_expired_rows
+
+    resp = {
+        "s": "ok",
+        "columns": [
+            "timestamp",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "open_interest",
+            "iv",
+            "delta",
+            "gamma",
+            "theta",
+            "vega",
+        ],
+        "candles": [
+            [1742960700, 730.0, 750.0, 645.0, 706.0, 359100, 5131225, 17.84, 0.8127, 0.0006, -38.5, 4.2],
+            [1742964300, 706.0, 760.0, 651.3, 680.5, 246225, 5019500, None, None, None, None, None],
+        ],
+    }
+    a, b = parse_expired_rows(resp)
+    assert (a["ts"], a["close"], a["open_interest"], a["iv"], a["delta"]) == (1742960700, 706.0, 5131225, 17.84, 0.8127)
+    assert b["iv"] is None  # a null Greek stays null
+    assert parse_expired_rows({"s": "no_data", "candles": []}) == []
+    cols = ["timestamp", "open", "high", "low", "close", "volume", "open_interest"]
+    (c,) = parse_candles({"s": "ok", "columns": cols, "candles": [[1, 1.0, 2.0, 0.5, 1.5, 10, 77]]})
+    assert c.oi == 77
