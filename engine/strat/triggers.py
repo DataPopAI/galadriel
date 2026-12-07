@@ -220,6 +220,30 @@ def trigger_day_extreme_breakout(e: Entry, x: Mapping[str, Any]) -> TriggerResul
     return _none(e)
 
 
+def trigger_flow_surge_momentum(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
+    """A closed bar on surge volume (pctile ≥ SURGE_VOL_PCTILE), range ≥ SURGE_RANGE_ATR × ATR, closing in its
+    outer SURGE_CLOSE_POS in the bar's direction, delta / volume ≥ SURGE_DELTA_FRAC that way, CVD slope agreeing.
+    No break of anything required (owner 2026-12-07 15:30). Level = the surge bar's low (CE) / high (PE)."""
+    closed, o, h, lo, c, d, v, vp, atr, slope = _need(
+        x, "bar_closed", "bar_open", "bar_high", "bar_low", "bar_close", "bar_delta", "bar_volume",
+        "bar_volume_pctile", "atr", "cvd_slope",
+    )  # fmt: skip
+    rng = float(h) - float(lo)
+    if not closed or float(v) <= 0 or rng <= 0 or float(vp) < float(e.param("SURGE_VOL_PCTILE")):
+        return _none(e)
+    if rng < float(e.param("SURGE_RANGE_ATR")) * float(atr):
+        return _none(e)
+    pos, ratio, k = (float(c) - float(lo)) / rng, float(d) / float(v), float(e.param("SURGE_CLOSE_POS"))
+    frac = float(e.param("SURGE_DELTA_FRAC"))
+    px = float(x["price"]) if x.get("price") is not None else float(c)
+    why = f"surge bar: volume pctile {float(vp):.0f}, range {rng:.0f} pts, delta {ratio:+.0%} of volume"
+    if float(c) > float(o) and pos >= k and ratio >= frac and float(slope) > 0:
+        return _fire(e, "CE", px, why, level_price=float(lo), level_id="SURGE_BAR_LOW")
+    if float(c) < float(o) and pos <= 1 - k and ratio <= -frac and float(slope) < 0:
+        return _fire(e, "PE", px, why, level_price=float(h), level_id="SURGE_BAR_HIGH")
+    return _none(e)
+
+
 # --- Family C — footprint ------------------------------------------------------------------------
 
 
@@ -342,17 +366,25 @@ def trigger_opt_writer_squeeze(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
 
 
 def trigger_tf_trend_pullback(e: Entry, x: Mapping[str, Any]) -> TriggerResult:
-    """UPTREND, IMBALANCE_UP, vwap_slope > 0, pullback in zone on ≤ PB_MAX_EFFORT_RATIO effort, confirmation."""
+    """UPTREND, vwap_slope > 0, pullback in zone on ≤ PB_MAX_EFFORT_RATIO effort, confirmation, reclaim; the
+    auction IMBALANCE_UP — or, since the auction label lags a trend (owner 2026-12-07 15:30), not imbalanced
+    against it with price above a rising VWAP. Level = the pullback extreme (the registered structural stop)."""
     px, trend, auction, vslope, in_zone, effort, confirm, reclaim = _need(
         x, "price", "trend_state", "auction_state", "vwap_slope", "pullback_in_zone", "pullback_effort_ratio",
         "pullback_confirmation", "pullback_reclaim",
     )  # fmt: skip
     if not (in_zone and confirm and reclaim) or effort > float(e.param("PB_MAX_EFFORT_RATIO")):
         return _none(e)
-    if trend == "UPTREND" and auction == "IMBALANCE_UP" and vslope > 0:
-        return _fire(e, "CE", px, "uptrend pullback resumed")
-    if trend == "DOWNTREND" and auction == "IMBALANCE_DOWN" and vslope < 0:
-        return _fire(e, "PE", px, "downtrend pullback resumed")
+    vw_raw, ext = x.get("vwap"), x.get("pullback_extreme")
+    vw = None if vw_raw is None else float(vw_raw)
+    lvl = None if ext is None else float(ext)
+    lag = auction in ("BALANCE", "TRANSITION", "UNDEFINED")
+    if trend == "UPTREND" and vslope > 0 and (auction == "IMBALANCE_UP" or (lag and vw is not None and px > vw)):
+        return _fire(e, "CE", px, f"uptrend pullback resumed (auction {auction})", level_price=lvl,
+                     level_id="PULLBACK_LOW")  # fmt: skip
+    if trend == "DOWNTREND" and vslope < 0 and (auction == "IMBALANCE_DOWN" or (lag and vw is not None and px < vw)):
+        return _fire(e, "PE", px, f"downtrend pullback resumed (auction {auction})", level_price=lvl,
+                     level_id="PULLBACK_HIGH")  # fmt: skip
     return _none(e)
 
 
@@ -479,6 +511,7 @@ TRIGGERS: dict[str, Callable[[Entry, Mapping[str, Any]], TriggerResult]] = {
     "vp_lvn_traversal": trigger_vp_lvn_traversal,
     "vp_ib_extension": trigger_vp_ib_extension,
     "day_extreme_breakout": trigger_day_extreme_breakout,
+    "flow_surge_momentum": trigger_flow_surge_momentum,
     "fp_unfinished_auction_return": trigger_fp_unfinished_auction_return,
     "fp_delta_divergence_reversal": trigger_fp_delta_divergence_reversal,
     "conf_absorption_at_naked_poc": trigger_conf_absorption_at_naked_poc,

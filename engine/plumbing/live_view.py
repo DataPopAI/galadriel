@@ -40,6 +40,7 @@ from engine.plumbing.opportunities import OpportunityTracker, write_rejects, wri
 from engine.plumbing.paths import recordings_dir, state_dir
 from engine.plumbing.recorder import Kind, Record, Tail
 from engine.plumbing.tbt_decode import decode_depth
+from engine.strat.arbitration import market_read
 from engine.strat.derived import DerivedInputs
 from engine.strat.guards import book_exclusions, candidates, conflicting_triggers
 from engine.strat.inputs import InputAssembler
@@ -304,7 +305,10 @@ class LiveView:
             else:
                 kept.append(c)
         cs = kept
-        res = conflicting_triggers(cs)
+        read_score = None
+        if len({c.direction for c in cs}) > 1:  # opposite sides at once: settled by the whole-market read
+            read_score = market_read(self._read_view(), self._fut_price())["score"]
+        res = conflicting_triggers(cs, read_score)
         st["eval_ts"] = now.isoformat(timespec="seconds")
         st["evaluations"] += 1
         st["eligible"] = [e.id for e in eligible]
@@ -329,14 +333,31 @@ class LiveView:
             self._refresh_levels(bars, today, profile, self._chain_view())
             ind_live = {"auction": self.last_ind.get("auction"),
                         "vwap": (self.last_ind.get("vwap") or {}).get("session")}  # fmt: skip
-            view = {"orderbook": {"last_price": fut, "cvd": self.last_ob.get("cvd"),
-                                  "atr_1m": self.last_ob.get("atr_1m"),
-                                  "ofi": (self.last_ob.get("imbalance") or {}).get("ofi_depth3")},
-                    "options": self._chain_view(),
-                    "quotes": self.quotes, "strategies": {"candidates": new, "fired": st.get("fired") or []},
-                    "key_levels": self.key_lv, "trade_levels": self.trade_lv, "ind_live": ind_live}  # fmt: skip
+            view = {
+                "orderbook": {
+                    "last_price": fut,
+                    "cvd": self.last_ob.get("cvd"),
+                    "atr_1m": self.last_ob.get("atr_1m"),
+                    "ofi": (self.last_ob.get("imbalance") or {}).get("ofi_depth3"),
+                },
+                "options": self._chain_view(),
+                "quotes": self.quotes,
+                "strategies": {"candidates": new, "fired": st.get("fired") or []},
+                "key_levels": self.key_lv,
+                "trade_levels": self.trade_lv,
+                "ind_live": ind_live,
+                "bars": bars[-40:],
+            }  # fmt: skip  (bars: the whole-market read, arbitration.market_read)
             self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
         self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns), self.last_ob.get("atr_1m"))
+
+    def _read_view(self) -> dict[str, Any]:
+        """What ``arbitration.market_read`` reads: ATR, CVD, session VWAP, auction state, the last 1-minute bars."""
+        bars, _, _ = self._bars_view()
+        return {"orderbook": {"cvd": self.last_ob.get("cvd"), "atr_1m": self.last_ob.get("atr_1m")},
+                "ind_live": {"auction": self.last_ind.get("auction"),
+                             "vwap": (self.last_ind.get("vwap") or {}).get("session")},
+                "bars": bars[-40:]}  # fmt: skip
 
     def _fut_price(self) -> float | None:
         p = self.last_ob.get("last_price")

@@ -144,7 +144,14 @@ def test_trend_pullback(reg: Registry) -> None:
             "pullback_reclaim": True}  # fmt: skip
     assert fire(reg, "tf_trend_pullback", **base) == "CE"
     assert fire(reg, "tf_trend_pullback", **{**base, "pullback_effort_ratio": 0.61}) is None
-    assert fire(reg, "tf_trend_pullback", **{**base, "auction_state": "BALANCE"}) is None
+    # owner 2026-12-07 15:30: the auction label lags a trend — BALANCE with price above a rising VWAP is allowed,
+    # an opposite imbalance or price below VWAP is not; the pullback extreme is the level
+    assert fire(reg, "tf_trend_pullback", **{**base, "auction_state": "BALANCE"}) is None  # no VWAP known
+    up = {**base, "price": 25950.0, "auction_state": "BALANCE", "vwap": 25900.0, "pullback_extreme": 25930.0}
+    assert fire(reg, "tf_trend_pullback", **up) == "CE"
+    assert run_trigger(reg.get("tf_trend_pullback"), up).level_price == 25930.0
+    assert fire(reg, "tf_trend_pullback", **{**up, "price": 25890.0}) is None
+    assert fire(reg, "tf_trend_pullback", **{**up, "auction_state": "IMBALANCE_DOWN"}) is None
 
 
 def test_vwap_extension_reversion(reg: Registry) -> None:
@@ -267,3 +274,20 @@ def test_day_extreme_breakout(reg: Registry) -> None:
     down = {**base, "bar_close": 25690.0, "bar_delta": -900.0, "cvd_slope": -2.0, "price": 25690.0}
     assert fire(reg, "day_extreme_breakout", **down) == "PE"
     assert run_trigger(reg.get("day_extreme_breakout"), {**base, "bar_volume_pctile": None}).status == "INPUT_NULL"
+
+
+def test_flow_surge_momentum(reg: Registry) -> None:
+    """Owner 2026-12-07 15:30: the 14:47-14:48 bars — heaviest volume of the day, buyers 53-59 %, no break."""
+    base = {"bar_closed": True, "bar_open": 25895.0, "bar_high": 25929.0, "bar_low": 25893.0, "bar_close": 25927.7,
+            "bar_delta": 21000.0, "bar_volume": 39585.0, "bar_volume_pctile": 100.0, "atr": 12.0, "cvd_slope": 5.0,
+            "price": 25928.0}  # fmt: skip
+    assert fire(reg, "flow_surge_momentum", **base) == "CE"
+    r = run_trigger(reg.get("flow_surge_momentum"), base)
+    assert (r.level_price, r.level_id) == (25893.0, "SURGE_BAR_LOW")
+    assert fire(reg, "flow_surge_momentum", **{**base, "bar_volume_pctile": 85.0}) is None  # no surge
+    assert fire(reg, "flow_surge_momentum", **{**base, "bar_delta": 10000.0}) is None  # 25 % of volume
+    assert fire(reg, "flow_surge_momentum", **{**base, "bar_close": 25905.0}) is None  # closed mid-bar
+    assert fire(reg, "flow_surge_momentum", **{**base, "atr": 40.0}) is None  # a normal-sized bar
+    assert fire(reg, "flow_surge_momentum", **{**base, "cvd_slope": -1.0}) is None
+    dn = {**base, "bar_open": 25927.0, "bar_close": 25895.0, "bar_delta": -21000.0, "cvd_slope": -3.0}
+    assert fire(reg, "flow_surge_momentum", **dn) == "PE"

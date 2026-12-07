@@ -123,14 +123,30 @@ def candidates(
     return out, results
 
 
-def conflicting_triggers(cands: Sequence[Candidate]) -> ConflictResult:
-    """Strategies §11.3: opposite directions → explicit no trade (STRATEGY_CONFLICT); same direction → one trade."""
+# owner 2026-12-07 15:30: an opposite-direction tie is settled by the whole-market read when it leans by at least
+# this much (= engine.strat.arbitration.LEAN_MIN); otherwise it stays an explicit no-trade
+CONFLICT_LEAN_MIN = 0.2
+
+
+def conflicting_triggers(cands: Sequence[Candidate], read_score: float | None = None) -> ConflictResult:
+    """Strategies §11.3: opposite directions → explicit no trade (STRATEGY_CONFLICT); same direction → one trade.
+
+    Owner 2026-12-07 15:30: on a trend day a fade fires against the move at the same evaluation as a
+    continuation, and the no-trade dropped BOTH. When the whole-market read (``arbitration.market_read``) leans
+    by CONFLICT_LEAN_MIN or more, the side it favours is kept (STRATEGY_CONFLICT_RESOLVED); an undecided read
+    keeps the explicit no-trade."""
     if not cands:
         return ConflictResult((), False)
     dirs = {c.direction for c in cands}
     if len(dirs) > 1:
         ids = ", ".join(f"{c.strategy_id}:{c.direction}" for c in cands)
-        return ConflictResult((), True, log=(f"STRATEGY_CONFLICT {ids}",))
+        if read_score is None or abs(float(read_score)) < CONFLICT_LEAN_MIN:
+            return ConflictResult((), True, log=(f"STRATEGY_CONFLICT {ids}",))
+        keep = "CE" if float(read_score) > 0 else "PE"
+        cands = [c for c in cands if c.direction == keep]
+        log = (f"STRATEGY_CONFLICT_RESOLVED {ids} -> {keep} (market read {float(read_score):+.2f})",)
+        ordered = sorted(cands, key=lambda c: (c.rank is None, c.rank if c.rank is not None else 0, c.strategy_id))
+        return ConflictResult((ordered[0],), False, tuple(c.strategy_id for c in ordered[1:]), log=log)
     ordered = sorted(cands, key=lambda c: (c.rank is None, c.rank if c.rank is not None else 0, c.strategy_id))
     lead = ordered[0]
     return ConflictResult((lead,), False, tuple(c.strategy_id for c in ordered[1:]))

@@ -5,7 +5,16 @@ from __future__ import annotations
 import datetime as dt
 
 from engine.plumbing.clock import IST
-from engine.strat.arbitration import ARCHETYPE, confirmed_breakout, evidence, family_of, regime_block, two_sided
+from engine.strat.arbitration import (
+    ARCHETYPE,
+    confirmed_breakout,
+    evidence,
+    family_of,
+    market_read,
+    market_two_sided,
+    regime_block,
+    two_sided,
+)
 
 NOW = dt.datetime(2026, 12, 4, 11, 31, tzinfo=IST)
 
@@ -103,3 +112,60 @@ def test_a_confirmed_breakout_overrides_a_two_sided_market() -> None:
     assert confirmed_breakout(fired, NOW + dt.timedelta(minutes=20), 25940.0) is None  # older than 15 min
     assert regime_block("BREAKOUT", "CE", "IMBALANCE_DOWN") is None
     assert regime_block("BREAKOUT", "CE", "BALANCE") is None
+
+
+def _trend_view(up: bool = True) -> dict[str, object]:
+    k = 1.0 if up else -1.0
+    bars = [
+        {
+            "t": f"2026-12-04T11:{i:02d}:00+05:30",
+            "o": 25900 + k * 3 * i,
+            "h": 25904 + k * 3 * i,
+            "l": 25898 + k * 3 * i,
+            "c": 25902 + k * 3 * i,
+            "v": 1000.0,
+            "delta": k * 300.0,
+        }
+        for i in range(15)
+    ]
+    return {
+        "bars": bars,
+        "orderbook": {"atr_1m": 10.0, "cvd": {"slope": k * 4.0}},
+        "ind_live": {"vwap": {"value": 25900.0 - k * 10, "slope": k * 0.3}, "auction": {"auction_state": "BALANCE"}},
+    }
+
+
+def test_market_read_scores_all_the_evidence() -> None:
+    """Owner 2026-12-07 15:30: two-sidedness from all the data together, not one signal."""
+    r = market_read(_trend_view(), 25945.0)
+    assert r["score"] is not None
+    assert r["score"] > 0.6
+    assert set(r["parts"]) == {"vwap", "vwap_slope", "cvd", "delta", "move", "structure", "auction"}
+    assert market_read(_trend_view(up=False), 25855.0)["score"] < -0.6
+    assert market_read({}, None) == {"score": None, "parts": {}, "n": 0}
+
+
+def test_a_lone_flow_signal_against_a_one_sided_market_is_not_two_sided() -> None:
+    fired = [{"ts": "2026-12-04T11:29:00+05:30", "strategy": "flow_ofi_thin_book", "dir": "PE", "price": 25944.0,
+              "level_price": None}]  # fmt: skip
+    fam = {"flow_ofi_thin_book": "order_flow", "sweep_reversal": "order_flow", "vp_lvn_traversal": "profile"}.get
+    flow = {"ofi": -40.0, "cvd_slope": 4.0}
+    up = market_read(_trend_view(), 25945.0)
+    ms = market_two_sided(fired, "CE", NOW, 25945.0, 12.0, flow, up, lambda s: fam(s) or "order_flow")
+    assert ms["two_sided"] is None
+    assert "not two-sided" in ms["note"]
+    flat = {"score": 0.05, "parts": {}}
+    assert market_two_sided(fired, "CE", NOW, 25945.0, 12.0, flow, flat, lambda s: fam(s) or "x")["two_sided"]
+    two = [*fired, {"ts": "2026-12-04T11:30:00+05:30", "strategy": "vp_lvn_traversal", "dir": "PE",
+                    "price": 25944.0, "level_price": 25946.0}]  # fmt: skip
+    ms2 = market_two_sided(two, "CE", NOW, 25945.0, 12.0, flow, up, lambda s: fam(s) or "x")
+    assert ms2["two_sided"] is not None  # opposite evidence from two families
+    assert ms2["families"] == ["order_flow", "profile"]
+
+
+def test_the_regime_label_yields_to_a_one_sided_read() -> None:
+    assert regime_block("CONTINUATION", "CE", "BALANCE", read=0.1) == "REGIME_BALANCE_NO_CONTINUATION"
+    assert regime_block("CONTINUATION", "CE", "BALANCE", read=0.45) is None
+    assert regime_block("CONTINUATION", "CE", "IMBALANCE_DOWN", read=0.45) == "REGIME_TREND_DOWN_NO_CE"
+    assert regime_block("CONTINUATION", "CE", "IMBALANCE_DOWN", read=0.65) is None
+    assert regime_block("REVERSAL", "CE", "IMBALANCE_DOWN", read=0.65) == "REGIME_TREND_DOWN_NO_CE"

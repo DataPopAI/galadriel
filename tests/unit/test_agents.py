@@ -606,9 +606,9 @@ def test_breakout_plan_goes_with_the_break_and_blocks_fades() -> None:
     v["quotes"]["NSE:X25500PE"] = {**v["quotes"][SYM]}  # a tight PE book too
     plans = {p["strategy"]: p for p in trade_plans(v, reg, CFG, NOW)}
     ce, pe = plans["day_extreme_breakout"], plans["sweep_reversal"]
-    assert str(ce["at_level"]).startswith("with the confirmed break of 25520")
+    assert str(ce["at_level"]).startswith("with the confirmed move from 25520")
     assert ce["two_sided"] is None
-    assert "overridden by the confirmed break" in ce["two_sided_ignored"]
+    assert "not two-sided" in ce["two_sided_ignored"]  # a lone flow burst against a market read leaning up
     assert ce.get("blocked") is None, ce
     assert pe["blocked"] == "NOT_AT_KEY_LEVEL"
     # a fade AT a key resistance is still refused while price holds beyond the broken high
@@ -616,3 +616,29 @@ def test_breakout_plan_goes_with_the_break_and_blocks_fades() -> None:
                         "score": 4.0, "sources": ["prev-day high"]}]  # fmt: skip
     pe = {p["strategy"]: p for p in trade_plans(v, reg, CFG, NOW)}["sweep_reversal"]
     assert pe["blocked"] == "AGAINST_CONFIRMED_BREAKOUT", pe
+
+
+def test_a_with_trend_plan_stands_at_its_own_structure() -> None:
+    """Owner 2026-12-07 15:30: a continuation in a market read one-sided its way is located at its own structure
+    (here a retest's level), not blocked as NOT_AT_KEY_LEVEL; without that read it still needs a key level."""
+    from agents.plans import trade_plans
+    from engine.strat.registry import load_registry
+
+    reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
+    v = view()
+    v["key_levels"] = [v["key_levels"][1]]  # no support under price
+    ts = (NOW - dt.timedelta(seconds=20)).isoformat()
+    cand = {"ts": ts, "strategy": "retest_entry", "dir": "CE", "relation": "WITH", "price": 25530.0,
+            "level": "RETEST", "level_price": 25512.0, "target": None, "why": ["retest held"]}  # fmt: skip
+    v["strategies"]["candidates"] = [cand]
+    v["strategies"]["fired"] = [cand]
+    (p,) = trade_plans(v, reg, CFG, NOW)
+    assert p["market_read"]["score"] > 0.4
+    assert str(p["at_level"]).startswith("at its own structure 25512")
+    assert p.get("blocked") is None, p
+    v["orderbook"]["cvd"]["slope"] = -3.0  # the read no longer leans up as strongly
+    for b in v["bars"]:
+        b["delta"] = -400.0
+    (q,) = trade_plans(v, reg, CFG, NOW)
+    assert q["market_read"]["score"] < 0.2
+    assert q["blocked"] == "NOT_AT_KEY_LEVEL"

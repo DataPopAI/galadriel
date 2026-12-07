@@ -144,7 +144,7 @@ sample_size:
     expected_max_sharpe_under_null:
       formula: "E[max SR] ~ sqrt(V[SR]) * [(1-gamma) * Phi_inv(1 - 1/N) + gamma * Phi_inv(1 - 1/(N*e))]"
       gamma: 0.5772
-      at_N_29: "multiplier = 2.059 at 29 trials (23 registry entries + 6 book setups); 2.045 at 28, 1.997 at 25. Use the FULL trial count, always. Since 2026-12-07 (day_extreme_breakout): 30 trials, multiplier 2.073."
+      at_N_29: "multiplier = 2.059 at 29 trials (23 registry entries + 6 book setups); 2.045 at 28, 1.997 at 25. Use the FULL trial count, always. Since 2026-12-07: 30 trials with day_extreme_breakout (2.073), 31 with flow_surge_momentum."
       meaning: >
         With 29 trials, the best one will show a Sharpe ratio
         about 2.06 standard deviations above zero FROM NOISE ALONE. Estimate
@@ -202,7 +202,7 @@ field_contract:
 #
 # Six book-derived setups already live in orderflow_knowledge.yaml (four in
 # `setups`, two in `liquidity_setups`) and are NOT duplicated here. They count
-# toward the trial total for Benjamini-Hochberg: 6 + 24 = 30 trials (29 before day_extreme_breakout, 2026-12-07), which
+# toward the trial total for Benjamini-Hochberg: 6 + 25 = 31 trials (29 before day_extreme_breakout and flow_surge_momentum, 2026-12-07), which
 # raises the multiple-testing bar for everything (p <= 0.00345, expected
 # maximum Sharpe from noise 2.059 x SD(SR)). Always use the full count.
 #
@@ -704,6 +704,55 @@ strategies:
       RETIRE if mean R is not positive over 349 trades, or if breaks that fail the
       volume and delta filters (shadow-logged) do as well as those that pass: then
       this is exclusions.unfiltered_breakout and must go.
+
+  - id: flow_surge_momentum
+    name: "Volume-and-delta surge with no break: initiative buying (selling) that carries on"
+    family: order_flow
+    tier: HYPOTHESIS
+    auction_relation: WITH
+    registered: "Owner 2026-12-07 15:30, after the 14:42-14:48 leg (futures 25,880 → 25,928) that ran into, but did not break, the 25,929 session high: the 14:47 and 14:48 bars traded the session's heaviest volume (pctile 92 and 100) with buying 59 % and 53 % of it, and nothing fired."
+    literature:
+      - cite: "Dalton, Jones & Dalton, 'Mind Over Markets' — initiative vs responsive activity"
+        finding: "Initiative buying away from value, on expanding volume, is the auction moving; it tends to continue until responsive sellers appear."
+      - cite: "Cont, Kukanov & Stoikov (2014), 'The price impact of order book events', J. Financial Econometrics"
+        finding: "Short-horizon price changes are driven by order-flow imbalance; imbalance persists over consecutive intervals (Chordia & Subrahmanyam 2004 on order-imbalance autocorrelation)."
+    mechanism: >
+      A 1-minute bar on surge volume where aggressive buyers (sellers) take a large share
+      of the volume, the bar closes near its high (low) and covers more than an average bar,
+      is initiative participants committing size. Order imbalance is autocorrelated over
+      minutes, so the move tends to carry on for the next bars; the bar's own low (high)
+      is the structure that must hold.
+    inputs:
+      available: [candles, cvd, footprint, atr]
+      new: [bar_volume_pctile]
+    params:
+      SURGE_VOL_PCTILE: {value: 90, method: percentile, note: "The bar's volume ranks at or above the 90th percentile of this session's 1-minute bars."}
+      SURGE_DELTA_FRAC: {value: 0.35, method: ratio, provisional: true, note: "Bar delta / bar volume at least 0.35 in the trade direction."}
+      SURGE_CLOSE_POS: {value: 0.70, method: ratio, provisional: true, note: "Close in the top 30 % of the bar's range (bottom 30 % for PE)."}
+      SURGE_RANGE_ATR: {value: 1.0, method: atr_multiple, provisional: true, note: "Bar range at least 1 × ATR(14) of 1-minute bars."}
+      SURGE_MIN_SESSION_MIN: {value: 30, method: minutes, note: "No entry in the first 30 minutes (opening-range noise; the measured ORB loser)."}
+    entry_rule: |
+      pos      = (bar_close - bar_low) / (bar_high - bar_low)
+      surge    = bar_closed and bar_volume_pctile >= SURGE_VOL_PCTILE and (bar_high - bar_low) >= SURGE_RANGE_ATR x atr
+      long_ce  = surge and bar_close > bar_open and pos >= SURGE_CLOSE_POS     and bar_delta / bar_volume >=  SURGE_DELTA_FRAC and cvd_slope > 0
+      long_pe  = surge and bar_close < bar_open and pos <= 1 - SURGE_CLOSE_POS and bar_delta / bar_volume <= -SURGE_DELTA_FRAC and cvd_slope < 0
+    exit_rule: >
+      Thesis invalid on a trade through the surge bar's low (high). Standard premium stop
+      and target; time stop 20 minutes; the 15:15 hard flat closes anything left.
+    options_translation:
+      side: "CE on long_ce, PE on long_pe"
+      strike: "delta 0.45-0.65"
+      time_stop_min: 20
+      min_target_pts: 20
+    regime_filter:
+      - "Blocked in the first SURGE_MIN_SESSION_MIN minutes."
+      - "Blocked on expiry day."
+    claimed_edge: {win_rate: 0.40, mean_r: 0.25}
+    sample_target: 349
+    falsification: >
+      RETIRE if mean R is not positive over 349 trades, or if surge bars that fail the delta
+      or close-position filter (shadow-logged) do as well as those that pass: then the
+      initiative reading adds nothing and this is chasing volume.
 
 # ---------------------------------------------------------------------------
 # FAMILY C — FOOTPRINT (requires the stored grid, orderflow_knowledge v7)
@@ -1406,7 +1455,10 @@ strategies:
       PB_MAX_EFFORT_RATIO: {value: 0.60, method: ratio, provisional: true, note: "Execution §15.4 PULLBACK_VOL_RATIO / PULLBACK_DELTA_RATIO. Reuse, do not redefine."}
       PB_ZONE: {value: "VWAP to +1 sigma band, or the last confirmed swing, or an HVN", method: rule}
     entry_rule: |
-      long_ce = trend_state == UPTREND and auction_state == IMBALANCE_UP and vwap_slope > 0
+      long_ce = trend_state == UPTREND and vwap_slope > 0
+                and (auction_state == IMBALANCE_UP
+                     or (auction_state in {BALANCE, TRANSITION, UNDEFINED} and price > vwap))   # owner 2026-12-07 15:30: the label lags
+                and trend_state: higher high and higher low, one of them may be equal
                 and price pulled back into PB_ZONE within CONTEXT_LEVEL_TOL_PTS
                 and pullback volume and |delta| <= PB_MAX_EFFORT_RATIO x the impulse's
                 and a CONFIRMED absorption or stacked buy imbalance at the pullback level
@@ -1422,8 +1474,9 @@ strategies:
       time_stop_min: 40
       min_target_pts: 15
     regime_filter:
-      - "Requires auction_state IMBALANCE in the trade direction (WITH)."
-      - "Blocked when TREND_ENGINE_OFFLINE or STRUCTURE_INDETERMINATE."
+      - "Requires auction_state IMBALANCE in the trade direction (WITH), or — the label lags a trend — not imbalanced against it with price beyond a VWAP sloping the trade direction (owner 2026-12-07 15:30)."
+      - "Blocked when TREND_ENGINE_OFFLINE. (STRUCTURE_INDETERMINATE no longer blocks, owner 2026-12-07 15:30: the rule itself needs a trend.)"
+      - "Level = the pullback extreme (the structural stop)."
     claimed_edge: {win_rate: 0.45, mean_r: 0.30}
     sample_target: 349
     falsification: >
@@ -1781,12 +1834,12 @@ open_questions:
 # EXPECTED SURVIVAL — the honest number
 # ============================================================================
 expected_survival:
-  registered: 24
+  registered: 25
   plus_book_setups: 6
-  total_trials: 30
+  total_trials: 31
 
   expectation: >
-    Two to four of these thirty will reach LIVE. That is not pessimism; it
+    Two to four of these thirty-one will reach LIVE. That is not pessimism; it
     is what the multiple-testing arithmetic implies. With 29 trials, the best
     performer will show a Sharpe about 2.06 standard deviations above zero from
     noise alone, and the Benjamini-Hochberg threshold at q = 0.10 requires the

@@ -138,6 +138,13 @@ def _f_brk(f: _Filters, e: Entry, cfg: Any) -> None:
     _expiry(f)
 
 
+def _f_surge(f: _Filters, e: Entry, cfg: Any) -> None:
+    m = f.need("minutes_since_open")
+    if m is not None:
+        f.block(float(m) < float(e.param("SURGE_MIN_SESSION_MIN")), "first SURGE_MIN_SESSION_MIN minutes")
+    _expiry(f)
+
+
 def _f_ua(f: _Filters, e: Entry, cfg: Any) -> None:
     _footprint_ok(f)
 
@@ -184,8 +191,9 @@ def _f_squeeze(f: _Filters, e: Entry, cfg: Any) -> None:
 def _f_trend(f: _Filters, e: Entry, cfg: Any) -> None:
     flags = f.need("trend_engine_flags")
     if flags is not None:
-        for fl in ("TREND_ENGINE_OFFLINE", "STRUCTURE_INDETERMINATE"):
-            f.block(fl in flags, fl)
+        # STRUCTURE_INDETERMINATE no longer makes the strategy ineligible (owner 2026-12-07 15:30): the trigger
+        # itself needs an UP/DOWNTREND, so the block only hid the strategy from the ready list on mixed swings
+        f.block("TREND_ENGINE_OFFLINE" in flags, "TREND_ENGINE_OFFLINE")
 
 
 def _f_mr(f: _Filters, e: Entry, cfg: Any) -> None:
@@ -206,6 +214,7 @@ REGIME_FILTERS: dict[str, Callable[[_Filters, Entry, Any], None]] = {
     "vp_lvn_traversal": _f_lvn,
     "vp_ib_extension": _f_ib,
     "day_extreme_breakout": _f_brk,
+    "flow_surge_momentum": _f_surge,
     "fp_unfinished_auction_return": _f_ua,
     "fp_delta_divergence_reversal": _f_div,
     "conf_absorption_at_naked_poc": _f_conf,

@@ -75,7 +75,7 @@ def test_unproven_is_never_rank_one(reg: Registry, cfg: Any) -> None:
     assert rl["eligible"], rl["ineligible_summary"]
     assert all(e["unproven"] and e["rank"] is None for e in rl["eligible"])
     assert rl["baseline"] == {"id": None, "label": "NO_BASELINE_EVIDENCE"}
-    assert rl["n_trials"] == 30
+    assert rl["n_trials"] == 31
 
 
 def test_eligibility_is_an_and_naming_the_failing_precondition(reg: Registry, cfg: Any) -> None:
@@ -121,6 +121,16 @@ def test_opposite_triggers_are_an_explicit_no_trade() -> None:
     assert r.conflict
     assert r.candidates == ()
     assert r.log[0].startswith("STRATEGY_CONFLICT")
+
+
+def test_opposite_triggers_follow_a_leaning_market_read() -> None:
+    """Owner 2026-12-07 15:30: a fade firing against a trend at the same evaluation no longer kills both."""
+    r = conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], 0.45)
+    assert not r.conflict
+    assert [c.strategy_id for c in r.candidates] == ["a"]
+    assert r.log[0].startswith("STRATEGY_CONFLICT_RESOLVED")
+    assert conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], -0.3).candidates[0].strategy_id == "b"
+    assert conflicting_triggers([_cand("a", "CE", 1), _cand("b", "PE", 2)], 0.1).conflict  # undecided
 
 
 def test_agreeing_triggers_are_one_trade() -> None:

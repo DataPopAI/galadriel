@@ -1,10 +1,10 @@
 """The strategy registry loader (BUILD_PLAN 9.1; Strategies §5.0, Execution §3.A.1b).
 
-Two files define every tradeable hypothesis: ``spec/strategy_registry.yaml`` (24 entries, 7
+Two files define every tradeable hypothesis: ``spec/strategy_registry.yaml`` (25 entries, 7
 exclusions, 2 baselines) and the six book setups in ``spec/orderflow_knowledge.yaml`` (four in
-``setups``, two in ``liquidity_setups``). Together they are **30 trials** (29 before day_extreme_breakout,
-2026-12-07) for Benjamini-Hochberg and the expected-maximum-Sharpe deflation — always the full count
-(Strategies §5.0.1).
+``setups``, two in ``liquidity_setups``). Together they are **31 trials** (29 before day_extreme_breakout and
+flow_surge_momentum, 2026-12-07) for Benjamini-Hochberg and the expected-maximum-Sharpe deflation — always the
+full count (Strategies §5.0.1).
 
 Startup halts (``RegistryError``) on any broken declaration rather than defaulting:
 

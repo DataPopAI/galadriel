@@ -231,12 +231,15 @@ class DerivedInputs:
         ls = [s for s in swings if s.kind == "LOW"][-2:]
         out: dict[str, Any] = {"trend_state": "RANGE", "trend_engine_flags": [], "pullback_in_zone": False,
                                "pullback_effort_ratio": None, "pullback_confirmation": False,
-                               "pullback_reclaim": False}  # fmt: skip
+                               "pullback_reclaim": False, "pullback_extreme": None}  # fmt: skip
         if len(hs) < 2 or len(ls) < 2 or price is None or not self.bars:
             out["trend_engine_flags"] = ["STRUCTURE_INDETERMINATE"]
             return out
-        up = hs[1].price > hs[0].price and ls[1].price > ls[0].price
-        dn = hs[1].price < hs[0].price and ls[1].price < ls[0].price
+        # higher high AND higher low, one of the two may be equal (owner 2026-12-07 15:30: a double bottom inside
+        # an uptrend is still an uptrend; requiring both strictly kept tf_trend_pullback dark on trend days)
+        h1, h0, l1, l0 = hs[1].price, hs[0].price, ls[1].price, ls[0].price
+        up = (h1 > h0 and l1 >= l0) or (h1 >= h0 and l1 > l0)
+        dn = (h1 < h0 and l1 <= l0) or (h1 <= h0 and l1 < l0)
         if not (up or dn):
             out["trend_engine_flags"] = ["STRUCTURE_INDETERMINATE"]
             return out
@@ -255,6 +258,7 @@ class DerivedInputs:
         eff_d = sd_p / sd_i if sd_i > 0 else None
         out["pullback_effort_ratio"] = None if eff_v is None or eff_d is None else max(eff_v, eff_d)
         ext = min(b["l"] for b in pb) if up else max(b["h"] for b in pb)
+        out["pullback_extreme"] = ext  # the structural stop (registry exit_rule): the trade's level
         v, s = _f(vwap.get("value")), _f(vwap.get("stddev"))
         zone = []
         if v is not None and s is not None:

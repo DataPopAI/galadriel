@@ -25,8 +25,17 @@ B. Independent confirmation — strategies built on the same evidence count as o
      * options (when the strategy is not an options one): the net change of put minus call open interest
        within ``OI_WINDOW_STRIKES`` of ATM agrees (put writers adding = support for a CE; call writers = a PE).
 
-C. Two-sided market — when any strategy fired the opposite side within ``TWO_SIDED_MIN`` minutes, no entry
-   either way (an undecided market; the same rule as STRATEGY_CONFLICT, extended in time).
+C. Two-sided market — judged on ALL the evidence together, never on one signal (owner 2026-12-07 15:30).
+   ``market_read`` scores the market's direction from every input the view carries — price against session
+   VWAP (in ATRs), the VWAP slope, order flow (CVD slope and the last 15 bars' delta share), the 15-minute move
+   (in ATRs), bar structure (new highs vs new lows over 15 bars) and the auction state — each in [-1, 1], the
+   score their mean. ``market_two_sided`` then counts the opposite-side signals still alive within
+   ``TWO_SIDED_MIN`` minutes (refuted ones and level-less flow whose flow has turned are dropped) by
+   EVIDENCE FAMILY: opposite evidence from two or more independent families = two-sided; from one family
+   only, it is two-sided only while the market read does not lean our way by ``LEAN_MIN`` (an undecided or
+   opposing market). A lone order-flow burst against a market whose VWAP, flow, move and structure all point
+   one way is noise, not a second opinion. (Before 2026-12-07 any single opposite signal blocked both sides
+   for 10 minutes: at 14:51 one CE OFI burst did so.)
 
 D. Confirmed breakout (owner 2026-12-07 15:12, after the missed 14:40-14:57 move) — a breakout strategy
    (``BREAKOUT_IDS``) fired within ``BREAKOUT_LIVE_MIN`` and price still beyond the level it broke. While one
@@ -42,7 +51,7 @@ month with the per-strategy, per-regime results (``engine.strat.learned``).
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 __all__ = [
@@ -52,6 +61,8 @@ __all__ = [
     "confirmed_breakout",
     "evidence",
     "family_of",
+    "market_read",
+    "market_two_sided",
     "regime_block",
     "two_sided",
 ]
@@ -65,14 +76,23 @@ REFUTED_PTS = 8.0  # fallback only (no ATR yet: the first 14 minutes) = agents.p
 OI_WINDOW_STRIKES = 2
 # D: strategies whose signal is a confirmed break of a range edge, and how long that break stands while price
 # stays beyond the level (provisional, OPEN_VALUES)
-BREAKOUT_IDS = ("day_extreme_breakout", "vp_ib_extension")
+BREAKOUT_IDS = ("day_extreme_breakout", "vp_ib_extension", "flow_surge_momentum")
 BREAKOUT_LIVE_MIN = 15.0
+# C / A: the whole-market read (provisional, OPEN_VALUES): a read of at least LEAN_MIN our way outweighs a
+# lone opposite family; ONE_SIDED_MIN lets a continuation trade out of a BALANCE label (the auction state
+# lags a move); STRONG_MIN lifts the against-imbalance block for non-reversal trades (the label lags a turn)
+LEAN_MIN = 0.2
+ONE_SIDED_MIN = 0.4
+STRONG_MIN = 0.6
+READ_BARS = 15
 
 ARCHETYPE = {
     # fades of an extreme / failed move back to the other side
     "sweep_reversal": "REVERSAL", "divergence_reversal": "REVERSAL", "trapped_reversal": "REVERSAL",
     "imbalance_at_extreme": "REVERSAL", "fp_delta_divergence_reversal": "REVERSAL",
     "mr_vwap_extension_reversion": "REVERSAL", "conf_absorption_at_naked_poc": "REVERSAL",
+    # a volume-and-delta surge that carries on without a break (owner 2026-12-07 15:30): like BREAKOUT
+    "flow_surge_momentum": "BREAKOUT",
     # a move that is accepted and carries on
     "absorption_breakout": "CONTINUATION", "retest_entry": "CONTINUATION", "flow_jump_followthrough": "CONTINUATION",
     "flow_ofi_thin_book": "CONTINUATION", "flow_queue_imbalance": "CONTINUATION",
@@ -98,17 +118,30 @@ def family_of(sid: str, raw_family: Any) -> str:
     return _FAMILY_OF.get(str(raw_family or ""), "order_flow")
 
 
-def regime_block(
-    archetype: str, side: str, regime: str | None, vwap_z: float | None = None, min_z: float = 2.0
+def regime_block(  # noqa: PLR0917
+    archetype: str,
+    side: str,
+    regime: str | None,
+    vwap_z: float | None = None,
+    min_z: float = 2.0,
+    read: float | None = None,
 ) -> str | None:
-    """A: the reason the regime forbids this archetype on this side, or None."""
+    """A: the reason the regime forbids this archetype on this side, or None. ``read``: the whole-market score
+    (``market_read``) — the auction-state label lags a move, so a market read one-sided our way lets a
+    continuation out of BALANCE (ONE_SIDED_MIN) and a non-reversal trade past a stale opposite imbalance
+    (STRONG_MIN) (owner 2026-12-07 15:30: catch trending moves)."""
     r = str(regime or "UNDEFINED")
     if archetype == "BREAKOUT":
         return None
+    lean = None if read is None else float(read) * (1.0 if side == "CE" else -1.0)
     if r == "BALANCE" and archetype == "CONTINUATION":
+        if lean is not None and lean >= ONE_SIDED_MIN:
+            return None
         return "REGIME_BALANCE_NO_CONTINUATION"
     against = (r == "IMBALANCE_UP" and side == "PE") or (r == "IMBALANCE_DOWN" and side == "CE")
     if not against:
+        return None
+    if archetype != "REVERSAL" and lean is not None and lean >= STRONG_MIN:
         return None
     if archetype == "REVERSAL" and vwap_z is not None and abs(float(vwap_z)) >= min_z:
         return None  # a stretched move may be faded
@@ -217,3 +250,120 @@ def confirmed_breakout(
         if (fut - lvl) * up > 0:
             return {"side": c["dir"], "level": lvl, "strategy": str(c.get("strategy")), "age_min": round(age, 1)}
     return None
+
+
+def _clip(x: float) -> float:
+    return max(-1.0, min(1.0, x))
+
+
+def market_read(view: Mapping[str, Any], fut: float | None) -> dict[str, Any]:
+    """C: the market's direction from all the evidence together — {score in [-1, 1] (+ = up), parts, n}.
+
+    Parts (each in [-1, 1]; a missing input is left out, never guessed): ``vwap`` = (price − session VWAP) /
+    (2 × ATR); ``vwap_slope`` = its sign; ``cvd`` = the CVD slope's sign; ``delta`` = 3 × the last 15 closed
+    bars' net delta / volume; ``move`` = 15-bar close change / (3 × ATR); ``structure`` = (new highs − new
+    lows) over the last 15 bars / 5; ``auction`` = +1 IMBALANCE_UP, −1 IMBALANCE_DOWN, 0 otherwise."""
+    ob = view.get("orderbook") or {}
+    il = view.get("ind_live") or {}
+    vw = il.get("vwap") or {}
+    atr = _f(ob.get("atr_1m"))
+    parts: dict[str, float] = {}
+    v = _f(vw.get("value"))
+    if fut is not None and v is not None and atr:
+        parts["vwap"] = _clip((fut - v) / (2.0 * atr))
+    sl = _f(vw.get("slope"))
+    if sl is not None:
+        parts["vwap_slope"] = 0.0 if sl == 0 else (1.0 if sl > 0 else -1.0)
+    cvd = ob.get("cvd")
+    cs = _f(cvd.get("slope")) if isinstance(cvd, Mapping) else None
+    if cs is not None:
+        parts["cvd"] = 0.0 if cs == 0 else (1.0 if cs > 0 else -1.0)
+    bars = [b for b in view.get("bars") or [] if not b.get("forming") and _f(b.get("c")) is not None]
+    win = bars[-READ_BARS:]
+    if len(win) >= 5:
+        vol = sum(_f(b.get("v")) or 0.0 for b in win)
+        dl = [_f(b.get("delta")) for b in win]
+        if vol > 0 and all(d is not None for d in dl):
+            parts["delta"] = _clip(3.0 * sum(d for d in dl if d is not None) / vol)
+        if atr:
+            parts["move"] = _clip((float(win[-1]["c"]) - float(win[0]["c"])) / (3.0 * atr))
+        hh = ll = 0
+        top, bot = float(win[0]["h"]), float(win[0]["l"])
+        for b in win[1:]:
+            if float(b["h"]) > top:
+                hh, top = hh + 1, float(b["h"])
+            if float(b["l"]) < bot:
+                ll, bot = ll + 1, float(b["l"])
+        parts["structure"] = _clip((hh - ll) / 5.0)
+    st = str(((il.get("auction") or {}).get("auction_state")) or "")
+    if st:
+        parts["auction"] = 1.0 if st == "IMBALANCE_UP" else -1.0 if st == "IMBALANCE_DOWN" else 0.0
+    score = round(sum(parts.values()) / len(parts), 3) if parts else None
+    return {"score": score, "parts": {k: round(x, 2) for k, x in parts.items()}, "n": len(parts)}
+
+
+def _opposite_alive(  # noqa: PLR0917
+    fired: Sequence[Mapping[str, Any]],
+    side: str,
+    now: dt.datetime,
+    fut: float | None,
+    refuted_pts: float,
+    flow: Mapping[str, Any] | None,
+) -> list[tuple[str, str]]:
+    """The opposite-side signals within TWO_SIDED_MIN that are still alive, newest first: (strategy, text)."""
+    up = 1.0 if side == "CE" else -1.0
+    out: list[tuple[str, str]] = []
+    for c in reversed(list(fired)):
+        try:
+            age = (now - dt.datetime.fromisoformat(str(c["ts"]))).total_seconds() / 60
+        except (KeyError, ValueError):
+            continue
+        if age > TWO_SIDED_MIN or age < 0 or c.get("dir") not in {"CE", "PE"} or c.get("dir") == side:
+            continue
+        sid = str(c.get("strategy"))
+        key = FLOW_ALIVE.get(sid)
+        now_flow = None if key is None or flow is None else flow.get(key)
+        if c.get("level_price") is None and now_flow is not None:
+            if float(now_flow) * up > 0:
+                continue  # its flow has turned our way: expired by its own exit rule
+            out.append((sid, f"{sid} fired {c.get('dir')} {age:.0f} min ago (its {key} still {float(now_flow):+.0f})"))
+            continue
+        ref = c.get("level_price") if c.get("level_price") is not None else c.get("price")
+        if fut is not None and ref is not None and (fut - float(ref)) * up > refuted_pts:
+            continue  # price has run through it: refuted
+        out.append((sid, f"{sid} fired {c.get('dir')} {age:.0f} min ago"))
+    return out
+
+
+def market_two_sided(  # noqa: PLR0917
+    fired: Sequence[Mapping[str, Any]],
+    side: str,
+    now: dt.datetime,
+    fut: float | None,
+    refuted_pts: float,
+    flow: Mapping[str, Any] | None,
+    read: Mapping[str, Any],
+    family: Callable[[str], str],
+) -> dict[str, Any]:
+    """C on the whole market: {two_sided: reason | None, opposite: [...], families: [...], note}.
+
+    Two-sided when live opposite evidence comes from >= 2 independent families, or from one family while the
+    market read does not lean our way by LEAN_MIN. A lone family against a market leaning our way is recorded
+    in ``note`` and does not block."""
+    up = 1.0 if side == "CE" else -1.0
+    opp = _opposite_alive(fired, side, now, fut, refuted_pts, flow)
+    fams = sorted({family(sid) for sid, _ in opp})
+    score = read.get("score")
+    out: dict[str, Any] = {"two_sided": None, "opposite": [d for _, d in opp], "families": fams, "note": None}
+    if not opp:
+        return out
+    lean = None if score is None else float(score) * up
+    head = opp[0][1]
+    if len(fams) >= 2:
+        out["two_sided"] = f"{head}; opposite evidence from {len(fams)} families ({', '.join(fams)})"
+    elif lean is None or lean < LEAN_MIN:
+        r = "unknown" if score is None else f"{float(score):+.2f}"
+        out["two_sided"] = f"{head}; market read {r} does not lean {side}"
+    else:
+        out["note"] = f"{head}: lone {fams[0]} signal against a market read of {lean * up:+.2f}, not two-sided"
+    return out
