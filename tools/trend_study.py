@@ -62,6 +62,16 @@ def main(day: str, pts: float, horizon: int, view_path: Path | None = None) -> N
     bars = [b for b in view.get("bars") or [] if str(b.get("t", ""))[:10] == day and not b.get("forming")]
     rej = _load(signals_path(day).with_suffix(".rejects.json")) or []
     print(f"{day}: {len(bars)} bars, {len(rej)} rejected plans")
+    sig = _load(signals_path(day)) or {}
+    items = sig.get("signals") if isinstance(sig, dict) else sig
+    print("\nOPPORTUNITIES (tracker):")
+    for o in items or []:
+        read = (o.get("market_read") or {}).get("score") if isinstance(o.get("market_read"), dict) else None
+        print(
+            f"  {str(o.get('ts'))[11:19]} {o.get('strategy')} {o.get('side')} fut {o.get('fut')} "
+            f"{o.get('status')} {o.get('exit_reason') or o.get('outcome') or ''} net {o.get('pnl_net')} "
+            f"exit {str(o.get('exit_ts') or '')[11:19]} read {read}"
+        )
     print("\nREJECTS BY GATE x SIDE:", dict(Counter((r.get("why"), r.get("side")) for r in rej).most_common()))
     print("\nREJECTS BY STRATEGY x SIDE x GATE:")
     for k, n in Counter((r.get("strategy"), r.get("side"), r.get("why")) for r in rej).most_common(40):
