@@ -132,7 +132,23 @@ Options and Strategies agents.
 | S/R confluence zones 3 + 3 with order-flow confirmation (absorption, replenishment, fakeout, exhaustion) | engine/ind/sr_zones.py, live view, chart, dashboard | built |
 | Futures + option-chain price × OI buildup | engine/opt/buildup.py, candle poll oi_flag, Options agent facts | built |
 | Dashboard: market bias, decision status, each desk, setup, memory, risk, execution, position management, journal | web/src/components/AgentsPanel.tsx, Dashboard.tsx | built |
-| Tests: protocol, consensus, contradictions, hysteresis, risk verdicts, duplicate orders, partial fills, stop handling, lifecycle, premature-exit prevention, reconciliation, journal to a real Postgres | tests/unit/test_orchestrator.py, tests/unit/test_agents.py, tests/unit/test_opportunities.py, tests/db/test_migrations.py | 972 unit + 44 DB (incl. migration 0020 and the full journal chain on Postgres 16) passing |
+| Tests: protocol, consensus, contradictions, hysteresis, risk verdicts, duplicate orders, partial fills, stop handling, lifecycle, premature-exit prevention, reconciliation, journal to a real Postgres | tests/unit/test_orchestrator.py, tests/unit/test_agents.py, tests/unit/test_opportunities.py, tests/db/test_migrations.py | 973 unit + 44 DB (incl. migration 0020 and the full journal chain on Postgres 16) passing |
+
+### Validation on the VPS (2026-12-12 02:00–02:35 IST, deployed f1b587c)
+
+* Migration 0020 applied on Supabase; the engine role (galadriel_engine) can insert and read every new table
+  (`tools/orch_check`); 6 trading rules seeded.
+* Replay of 8 Dec 2026 (the last recorded session; expiry day) through the live view on the new code — SIM tracker
+  on the shared position rules: **6 trades, 4 won, net +₹6,589** (all-out-at-T1 arm: +₹3,583); 0 errors. S/R zones
+  produced 3 + 3 with strengths (e.g. R1 26,101 Strong, DEFENDED); futures buildup NO_OI (no OI in older candles).
+* One forced analysis cycle with the real models on that view (`tools/agents_once`): first run, the Options agent's
+  reply was cut (invalid JSON) → fixed (3,000-token reports, one retry with twice the room); second run: all three
+  specialists SUCCESS on one snapshot, Memory CONTEXT LOADED, Strategies agent "no setup" (15:29, entry window
+  closed), decision NO_TRADE at stage 5. Cost ≈ $0.045 a cycle (Opus $0.04), ~7 s specialists in parallel + ~6 s
+  Strategies.
+* The agents service started on the deployed code in a temp folder (START read from the command queue, journal
+  configured, 6 trades a day).
+* Not recorded: 9–11 Dec 2026 (no recordings on the VPS for those days).
 
 ## 8. How the agents communicate now
 
