@@ -451,3 +451,29 @@ def test_memory_context_ranks_the_setups_own_history(tmp_path: Path, monkeypatch
     assert ctx["relevant"][0]["relevance"] == "HIGH"
     assert any("6 trades a day" in r["text"] for r in ctx["rules"])
     assert ctx["strategy_record"]["sweep_reversal"]["n"] == 1
+
+
+def test_gate_retries_once_on_an_invalid_or_cut_reply(tmp_path: Path) -> None:
+    """2026-12-12 dry run: the Options agent's reply was invalid JSON; one retry with twice the token room."""
+    from agents.llm import CallResult, CostMeter, LlmError, LlmGate
+
+    class Flaky:
+        def __init__(self, err: Exception) -> None:
+            self.err, self.seen = err, []
+
+        def chat(self, model: str, system: str, user: str, *, reasoning: Any, max_tokens: int) -> Any:
+            self.seen.append(max_tokens)
+            if len(self.seen) == 1:
+                raise self.err
+            return CallResult({"bias": "LONG"}, 10, 0, 5, 1, model)
+
+    for err in (ValueError("Expecting ',' delimiter"), LlmError("Claude reply cut at max_tokens")):
+        c = Flaky(err)
+        g = LlmGate(c, CostMeter(tmp_path / "s.json", 5.0, 50.0), tmp_path / "c.jsonl")
+        r = g.call("desk:options", "claude-haiku-5-5", "s", "u", reasoning="low", max_tokens=3000, now=NOW)
+        assert r is not None
+        assert c.seen == [3000, 6000]
+    down = Flaky(LlmError("Claude unreachable: ConnectError after 2 tries"))
+    g = LlmGate(down, CostMeter(tmp_path / "s2.json", 5.0, 50.0), tmp_path / "c2.jsonl")
+    assert g.call("desk:options", "claude-haiku-5-5", "s", "u", reasoning="low", max_tokens=3000, now=NOW) is None
+    assert down.seen == [3000]  # an outage is not retried here (the client already retried)

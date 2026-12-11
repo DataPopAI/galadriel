@@ -44,7 +44,7 @@ class Settings:
     timeout_sec: float = 60.0
     retries_on_timeout: int = 1
     keep_brief_min: float = 15.0  # a failed refresh keeps the last valid brief this long (marked)
-    desk_max_tokens: int = 1500  # includes Claude's adaptive thinking; a brief itself is ~150-230 tokens
+    desk_max_tokens: int = 3000  # includes Claude's adaptive thinking; a report is ~300-500 tokens (2026-12-12)
     exec_max_tokens: int = 6000  # includes Opus's thinking at medium effort
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second

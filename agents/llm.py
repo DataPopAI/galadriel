@@ -215,11 +215,20 @@ class LlmGate:
             self.last_error = refused
             self._log({"ts": now.isoformat(timespec="seconds"), "role": role, "model": model, "refused": refused})
             return None
-        try:
-            res = self.client.chat(model, system, user, reasoning=reasoning, max_tokens=max_tokens)
-        except (LlmError, ValueError) as exc:
-            self.last_error = str(exc)[:200]
-            self._log({"ts": now.isoformat(timespec="seconds"), "role": role, "model": model, "error": self.last_error})
+        res = None
+        for attempt in range(2):  # one retry, with twice the token room, on a cut or unparseable reply
+            try:
+                res = self.client.chat(model, system, user, reasoning=reasoning, max_tokens=max_tokens)
+                break
+            except (LlmError, ValueError) as exc:
+                self.last_error = str(exc)[:200]
+                self._log({"ts": now.isoformat(timespec="seconds"), "role": role, "model": model,
+                           "error": self.last_error, "attempt": attempt + 1})  # fmt: skip
+                bad_reply = isinstance(exc, ValueError) or "max_tokens" in str(exc) or "not a JSON" in str(exc)
+                if attempt or not bad_reply:
+                    return None
+                max_tokens = min(2 * max_tokens, 8000)
+        if res is None:
             return None
         usd = cost_usd(model, res.prompt_tokens, res.cached_tokens, res.completion_tokens)
         self.meter.add(now, usd)
@@ -280,7 +289,7 @@ class AnthropicClient:
             raise LlmError(f"Claude HTTP {r.status_code}: {r.text[:200]}")
         data = r.json()
         text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
-        if data.get("stop_reason") == "max_tokens" and "}" not in text:
+        if data.get("stop_reason") == "max_tokens":  # a cut reply is never parsed (2026-12-12: invalid JSON)
             raise LlmError("Claude reply cut at max_tokens")
         u = data.get("usage") or {}
         cached = int(u.get("cache_read_input_tokens") or 0)
