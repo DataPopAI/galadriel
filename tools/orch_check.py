@@ -19,7 +19,7 @@ TABLES = ("market_snapshots", "agent_analysis", "trade_proposals", "active_posit
 
 
 def main() -> int:
-    import psycopg
+    import psycopg  # noqa: PLC0415
 
     dsn = os.environ.get("ENGINE_DSN")
     if not dsn:
