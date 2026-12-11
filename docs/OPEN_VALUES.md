@@ -175,11 +175,18 @@ Owner: data must be live and in sync on every trading day; after any restart eac
   - New cap: risk budget ≤ remaining drawdown room `MAX_TOLERABLE_DD × peak − (peak − equity)`, which is what makes §14's "no configuration produces a drawdown beyond MAX_TOLERABLE_DD" hold (verified by a 40-seed, 600-trade simulation, full-premium losses).
   - GIVEBACK_HALT has no §8.3 code; clearances return DAILY_LIMIT_REACHED with the GIVEBACK flag.
 
+## Long straddle values (2026-12-12, research defaults, agents/straddle.py; calibrate out of sample)
+- Window 09:45–14:30; never on expiry day; IVP ≤ 40; |market read| ≤ 0.20; catalyst = event ≤ 45 min or 30-bar range ≤ 0.3 × mean daily range; needed move ≤ 0.5 × mean daily range.
+- Decision: STRADDLE_MAX_LEAN 0.25, STRADDLE_STRONG 70.
+- Management (combined bid): TP +30 %, SL −20 %, breakeven at +15 %, trail 10 % from best, time stop 30 min unless ≥ +10 %.
+- Sizing: equal lots, AFFORD on the pair premium, capped by the thinner leg's top-5 ask depth.
+- Replays: flat review every 60 s of data time, 5 s in a position; model budget $15 / replayed day.
+
 ## Needs an owner decision
 - Risk §13 remaining (defaults in force until answered): GOAL_ACHIEVED_MULT 0 (stop on goal), month-end taper on, calendar-month goals, no manual trading assumed, PERF_MAX 1.5 (unused under AFFORD).
 - opt.MIN_STRIKE_OI: keep 8,500 lots (data-based, provisional) or restore the spec's 50,000.
 - ~~Trades per day~~ — **6** (owner brief 2026-12-12; was 10 from 2026-12-07 18:07). ~~Stop-noise review~~ — done 2026-12-12: stops moved to the index (above).
-- Options-buying hedges (long straddle / strangle, a protective opposite leg) — not built; needs two-leg sizing (docs/ORCHESTRATOR.md §6).
+- ~~Options-buying hedges~~ — long ATM straddle built 2026-12-12 (owner: "divide the capital as suitable"): equal lots, sized on the pair premium, capital split by premium (docs/ORCHESTRATOR.md §12). Strangle / protective leg: not built.
 - AI budget: the xAI account offers only grok-4.6 / grok-4.7 ($2 / $0.50 / $6 per M). Measured ≈ $0.033 per full round → ≈ $1.8/day at the widened cadence, inside the caps ($2/day, $40/month). Owner may raise the caps (`AGENTS_DAILY_BUDGET_USD`, `AGENTS_MONTHLY_BUDGET_USD`) or enable a cheaper model on the xAI console.
 
 ## Phase 10 exit gate — status

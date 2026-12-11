@@ -109,8 +109,8 @@ Options and Strategies agents.
 
 * LIVE broker path (Fyers orders, broker-side SL orders, real reconciliation): LIVE stays locked; the
   Broker interface has a PAPER implementation only.
-* Options-buying hedges (long straddle / strangle, protective opposite leg): needs two-leg sizing in risk and
-  the book — not built.
+* ~~Options-buying hedges~~ — the long ATM straddle is BUILT (2026-12-12, §12). Not built: the strangle and a
+  protective opposite leg on an open single-leg position.
 * Agent-performance weights calibration: rows are recorded; weights are NOT refitted automatically (brief:
   only with enough out-of-sample evidence).
 
@@ -169,7 +169,10 @@ position``) changes the dashboard's bias and the next ENTRY, never the open posi
 ## 10. Remaining limitations
 
 * LIVE trading is not built (broker-side stop orders, Fyers order / position reconciliation); PAPER only.
-* Options-buying hedge structures are not built.
+* Hedged structures: only the long ATM straddle is built (§12); strangles and protective legs are not.
+* The whole-system replay (§13) gives the models no wall-clock delay (data time stands still while a model
+  answers), uses the memory / rules tables and naked-POC status as they are NOW (not as of the replayed day),
+  and the futures buildup reads NO_OI on those days (older candles carry no OI).
 * All weights and thresholds (decision, S/R, buildup, stops) are initial research values; they are recorded with
   every decision and must be calibrated out of sample — nothing is refit automatically.
 * Futures OI history exists only from the first session after this deploy (older futures candles were
@@ -183,3 +186,65 @@ position``) changes the dashboard's bias and the next ENTRY, never the open posi
 pulls main, applies migrations (0020) and restarts services. Check afterwards (read-only):
 `sudo -u galadriel bash -lc 'cd ~/galadriel && set -a && . /etc/galadriel/env && set +a && .venv/bin/python -m tools.orch_check'`.
 A dry run of one entry cycle with the real models on a saved view: `python -m tools.agents_once <view.json>`.
+
+## 12. Hedged option buying: the long straddle (owner 2026-12-12 02:49, item 2)
+
+Built in `agents/straddle.py`, `agents/risk.py` (`RiskGuard.check_structure`), `agents/approval.py`
+(`review_structure`), `agents/supervisor.py` (`open_structure` / `tick_structure` / `sell_structure`),
+`agents/decision.py` (`_decide_structure`), migration 0021. Tests: `tests/unit/test_straddle.py` (7) and
+`tests/db/test_migrations.py::test_straddle_journal_lands_in_the_database`.
+
+* **Plan** `long_straddle` (side BOTH, structure STRADDLE: buy the ATM CE and the ATM PE together). Every
+  condition is recorded on the plan and shown on the Trading System page: time 09:45–14:30; not the expiry day;
+  both legs liquid; IVP ≤ 40 (cheap volatility); |market read| ≤ 0.20 (no direction); a catalyst — a scheduled
+  event within 45 min, or compression (30-bar range ≤ 0.3 × mean daily range); reachable — the move needed to
+  pay both premiums ≤ 0.5 × the mean daily range.
+* **Decision**: STRADDLE only when the Strategies agent picks `long_straddle` with a valid setup, the
+  specialists' weighted lean is ≤ 0.25 in size (STRADDLE_MAX_LEAN) and no specialist is directional at
+  confidence ≥ 70 (STRADDLE_STRONG). The Strategies prompt says: NEUTRAL only, needs a catalyst, and prefer a
+  single leg whenever the evidence has a direction.
+* **Two-leg sizing (capital division)**: equal lots on both legs (a straddle is only hedged when both sides are
+  the same size); the AFFORD sizing runs on the PAIR premium (CE ask + PE ask) × 65 per lot, so the risk budget
+  covers both legs; the capital is split between CE and PE in proportion to their premiums (example in the
+  test: CE 0.526 / PE 0.474) and shown on the position card; lots are capped by the thinner leg's top-5 ask
+  depth (else OPTION_BOOK_THIN). No new capital or risk limit was introduced: the existing daily-loss, trades /
+  day (6) and AFFORD rules apply to the pair as one trade.
+* **Execution**: two PAPER orders with idempotent keys `<approval>:CE` and `<approval>:PE`; if fills differ the
+  excess is sold (`<approval>:<SIDE>:BALANCE`); if one leg does not fill, the other is sold at once and the
+  trade is recorded LEG_FAILED_UNWOUND.
+* **Management** on the combined bid of both legs: target +30 %, stop −20 %, breakeven armed at +15 %, then a
+  10 % trail from the best; time stop 30 min unless the pair is up ≥ 10 %; hard flat; the owner's STOP sells
+  both legs.
+* **Journal**: one active_positions row (structure STRADDLE, side NULL) and two trade_log rows (`<id>-CE`,
+  `<id>-PE`) with the same trade_group_id.
+
+## 13. Trading System page, replays, START / STOP, Fyers sign-in (owner 2026-12-12 02:49, items 1, 3, 4, 5)
+
+* **Item 1 — UI**: a new page "Trading System" (`/system`, `web/src/pages/SystemPage.tsx`) shows every stage:
+  market bias, decision status, ARMED / STOPPED, trades n/6, capital and day P&L; the Orderbook, Options and
+  Indicators reports (direction, confidence, data quality, snapshot id, evidence, contradictions, invalidation);
+  the Memory agent (status, items, database, curated items); the Strategies setup with its mandatory conditions;
+  the central decision with its stages and supporting / contradicting / neutral agents; risk verdict and
+  execution; the position supervisor (index stop and its initial value, breakeven, T1 ✓, T2, ATR trail,
+  MAE / MFE — or, for a straddle, the two legs, stop / target premium and the capital split); every plan on the
+  table with what blocks it (straddle conditions ✓ / ✕); futures and chain buildup; recent decisions; the
+  permanent rules; the 3 + 3 S/R zones with strength, score and live confirmation; and the whole-system replays.
+* **Item 3 — tests on the latest architecture**: `tools/agents_replay.py <day> <out>` feeds a recorded session
+  to the live view in data-time order and runs the WHOLE system on it (orchestrator, the three specialists with
+  real model calls, Strategies agent, central decision, risk approval, PAPER broker, supervisor) — armed, no
+  database writes, in a temporary state directory. `ops/agents_replays.sh` runs the last four recorded
+  sessions two at a time and moves the previous architecture's signals files (and their `.rejects`) to
+  `signals/archive-<stamp>/` (not deleted); the replays' trades take their place on the chart and the summaries
+  are served by `/api/replays`. The archived code simulations still train the learned D / E layers; the agents'
+  replayed trades never do. The prior session loaded for a replayed day is now the one BEFORE it (was: the
+  newest archived session — a look-ahead for replays).
+* **Item 4 — data without START; STOP halts and closes**: market data never depended on START — the recorder
+  starts on a valid Fyers token and the live view, charts and S/R follow it on their own timers. Now the
+  orchestrator also keeps computing the code-only analysis while STOPPED (plans incl. the straddle, buildup,
+  memory preload, S/R) and makes no model call and no trade. STOP (dashboard or Telegram) closes every open
+  position — both straddle legs included — and halts trading for the day until the owner presses START.
+* **Item 5 — blank page after the Fyers PIN**: `/fyers/callback` returned a plain "you can close this tab" page
+  (seen 6, 7, 8 and 12 Dec). It now answers 303 → `/?fyers=signed_in` (or `exchange_failed` / `no_code`); the
+  dashboard shows a banner and clears the query. A forged or expired state still gets a 400 page. When the
+  dashboard session has expired, the login keeps the `?fyers=` query (`next=` now carries it) and only accepts
+  a same-site path.
