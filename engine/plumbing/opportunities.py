@@ -135,6 +135,10 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
                      "symbol": r.get("symbol"), "entry_premium": r.get("entry"), "stop_premium": r.get("stop"),
                      "target_premium": r.get("target"), "strategy": r.get("strategy"), "lots": r.get("lots"),
                      "reason": r.get("thesis") or "", "status": "OPEN", "mode": r.get("mode") or "PAPER"}  # fmt: skip
+            if r.get("structure"):  # a hedged two-leg position (long straddle): both legs, one trade
+                open_.update(structure=r["structure"], side="CE+PE",
+                             structure_legs=[{k: lg.get(k) for k in ("side", "strike", "entry", "units")}
+                                             for lg in r.get("legs") or []])  # fmt: skip
             out.append(open_)
         elif r.get("event") == "FILL_SELL_PART" and open_ is not None:
             # the runner's first-target half (owner 2026-12-07: every exit shows as it happens)

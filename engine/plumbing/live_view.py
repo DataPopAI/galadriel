@@ -1081,13 +1081,19 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
 
     from engine.plumbing import ind_archive as ia  # noqa: PLC0415
     from engine.plumbing.ob_archive import load_prior_samples  # noqa: PLC0415
+    from gateway.eod import FUT as EOD_FUT  # noqa: PLC0415
     from gateway.eod import archive_levels, eod, history_bars, level_context  # noqa: PLC0415
 
     bps = max(1, (t_close.hour * 60 + t_close.minute) - (t_open.hour * 60 + t_open.minute))
     with psycopg.connect(dsn, autocommit=True) as conn:
         _pd, ob_prior = load_prior_samples(conn, day, stype, list(cfg.exe.STATS_SESSION_TYPES or ()))
         ind_prior = ia.load_prior(conn, cfg, day, bps)
-        prev = eod(conn, None, None)  # the newest archived session (yesterday) and the ones before it
+        row = conn.execute(
+            "SELECT max(session_date) FROM galadriel.candles_1m WHERE instrument = %s AND session_date < %s",
+            (EOD_FUT, day),
+        ).fetchone()
+        # the newest archived session BEFORE this day (yesterday live; never a later day in a replay)
+        prev = eod(conn, row[0], None) if row and row[0] else {}
         prev_rows = [r for r in [prev.get("indicators"), *(prev.get("previous") or [])] if r]
         return {
             "session_type": stype, "ob_prior": ob_prior, "ind_prior": ind_prior, "previous": prev_rows,

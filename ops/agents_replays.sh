@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Whole-system replays of recorded sessions (tools/agents_replay.py), two at a time (the VPS has 2 CPUs).
+#   sudo bash ops/agents_replays.sh 2026-12-03 2026-12-04 2026-12-07 2026-12-08
+# Each day runs as the galadriel user in its own temporary state directory (recordings and the cache linked
+# read-only from the live state dir), so the live agents' book, journal and spend are never touched and nothing
+# is written to the database. Results: /var/lib/galadriel/replays/<day>.json and <day>.signals.json.
+# The previous architecture's signals files are moved (not deleted) to signals/archive-<stamp>/ when the
+# replays have finished; the new <day>.signals.json files take their place.
+set -euo pipefail
+LIVE=/var/lib/galadriel
+REPO=/home/galadriel/galadriel
+OUT=$LIVE/replays
+install -d -o galadriel -g galadriel "$OUT"
+run_day() {
+  local day=$1 sd=/tmp/agents-replay-$1
+  rm -rf "$sd"
+  install -d -o galadriel -g galadriel "$sd"
+  ln -s "$LIVE/recordings" "$sd/recordings"
+  [ -d "$LIVE/cache" ] && ln -s "$LIVE/cache" "$sd/cache"
+  sudo -u galadriel bash -lc "cd $REPO && set -a && . /etc/galadriel/env && set +a && \
+    GALADRIEL_STATE_DIR=$sd GALADRIEL_TELEGRAM_OFF=1 .venv/bin/python -m tools.agents_replay $day $OUT" \
+    > "$OUT/$day.log" 2>&1 && echo "$day done" || echo "$day FAILED (see $OUT/$day.log)"
+}
+pids=()
+for day in "$@"; do
+  run_day "$day" &
+  pids+=($!)
+  if [ ${#pids[@]} -ge 2 ]; then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
+done
+wait
+stamp=$(date +%Y%m%d-%H%M)
+install -d -o galadriel -g galadriel "$LIVE/signals/archive-$stamp"
+for day in "$@"; do
+  if [ -s "$OUT/$day.signals.json" ] && [ -s "$OUT/$day.json" ]; then
+    [ -f "$LIVE/signals/$day.json" ] && mv "$LIVE/signals/$day.json" "$LIVE/signals/archive-$stamp/"
+    install -o galadriel -g galadriel -m 644 "$OUT/$day.signals.json" "$LIVE/signals/$day.json"
+  fi
+done
+# every other day's old-architecture signals move to the archive too (owner: remove the previous tests)
+find "$LIVE/signals" -maxdepth 1 -name '20*.json' | while read -r f; do
+  d=$(basename "$f" .json); case " $* " in *" $d "*) ;; *) mv "$f" "$LIVE/signals/archive-$stamp/";; esac
+done
+ls -l "$OUT" "$LIVE/signals"

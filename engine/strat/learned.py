@@ -151,7 +151,11 @@ def training_items() -> list[dict[str, Any]]:
     from engine.plumbing.opportunities import taken_trades  # noqa: PLC0415
 
     days: dict[str, Path] = {}
-    for d in (state_dir() / "signals", review_signals_dir()):  # later directories win per day
+    # the code's own simulations, archived when the whole-system replays replaced them on the chart (owner
+    # 2026-12-12), still teach the D / E layers (they win over the replays that took their place); the weekend
+    # review's replays on the newest code win over both
+    archived = sorted((state_dir() / "signals").glob("archive-*"))
+    for d in (state_dir() / "signals", *archived, review_signals_dir()):
         for f in sorted(d.glob("*.json")) if d.is_dir() else []:
             if not f.name.endswith(".rejects.json"):
                 days[f.stem] = f
@@ -161,7 +165,8 @@ def training_items() -> list[dict[str, Any]]:
             rows = json.loads(f.read_text())
         except (OSError, ValueError):
             rows = []
-        out.extend(r for r in rows if r.get("status") not in (None, "OPEN"))
+        # the agents' replayed trades are decisions, not the code's signals: they never train the code's layers
+        out.extend(r for r in rows if r.get("status") not in (None, "OPEN") and r.get("architecture") != "orchestrator")
         out.extend(t for t in taken_trades(day) if t.get("status") not in (None, "OPEN"))
     return out
 
