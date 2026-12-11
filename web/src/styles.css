@@ -379,6 +379,11 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .ag-brief.short { border-left-color: #f87171; }
 .ag-brief.neutral { border-left-color: #9ca3af; }
 .ag-decision, .ag-pos { margin-top: 4px; }
+.ag-orch { margin-top: 4px; border: 1px solid var(--line); padding: 4px 6px; }
+.ag-orch-grid { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 2px 0; }
+.sr-zones { font: 12px/1.4 system-ui, sans-serif; padding: 4px 10px; display: flex; gap: 16px; flex-wrap: wrap; }
+.sr-zones .res { color: #f87171; }
+.sr-zones .sup { color: #22c55e; }
 .mode-switch button { font: 600 10px/1 system-ui, sans-serif; padding: 3px 7px; margin-left: 3px; border: 1px solid var(--line); background: transparent; color: #9ca3af; cursor: pointer; }
 .mode-switch button.on { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
 .mode-switch button.on.live { background: #b91c1c; border-color: #b91c1c; }

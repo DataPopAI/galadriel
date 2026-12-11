@@ -11,6 +11,8 @@ import datetime as dt
 from collections.abc import Mapping
 from typing import Any
 
+from engine.opt.buildup import chain_buildup
+
 __all__ = ["DESKS", "PRICE_MAX_AGE_SEC", "compact", "desk_facts", "five_min_bars", "leg_quote", "near_atm_quotes"]
 
 DESKS = ("orderbook", "indicators", "options", "strategies", "memory")
@@ -205,6 +207,10 @@ def _options(v: Mapping[str, Any], now: dt.datetime | None = None) -> dict[str, 
         "quality_flags": d.get("quality_flags"), "near_atm": near_atm_quotes(v, 2, now),
         # IVP (block >= 80 unless jump-driven) and VRP percentile (size x0.5 >= 75), owner approval 2026-12-07
         "vol_gate": v.get("vol_gate"),
+        # price × OI buildup (engine/opt/buildup.py; owner 2026-12-07 19:26): futures over 15 / 60 min and the
+        # day, and near-ATM option legs on the day — inferred positioning, observed price and OI changes
+        "futures_buildup": v.get("fut_buildup"),
+        "chain_buildup": chain_buildup(o.get("rows") or [], _f(d.get("atm_strike"))),
     }  # fmt: skip
 
 

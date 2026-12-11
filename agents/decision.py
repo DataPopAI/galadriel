@@ -131,23 +131,39 @@ class MarketBias:
         return {"BULLISH": "CE", "BEARISH": "PE"}.get(self.state)
 
 
-def decide(
-    snapshot: Mapping[str, Any], reports: Mapping[str, Mapping[str, Any]], setup: Mapping[str, Any] | None,
-    plans: Sequence[Mapping[str, Any]], bias: MarketBias, now: dt.datetime,
-) -> dict[str, Any]:  # fmt: skip
+def decide(  # noqa: PLR0917
+    snapshot: Mapping[str, Any],
+    reports: Mapping[str, Mapping[str, Any]],
+    setup: Mapping[str, Any] | None,
+    plans: Sequence[Mapping[str, Any]],
+    bias: MarketBias,
+    now: dt.datetime,
+) -> dict[str, Any]:
     """One centralized decision. ``setup`` is the Strategies agent's validated output; ``plans`` the code's
     trade plans of this snapshot."""
     sid = snapshot.get("id")
     reasons: list[str] = []
     stages: dict[str, Any] = {}
     out: dict[str, Any] = {
-        "decision": "NO_TRADE", "market_snapshot_id": sid, "ts": now.isoformat(timespec="seconds"),
-        "supporting_agents": [], "contradicting_agents": [], "neutral_agents": [], "consensus_score": 0.0,
-        "setup_valid": False, "mandatory_conditions_met": False, "reasoning": reasons,
-        "risk_approval_required": False, "strategy": None, "side": None, "plan": None, "stages": stages,
+        "decision": "NO_TRADE",
+        "market_snapshot_id": sid,
+        "ts": now.isoformat(timespec="seconds"),
+        "supporting_agents": [],
+        "contradicting_agents": [],
+        "neutral_agents": [],
+        "consensus_score": 0.0,
+        "setup_valid": False,
+        "mandatory_conditions_met": False,
+        "reasoning": reasons,
+        "risk_approval_required": False,
+        "strategy": None,
+        "side": None,
+        "plan": None,
+        "stages": stages,
         "decision_expiry": (now + dt.timedelta(seconds=DECISION_TTL_SEC)).isoformat(timespec="seconds"),
-        "market_bias": bias.state, "weights": dict(WEIGHTS),
-    }  # fmt: skip
+        "market_bias": bias.state,
+        "weights": dict(WEIGHTS),
+    }
     # stage 1: data quality and freshness
     if snapshot.get("stale"):
         reasons.append(f"stage 1: snapshot stale ({snapshot.get('age_sec')} s)")
@@ -189,8 +205,11 @@ def decide(
     # stages 2-4: alignment and weighted evidence
     num = den = 0.0
     for a in (*SPECIALISTS, "strategies"):
-        r = reports.get(a) if a != "strategies" else {"direction": s.get("direction"), "confidence":
-                                                       s.get("confidence"), "data_quality": "HIGH"}  # fmt: skip
+        r = (
+            reports.get(a)
+            if a != "strategies"
+            else {"direction": s.get("direction"), "confidence": s.get("confidence"), "data_quality": "HIGH"}
+        )
         sg = _sign((r or {}).get("direction"), side)
         conf = float((r or {}).get("confidence") or 0)
         q = QUALITY.get(str((r or {}).get("data_quality")), 0.4)
@@ -200,19 +219,28 @@ def decide(
         out[key].append(a)
     score = round(num / den, 3) if den else 0.0
     out["consensus_score"] = score
-    stages["2_4_alignment"] = {"supporting": out["supporting_agents"], "contradicting": out["contradicting_agents"],
-                               "neutral": out["neutral_agents"], "score": score}  # fmt: skip
+    stages["2_4_alignment"] = {
+        "supporting": out["supporting_agents"],
+        "contradicting": out["contradicting_agents"],
+        "neutral": out["neutral_agents"],
+        "score": score,
+    }
     # stage 6: critical contradictions
     arch = str(plan.get("archetype") or "UNCLASSIFIED")
     crit = []
     for a in SPECIALISTS:
         r = reports[a]
-        if _sign(r.get("direction"), side) < 0 and float(r.get("confidence") or 0) >= CRITICAL_CONF \
-                and r.get("data_quality") in ("HIGH", "MEDIUM"):  # fmt: skip
+        if (
+            _sign(r.get("direction"), side) < 0
+            and float(r.get("confidence") or 0) >= CRITICAL_CONF
+            and r.get("data_quality") in ("HIGH", "MEDIUM")
+        ):
             permitted = a in PERMITTED_DISSENT.get(arch, frozenset()) and bool(s.get("contradiction_explanation"))
             if permitted:
-                reasons.append(f"stage 6: {a} against ({r.get('confidence')}) accepted for a {arch}: "
-                               f"{s.get('contradiction_explanation')}")  # fmt: skip
+                reasons.append(
+                    f"stage 6: {a} against ({r.get('confidence')}) accepted for a {arch}: "
+                    f"{s.get('contradiction_explanation')}"
+                )
             else:
                 crit.append(f"{a} {r.get('direction')} {r.get('confidence')} ({r.get('data_quality')})")
     stages["6_critical"] = crit or "NONE"
@@ -229,11 +257,35 @@ def decide(
     if score < need:
         reasons.append(f"stage 7: consensus {score:+.2f} below {need:.2f}")
         return out
-    out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
-               plan={k: plan.get(k) for k in ("strategy", "side", "strike", "symbol", "expiry", "entry_premium",
-                                               "stop_premium", "target_premium", "paid_premium", "reward_risk",
-                                               "invalidation", "nifty_fut", "time_stop_min", "delta",
-                                               "management", "archetype", "at_level", "signal_ts")})  # fmt: skip
-    reasons.append(f"stage 7: {out['decision']} {plan['strategy']} — consensus {score:+.2f} ≥ {need:.2f}, "
-                   f"supporting {', '.join(out['supporting_agents'])}")  # fmt: skip
+    out.update(
+        decision="LONG" if side == "CE" else "SHORT",
+        risk_approval_required=True,
+        plan={
+            k: plan.get(k)
+            for k in (
+                "strategy",
+                "side",
+                "strike",
+                "symbol",
+                "expiry",
+                "entry_premium",
+                "stop_premium",
+                "target_premium",
+                "paid_premium",
+                "reward_risk",
+                "invalidation",
+                "nifty_fut",
+                "time_stop_min",
+                "delta",
+                "management",
+                "archetype",
+                "at_level",
+                "signal_ts",
+            )
+        },
+    )
+    reasons.append(
+        f"stage 7: {out['decision']} {plan['strategy']} — consensus {score:+.2f} ≥ {need:.2f}, "
+        f"supporting {', '.join(out['supporting_agents'])}"
+    )
     return out

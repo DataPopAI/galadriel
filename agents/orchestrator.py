@@ -56,10 +56,21 @@ FLAT_REVIEW_SEC = 300.0
 
 class Orchestrator:
     def __init__(  # noqa: PLR0917
-        self, cfg: Any, s: Settings, reg: Any, desks: Mapping[str, DeskAgent], strategies: StrategiesAgent,
-        memory_agent: MemoryAgent, memory: MemoryStore, guard: RiskGuard, book: PaperBook, broker: Broker,
-        store: Store | None, lot: int, alert: Callable[[dt.datetime, str, str], None],
-    ) -> None:  # fmt: skip
+        self,
+        cfg: Any,
+        s: Settings,
+        reg: Any,
+        desks: Mapping[str, DeskAgent],
+        strategies: StrategiesAgent,
+        memory_agent: MemoryAgent,
+        memory: MemoryStore,
+        guard: RiskGuard,
+        book: PaperBook,
+        broker: Broker,
+        store: Store | None,
+        lot: int,
+        alert: Callable[[dt.datetime, str, str], None],
+    ) -> None:
         self.cfg, self.s, self.reg, self.desks = cfg, s, reg, desks
         self.strategies, self.memory_agent, self.memory = strategies, memory_agent, memory
         self.guard, self.book, self.broker, self.store, self.lot, self.alert = guard, book, broker, store, lot, alert
@@ -104,8 +115,15 @@ class Orchestrator:
             return "MAX_CYCLES_DAY"
         return None
 
-    def _specialists(self, now: dt.datetime, view: Mapping[str, Any], snap: Mapping[str, Any],
-                     mem_ctx: Mapping[str, Any], failed: set[str], force: bool) -> None:  # fmt: skip
+    def _specialists(  # noqa: PLR0917
+        self,
+        now: dt.datetime,
+        view: Mapping[str, Any],
+        snap: Mapping[str, Any],
+        mem_ctx: Mapping[str, Any],
+        failed: set[str],
+        force: bool,
+    ) -> None:
         price = snap.get("price")
         jobs = {}
         for d in SPECIALISTS:
@@ -113,8 +131,10 @@ class Orchestrator:
             if d in failed:
                 continue
             facts = desk_facts(d, view, now)
-            facts["memory_context"] = {"rules": [r["text"] for r in mem_ctx.get("rules") or []][:7],
-                                       "relevant": [x["text"] for x in mem_ctx.get("relevant") or []][:5]}  # fmt: skip
+            facts["memory_context"] = {
+                "rules": [r["text"] for r in mem_ctx.get("rules") or []][:7],
+                "relevant": [x["text"] for x in mem_ctx.get("relevant") or []][:5],
+            }
             facts["sr_zones"] = view.get("sr_zones") or view.get("key_levels")
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
@@ -130,10 +150,15 @@ class Orchestrator:
                     self.store.report(rep, self.s.desk_model, now)
                 self.reports[d] = rep
 
-    def think(
-        self, now: dt.datetime, view: Mapping[str, Any] | None, armed: bool, health: Mapping[str, Mapping[str, Any]],
-        t_open: dt.time, t_close: dt.time,
-    ) -> None:  # fmt: skip
+    def think(  # noqa: PLR0917
+        self,
+        now: dt.datetime,
+        view: Mapping[str, Any] | None,
+        armed: bool,
+        health: Mapping[str, Mapping[str, Any]],
+        t_open: dt.time,
+        t_close: dt.time,
+    ) -> None:
         if self.day != now.date():
             self.day, self.cycles_day = now.date(), 0
             self.seen_plans = set()
@@ -153,17 +178,26 @@ class Orchestrator:
         snap = make_snapshot(view, now)
         plans = trade_plans(view, self.reg, self.cfg, now)
         live = [p for p in plans if not p.get("blocked")]
-        mem_ctx = self.memory.context_for(live or plans, {
-            "trades_today": self.book.entries_today(), "pnl_day": round(float(self.book.st["pnl_day"]), 2),
-            "trades": self.book.st["trades_today"][-6:], "recent_decisions": self.recent[-5:]})  # fmt: skip
+        mem_ctx = self.memory.context_for(
+            live or plans,
+            {
+                "trades_today": self.book.entries_today(),
+                "pnl_day": round(float(self.book.st["pnl_day"]), 2),
+                "trades": self.book.st["trades_today"][-6:],
+                "recent_decisions": self.recent[-5:],
+            },
+        )
         block = self.entry_block(now, t_open, t_close) if armed else "TRADING_STOPPED"
         new = {(str(p["strategy"]), str(p.get("signal_ts"))) for p in live} - self.seen_plans
         gap = None if self.last_cycle is None else (now - self.last_cycle).total_seconds()
         entry_due = (
-            block is None and bool(live) and not snap.get("stale") and not failed & set(SPECIALISTS)
-            and (gap is None or gap >= self.s.entry_cycle_min_gap_sec) and (bool(new) or gap is None
-                                                                            or gap >= FLAT_REVIEW_SEC)
-        )  # fmt: skip
+            block is None
+            and bool(live)
+            and not snap.get("stale")
+            and not failed & set(SPECIALISTS)
+            and (gap is None or gap >= self.s.entry_cycle_min_gap_sec)
+            and (bool(new) or gap is None or gap >= FLAT_REVIEW_SEC)
+        )
         if not entry_due:
             # periodic analysis on the desks' own timers (market bias, the open position's thesis view)
             self._specialists(now, view, snap, mem_ctx, failed, force=False)
@@ -185,22 +219,39 @@ class Orchestrator:
         self.bias.update(score, now.isoformat(timespec="seconds"))
         payload = {
             "reports": {a: {k: v for k, v in r.items() if k != "errors"} for a, r in self.reports.items()},
-            "memory": {"curated": self.memory_agent.out, "rules": [r["text"] for r in mem_ctx.get("rules") or []],
-                       "strategy_record": mem_ctx.get("strategy_record"), "today": mem_ctx.get("today")},
-            "trade_plans": [_slim_plan(p) for p in plans], "sr_zones": view.get("sr_zones") or view.get("key_levels"),
+            "memory": {
+                "curated": self.memory_agent.out,
+                "rules": [r["text"] for r in mem_ctx.get("rules") or []],
+                "strategy_record": mem_ctx.get("strategy_record"),
+                "today": mem_ctx.get("today"),
+            },
+            "trade_plans": [_slim_plan(p) for p in plans],
+            "sr_zones": view.get("sr_zones") or view.get("key_levels"),
             "market_bias": self.bias.state,
-        }  # fmt: skip
+        }
         setup = self.strategies.run(now, snap, payload, plans)
         self.setup = setup
         if self.store is not None:
-            self.store.report({**setup, "timestamp": setup["ts"], "market_snapshot_id": snap["id"],
-                               "direction": setup.get("direction"), "confidence": setup.get("confidence"),
-                               "data_quality": "HIGH", "status": setup["status"]}, self.s.strategies_model, now)  # fmt: skip
+            self.store.report(
+                {
+                    **setup,
+                    "timestamp": setup["ts"],
+                    "market_snapshot_id": snap["id"],
+                    "direction": setup.get("direction"),
+                    "confidence": setup.get("confidence"),
+                    "data_quality": "HIGH",
+                    "status": setup["status"],
+                },
+                self.s.strategies_model,
+                now,
+            )
         dec = decide(snap, self.reports, setup, plans, self.bias, now)
         dec["decision_id"] = f"D{now:%Y%m%d-%H%M%S}-{snap['id'][-6:]}"
         self.decision = dec
-        self.recent = [*self.recent, {k: dec.get(k) for k in ("ts", "decision", "strategy", "side", "consensus_score")}
-                       ][-20:]  # fmt: skip
+        self.recent = [
+            *self.recent,
+            {k: dec.get(k) for k in ("ts", "decision", "strategy", "side", "consensus_score")},
+        ][-20:]
         if self.store is not None:
             self.store.decision(dec, now)
         if dec["decision"] in ("LONG", "SHORT"):
@@ -211,8 +262,16 @@ class Orchestrator:
             self._proposal(dec, setup, snap, None, None, None, now)
 
     # == B. position management + approved entries (code loop, every second) ========================
-    def tick(self, now: dt.datetime, view: Mapping[str, Any] | None, fut: float | None, atr: float | None,
-             armed: bool, t_open: dt.time, t_close: dt.time) -> None:  # fmt: skip
+    def tick(  # noqa: PLR0917
+        self,
+        now: dt.datetime,
+        view: Mapping[str, Any] | None,
+        fut: float | None,
+        atr: float | None,
+        armed: bool,
+        t_open: dt.time,
+        t_close: dt.time,
+    ) -> None:
         self.supervisor.tick(now, view, fut, atr)
         while True:
             try:
@@ -221,19 +280,37 @@ class Orchestrator:
                 break
             self._approve_and_execute(item, now, view, armed, t_open, t_close)
 
-    def _approve_and_execute(self, item: Mapping[str, Any], now: dt.datetime, view: Mapping[str, Any] | None,  # noqa: PLR0917
-                             armed: bool, t_open: dt.time, t_close: dt.time) -> None:  # fmt: skip
+    def _approve_and_execute(  # noqa: PLR0917
+        self,
+        item: Mapping[str, Any],
+        now: dt.datetime,
+        view: Mapping[str, Any] | None,
+        armed: bool,
+        t_open: dt.time,
+        t_close: dt.time,
+    ) -> None:
         dec, setup, snap = item["decision"], item["setup"], item["snapshot"]
         p = dec.get("plan") or {}
         if view is None:
             self.risk = {"verdict": "REJECT", "reason": "NO_MARKET_DATA"}
             self._proposal(dec, setup, snap, self.risk, None, None, now)
             return
-        plan_now = next((x for x in trade_plans(view, self.reg, self.cfg, now) if x["strategy"] == p.get("strategy")),
-                        None)  # fmt: skip
+        plan_now = next(
+            (x for x in trade_plans(view, self.reg, self.cfg, now) if x["strategy"] == p.get("strategy")), None
+        )
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
-        risk = self.approver.review(dec, setup, q, self.book, now, t_open, t_close, armed and not self.supervisor.error,
-                                    plan_now, regime_size_mult(view))  # fmt: skip
+        risk = self.approver.review(
+            dec,
+            setup,
+            q,
+            self.book,
+            now,
+            t_open,
+            t_close,
+            armed and not self.supervisor.error,
+            plan_now,
+            regime_size_mult(view),
+        )
         self.risk = risk
         if risk["verdict"] != "APPROVE" or q is None:
             self.status = "RISK_" + str(risk["verdict"])
@@ -247,8 +324,14 @@ class Orchestrator:
             return
         units = int(risk["lots"]) * self.lot
         order = self.broker.place(str(risk["approval_id"]), q.symbol, "BUY", units, self.lot, q, now)
-        self.execution = {"status": order.status, "order_id": order.order_id, "filled": order.filled,
-                          "avg_price": order.avg_price, "reason": order.reason, "duplicate": order.duplicate}  # fmt: skip
+        self.execution = {
+            "status": order.status,
+            "order_id": order.order_id,
+            "filled": order.filled,
+            "avg_price": order.avg_price,
+            "reason": order.reason,
+            "duplicate": order.duplicate,
+        }
         pos = None
         if order.filled > 0 and not order.duplicate:
             pos = self.supervisor.open_from(order, risk, dec, setup, item.get("reports") or {}, snap, q, now)
@@ -256,21 +339,38 @@ class Orchestrator:
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
     def _proposal(  # noqa: PLR0917
-        self, dec: Mapping[str, Any], setup: Mapping[str, Any] | None, snap: Mapping[str, Any],
-        risk: Mapping[str, Any] | None, execution: Mapping[str, Any] | None, trade_id: str | None, now: dt.datetime,
-    ) -> None:  # fmt: skip
+        self,
+        dec: Mapping[str, Any],
+        setup: Mapping[str, Any] | None,
+        snap: Mapping[str, Any],
+        risk: Mapping[str, Any] | None,
+        execution: Mapping[str, Any] | None,
+        trade_id: str | None,
+        now: dt.datetime,
+    ) -> None:
         if self.store is None or not (setup or {}).get("strategy"):
             return
         side = (dec.get("plan") or {}).get("side") or dec.get("side")
-        self.store.proposal({
-            "proposal_id": dec["decision_id"], "snapshot_id": snap["id"], "ts": now.isoformat(),
-            "session_date": now.date().isoformat(), "strategy_id": dec.get("strategy") or (setup or {}).get("strategy"),
-            "side": side if side in ("CE", "PE") else None, "decision": dec["decision"],
-            "consensus_score": dec.get("consensus_score"), "decision_body": dict(dec), "setup": dict(setup or {}),
-            "risk_verdict": None if risk is None else risk.get("verdict"), "risk_body": None if risk is None else dict(risk),
-            "approval_id": None if risk is None else risk.get("approval_id"),
-            "execution": None if execution is None else dict(execution), "trade_id": trade_id,
-        }, now)  # fmt: skip
+        self.store.proposal(
+            {
+                "proposal_id": dec["decision_id"],
+                "snapshot_id": snap["id"],
+                "ts": now.isoformat(),
+                "session_date": now.date().isoformat(),
+                "strategy_id": dec.get("strategy") or (setup or {}).get("strategy"),
+                "side": side if side in ("CE", "PE") else None,
+                "decision": dec["decision"],
+                "consensus_score": dec.get("consensus_score"),
+                "decision_body": dict(dec),
+                "setup": dict(setup or {}),
+                "risk_verdict": None if risk is None else risk.get("verdict"),
+                "risk_body": None if risk is None else dict(risk),
+                "approval_id": None if risk is None else risk.get("approval_id"),
+                "execution": None if execution is None else dict(execution),
+                "trade_id": trade_id,
+            },
+            now,
+        )
 
     # == the dashboard's view =========================================================================
     def view(self) -> dict[str, Any]:
@@ -278,37 +378,101 @@ class Orchestrator:
         m = (pos or {}).get("mgmt") or {}
         sup = self.supervisor.last_action or {}
         return {
-            "market_bias": self.bias.state, "decision_status": self.status,
-            "reports": {a: {k: r.get(k) for k in ("direction", "confidence", "data_quality", "status",
-                                                   "market_snapshot_id", "timestamp", "evidence",
-                                                   "contradictory_evidence", "invalidation_conditions")}
-                        for a, r in self.reports.items()},
-            "strategies": None if self.setup is None else {k: self.setup.get(k) for k in (
-                "setup_valid", "strategy", "direction", "confidence", "quality", "thesis", "mandatory_conditions",
-                "supporting_evidence", "contradictory_evidence", "contradiction_explanation", "status", "ts")},
-            "memory": {"status": (self.memory_agent.out or {}).get("status") or ("CONTEXT LOADED" if self.memory.loaded_at
-                                                                              else "NOT LOADED"),
-                       "items": len(self.memory.items), "database": self.memory.db_ok,
-                       "curated": (self.memory_agent.out or {}).get("context")},
-            "decision": None if self.decision is None else {k: self.decision.get(k) for k in (
-                "decision_id", "ts", "decision", "strategy", "side", "consensus_score", "supporting_agents",
-                "contradicting_agents", "neutral_agents", "reasoning", "setup_valid", "mandatory_conditions_met",
-                "market_snapshot_id", "decision_expiry")},
-            "risk": None if self.risk is None else {k: self.risk.get(k) for k in ("verdict", "reason", "lots", "ts",
-                                                                                  "approval_id", "limits")},
-            "execution": self.execution or {"status": "IDLE"},
-            "position_management": None if pos is None else {
-                "position": f"NIFTY {'LONG' if pos['side'] == 'CE' else 'SHORT'} {pos['lots']}×{pos['strike']}{pos['side']}",
-                "state": m.get("state"), "thesis": pos.get("thesis_status") or "VALID",
-                "action": sup.get("kind") or "HOLD", "exit_condition": "Not triggered" if sup.get("kind") in
-                (None, "HOLD", "PROTECT") else sup.get("reason"), "stop_fut": m.get("stop_fut"),
-                "stop_fut0": m.get("stop_fut0"), "t1_fut": m.get("t1_fut"), "t2_fut": m.get("t2_fut"),
-                "breakeven": m.get("be_done"), "t1_done": m.get("t1_done"), "trail_k": m.get("trail_k"),
-                "mae_pts": pos.get("mae_pts"), "mfe_pts": pos.get("mfe_pts"),
+            "market_bias": self.bias.state,
+            "decision_status": self.status,
+            "reports": {
+                a: {
+                    k: r.get(k)
+                    for k in (
+                        "direction",
+                        "confidence",
+                        "data_quality",
+                        "status",
+                        "market_snapshot_id",
+                        "timestamp",
+                        "evidence",
+                        "contradictory_evidence",
+                        "invalidation_conditions",
+                    )
+                }
+                for a, r in self.reports.items()
             },
-            "supervisor_error": self.supervisor.error, "journal": None if self.store is None else self.store.status(),
+            "strategies": None
+            if self.setup is None
+            else {
+                k: self.setup.get(k)
+                for k in (
+                    "setup_valid",
+                    "strategy",
+                    "direction",
+                    "confidence",
+                    "quality",
+                    "thesis",
+                    "mandatory_conditions",
+                    "supporting_evidence",
+                    "contradictory_evidence",
+                    "contradiction_explanation",
+                    "status",
+                    "ts",
+                )
+            },
+            "memory": {
+                "status": (self.memory_agent.out or {}).get("status")
+                or ("CONTEXT LOADED" if self.memory.loaded_at else "NOT LOADED"),
+                "items": len(self.memory.items),
+                "database": self.memory.db_ok,
+                "curated": (self.memory_agent.out or {}).get("context"),
+            },
+            "decision": None
+            if self.decision is None
+            else {
+                k: self.decision.get(k)
+                for k in (
+                    "decision_id",
+                    "ts",
+                    "decision",
+                    "strategy",
+                    "side",
+                    "consensus_score",
+                    "supporting_agents",
+                    "contradicting_agents",
+                    "neutral_agents",
+                    "reasoning",
+                    "setup_valid",
+                    "mandatory_conditions_met",
+                    "market_snapshot_id",
+                    "decision_expiry",
+                )
+            },
+            "risk": None
+            if self.risk is None
+            else {k: self.risk.get(k) for k in ("verdict", "reason", "lots", "ts", "approval_id", "limits")},
+            "execution": self.execution or {"status": "IDLE"},
+            "position_management": None
+            if pos is None
+            else {
+                "position": f"NIFTY {'LONG' if pos['side'] == 'CE' else 'SHORT'} "
+                f"{pos['lots']}×{pos['strike']}{pos['side']}",
+                "state": m.get("state"),
+                "thesis": pos.get("thesis_status") or "VALID",
+                "action": sup.get("kind") or "HOLD",
+                "exit_condition": "Not triggered"
+                if sup.get("kind") in (None, "HOLD", "PROTECT")
+                else sup.get("reason"),
+                "stop_fut": m.get("stop_fut"),
+                "stop_fut0": m.get("stop_fut0"),
+                "t1_fut": m.get("t1_fut"),
+                "t2_fut": m.get("t2_fut"),
+                "breakeven": m.get("be_done"),
+                "t1_done": m.get("t1_done"),
+                "trail_k": m.get("trail_k"),
+                "mae_pts": pos.get("mae_pts"),
+                "mfe_pts": pos.get("mfe_pts"),
+            },
+            "supervisor_error": self.supervisor.error,
+            "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
-        }  # fmt: skip
+        }
 
 
 def _slim_plan(p: Mapping[str, Any]) -> dict[str, Any]:

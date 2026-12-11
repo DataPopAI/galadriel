@@ -426,3 +426,36 @@ def test_wal_writer_lands_each_record_exactly_once(db: psycopg.Connection, tmp_p
     finally:
         _wipe(db)
         migrate.run(DSN, apply_pending=True)
+
+
+def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_path: Path) -> None:
+    """Owner brief 2026-12-12 §11/§15: a whole PAPER cycle (snapshot → reports → decision → proposal → trade →
+    events → position state → outcome → agent performance) reaches Supabase through the WAL, no row refused."""
+    import datetime as _dt
+
+    from agents.store import Store
+    from tests.unit.test_agents import NOW, runtime, view
+
+    assert DSN
+    rt = runtime(tmp_path)
+    store = Store(tmp_path / "wal", "0" * 64, DSN)
+    rt.store = rt.orch.store = rt.orch.supervisor.store = store
+    rt.think(NOW)
+    rt.tick(NOW)
+    v = view(NOW + _dt.timedelta(seconds=40), bid=88.0, ask=89.0)
+    v["orderbook"]["last_price"] = 25514.0
+    rt.view = v
+    rt.tick(NOW + _dt.timedelta(seconds=40))
+    n = store.flush()
+    assert store.writer is not None
+    assert store.writer.failed == {}, store.writer.failed
+    assert n > 10
+    q = lambda sql: db.execute(sql).fetchone()[0]  # noqa: E731
+    assert q("SELECT count(*) FROM galadriel.agent_analysis") >= 4
+    assert q("SELECT risk_verdict FROM galadriel.trade_proposals") == "APPROVE"
+    assert q("SELECT exit_trigger FROM galadriel.trade_log") == "STOP"
+    assert q("SELECT count(*) FROM galadriel.trade_events") >= 3
+    assert q("SELECT state FROM galadriel.active_positions") == "CLOSED"
+    assert q("SELECT count(*) FROM galadriel.agent_performance") == 4
+    assert q("SELECT count(*) FROM galadriel.trading_rules WHERE active") >= 6
+    assert store.flush() == 0  # exactly once

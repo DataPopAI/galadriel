@@ -22,8 +22,7 @@ from typing import Any
 from agents.llm import LlmGate
 from agents.settings import Settings
 
-__all__ = ["MEMORY_SYSTEM", "STRATEGIES_SYSTEM", "MemoryAgent", "StrategiesAgent", "validate_memory",
-           "validate_setup"]  # fmt: skip
+__all__ = ["MEMORY_SYSTEM", "STRATEGIES_SYSTEM", "MemoryAgent", "StrategiesAgent", "validate_memory", "validate_setup"]
 
 STRATEGIES_SYSTEM = (
     "You are the STRATEGIES AGENT of Galadriel, an AI-run fund that only BUYS Nifty 50 weekly options (long CE = "
@@ -100,17 +99,25 @@ def validate_setup(reply: Mapping[str, Any] | None, plans: Sequence[Mapping[str,
             errors.append("mandatory_conditions entry malformed")
     valid = r.get("setup_valid") is True and not errors and conf >= 0
     return {
-        "setup_valid": valid, "strategy": str(sid) if valid else (str(sid) if sid else None),
-        "direction": direction if valid else "NEUTRAL", "confidence": max(0.0, min(100.0, conf)) if valid else 0.0,
-        "quality": str(r.get("quality") or "C")[:1], "market_conditions": " ".join(str(r.get("market_conditions") or "").split())[:160],
-        "entry_trigger": " ".join(str(r.get("entry_trigger") or "").split())[:160], "mandatory_conditions": conds,
+        "setup_valid": valid,
+        "strategy": str(sid) if valid else (str(sid) if sid else None),
+        "direction": direction if valid else "NEUTRAL",
+        "confidence": max(0.0, min(100.0, conf)) if valid else 0.0,
+        "quality": str(r.get("quality") or "C")[:1],
+        "market_conditions": " ".join(str(r.get("market_conditions") or "").split())[:160],
+        "entry_trigger": " ".join(str(r.get("entry_trigger") or "").split())[:160],
+        "mandatory_conditions": conds,
         "supporting_evidence": _strs(r.get("supporting_evidence"), 5),
         "contradictory_evidence": _strs(r.get("contradictory_evidence"), 5),
-        "contradiction_explanation": (" ".join(str(r.get("contradiction_explanation")).split())[:240]
-                                      if r.get("contradiction_explanation") else None),
+        "contradiction_explanation": (
+            " ".join(str(r.get("contradiction_explanation")).split())[:240]
+            if r.get("contradiction_explanation")
+            else None
+        ),
         "maintain_conditions": _strs(r.get("maintain_conditions"), 3),
-        "thesis": " ".join(str(r.get("thesis") or "").split())[:240], "errors": errors,
-    }  # fmt: skip
+        "thesis": " ".join(str(r.get("thesis") or "").split())[:240],
+        "errors": errors,
+    }
 
 
 def validate_memory(reply: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -120,8 +127,14 @@ def validate_memory(reply: Mapping[str, Any] | None) -> dict[str, Any]:
         if not isinstance(c, Mapping) or not str(c.get("text") or "").strip():
             continue
         rel = str(c.get("relevance") or "LOW").upper()
-        ctx.append({"text": " ".join(str(c["text"]).split())[:200], "source": str(c.get("source") or "")[:80],
-                    "date": c.get("date"), "relevance": rel if rel in ("HIGH", "MEDIUM", "LOW") else "LOW"})  # fmt: skip
+        ctx.append(
+            {
+                "text": " ".join(str(c["text"]).split())[:200],
+                "source": str(c.get("source") or "")[:80],
+                "date": c.get("date"),
+                "relevance": rel if rel in ("HIGH", "MEDIUM", "LOW") else "LOW",
+            }
+        )
     return {"context": ctx, "warnings": _strs(r.get("warnings"), 4), "note": str(r.get("note") or "")[:200]}
 
 
@@ -133,22 +146,41 @@ class StrategiesAgent:
         self.calls_day: int = 0
         self.day: dt.date | None = None
 
-    def run(self, now: dt.datetime, snapshot: Mapping[str, Any], payload: Mapping[str, Any],
-            plans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:  # fmt: skip
+    def run(
+        self,
+        now: dt.datetime,
+        snapshot: Mapping[str, Any],
+        payload: Mapping[str, Any],
+        plans: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
         if self.day != now.date():
             self.day, self.calls_day = now.date(), 0
         self.calls_day += 1
-        user = json.dumps({"now": now.isoformat(timespec="seconds"), "market_snapshot_id": snapshot.get("id"),
-                           **payload}, separators=(",", ":"), default=str)  # fmt: skip
-        res = self.gate.call("strategies", self.s.strategies_model, self.system, user,
-                             reasoning=self.s.strategies_reasoning, max_tokens=self.s.strategies_max_tokens, now=now)  # fmt: skip
+        user = json.dumps(
+            {"now": now.isoformat(timespec="seconds"), "market_snapshot_id": snapshot.get("id"), **payload},
+            separators=(",", ":"),
+            default=str,
+        )
+        res = self.gate.call(
+            "strategies",
+            self.s.strategies_model,
+            self.system,
+            user,
+            reasoning=self.s.strategies_reasoning,
+            max_tokens=self.s.strategies_max_tokens,
+            now=now,
+        )
         if res is None:
             setup = validate_setup(None, plans)
             setup["errors"] = [f"agent unavailable: {self.gate.last_error}"]
         else:
             setup = validate_setup(res.obj, plans)
-        setup.update(ts=now.isoformat(timespec="seconds"), market_snapshot_id=snapshot.get("id"),
-                     agent="strategies", status="SUCCESS" if res is not None and not setup["errors"] else "FAILED")  # fmt: skip
+        setup.update(
+            ts=now.isoformat(timespec="seconds"),
+            market_snapshot_id=snapshot.get("id"),
+            agent="strategies",
+            status="SUCCESS" if res is not None and not setup["errors"] else "FAILED",
+        )
         self.setup = setup
         return setup
 
@@ -162,15 +194,32 @@ class MemoryAgent:
     def due(self, now: dt.datetime, key: tuple[Any, ...]) -> bool:
         return self.out is None or self.key != key or str(self.out.get("ts", ""))[:10] != now.date().isoformat()
 
-    def run(self, now: dt.datetime, key: tuple[Any, ...], retrieved: Mapping[str, Any],
-            setups: Sequence[Mapping[str, Any]]) -> dict[str, Any]:  # fmt: skip
-        user = json.dumps({"now": now.isoformat(timespec="seconds"), "retrieved": retrieved,
-                           "setups": [{k: p.get(k) for k in ("strategy", "side", "archetype", "at_level")}
-                                      for p in setups]}, separators=(",", ":"), default=str)  # fmt: skip
-        res = self.gate.call("desk:memory", self.s.desk_model, MEMORY_SYSTEM, user,
-                             reasoning=self.s.desk_reasoning, max_tokens=self.s.desk_max_tokens, now=now)  # fmt: skip
+    def run(
+        self, now: dt.datetime, key: tuple[Any, ...], retrieved: Mapping[str, Any], setups: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        user = json.dumps(
+            {
+                "now": now.isoformat(timespec="seconds"),
+                "retrieved": retrieved,
+                "setups": [{k: p.get(k) for k in ("strategy", "side", "archetype", "at_level")} for p in setups],
+            },
+            separators=(",", ":"),
+            default=str,
+        )
+        res = self.gate.call(
+            "desk:memory",
+            self.s.desk_model,
+            MEMORY_SYSTEM,
+            user,
+            reasoning=self.s.desk_reasoning,
+            max_tokens=self.s.desk_max_tokens,
+            now=now,
+        )
         out = validate_memory(None if res is None else res.obj)
-        out.update(ts=now.isoformat(timespec="seconds"), agent="memory",
-                   status="CONTEXT LOADED" if res is not None else f"RETRIEVAL ONLY ({self.gate.last_error})")  # fmt: skip
+        out.update(
+            ts=now.isoformat(timespec="seconds"),
+            agent="memory",
+            status="CONTEXT LOADED" if res is not None else f"RETRIEVAL ONLY ({self.gate.last_error})",
+        )
         self.out, self.key = out, key
         return out

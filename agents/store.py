@@ -47,6 +47,7 @@ class Store:
         self.flushed = 0
         self.last_error: str | None = None
         self.seen_snapshots: set[str] = set()
+        self.logged: set[str] = set()
 
     def _wal(self, now: dt.datetime) -> Wal:
         d = now.date().isoformat()
@@ -75,32 +76,73 @@ class Store:
     # -- records -------------------------------------------------------------------------------------
     def snapshot(self, snap: Mapping[str, Any], now: dt.datetime) -> None:
         sid = str(snap["id"])
+        with self.lock:
+            self._wal(now)  # a new day's WAL resets the seen set first
         if sid in self.seen_snapshots:
             return
         self.seen_snapshots.add(sid)
-        self.put("market_snapshots", {"snapshot_id": sid, "ts": snap["ts"], "data_ts": snap.get("data_ts"),
-                                      "price": snap.get("price"), "age_sec": snap.get("age_sec"),
-                                      "stale": bool(snap.get("stale")), "session_date": now.date().isoformat()},
-                 now)  # fmt: skip
+        self.put(
+            "market_snapshots",
+            {
+                "snapshot_id": sid,
+                "ts": snap["ts"],
+                "data_ts": snap.get("data_ts"),
+                "price": snap.get("price"),
+                "age_sec": snap.get("age_sec"),
+                "stale": bool(snap.get("stale")),
+                "session_date": now.date().isoformat(),
+            },
+            now,
+        )
 
     def report(self, rep: Mapping[str, Any], model: str | None, now: dt.datetime) -> None:
-        self.put("agent_analysis", {"snapshot_id": rep["market_snapshot_id"], "agent": rep["agent"],
-                                    "ts": rep["timestamp"], "direction": rep.get("direction"),
-                                    "confidence": rep.get("confidence"), "data_quality": rep.get("data_quality"),
-                                    "status": rep.get("status"), "model": model, "report": dict(rep)}, now)  # fmt: skip
+        self.put(
+            "agent_analysis",
+            {
+                "snapshot_id": rep["market_snapshot_id"],
+                "agent": rep["agent"],
+                "ts": rep["timestamp"],
+                "direction": rep.get("direction"),
+                "confidence": rep.get("confidence"),
+                "data_quality": rep.get("data_quality"),
+                "status": rep.get("status"),
+                "model": model,
+                "report": dict(rep),
+            },
+            now,
+        )
 
     def decision(self, dec: Mapping[str, Any], now: dt.datetime) -> None:
         stage = next((str(x) for x in dec.get("reasoning") or [] if str(x).startswith("stage")), "")
-        self.put("decision_log", {
-            "decision_id": dec["decision_id"], "ts": now.isoformat(), "session_date": now.date().isoformat(),
-            "action": "ENTER" if dec.get("decision") in ("LONG", "SHORT") else "REFUSE",
-            "strategy_id": dec.get("strategy"), "strategy_version": None,
-            "failing_gate": None if dec.get("decision") in ("LONG", "SHORT") else stage[:120] or None,
-            "scores": {k: dec.get(k) for k in ("consensus_score", "supporting_agents", "contradicting_agents",
-                                                "neutral_agents", "stages", "market_bias", "weights",
-                                                "market_snapshot_id")},
-            "switch_position": "PAPER", "effective_mode": "PAPER", "config_hash": self.config_hash,
-        }, now)  # fmt: skip
+        self.put(
+            "decision_log",
+            {
+                "decision_id": dec["decision_id"],
+                "ts": now.isoformat(),
+                "session_date": now.date().isoformat(),
+                "action": "ENTER" if dec.get("decision") in ("LONG", "SHORT") else "REFUSE",
+                "strategy_id": dec.get("strategy"),
+                "strategy_version": None,
+                "failing_gate": None if dec.get("decision") in ("LONG", "SHORT") else stage[:120] or None,
+                "scores": {
+                    k: dec.get(k)
+                    for k in (
+                        "consensus_score",
+                        "supporting_agents",
+                        "contradicting_agents",
+                        "neutral_agents",
+                        "stages",
+                        "market_bias",
+                        "weights",
+                        "market_snapshot_id",
+                    )
+                },
+                "switch_position": "PAPER",
+                "effective_mode": "PAPER",
+                "config_hash": self.config_hash,
+            },
+            now,
+        )
 
     def proposal(self, row: Mapping[str, Any], now: dt.datetime) -> None:
         self.put("trade_proposals", row, now)
@@ -108,17 +150,30 @@ class Store:
     def position_state(self, pos: Mapping[str, Any], now: dt.datetime, closed: Mapping[str, Any] | None = None) -> None:
         m = pos.get("mgmt") or {}
         row = {
-            "trade_id": pos["trade_id"], "mode": "PAPER", "approval_id": pos.get("approval_id"),
-            "snapshot_id": pos.get("snapshot_id"), "symbol": pos["symbol"], "side": pos["side"],
-            "strike": pos["strike"], "lots": 0 if closed else int(pos["lots"]), "lot_size": int(pos["lot"]),
-            "entry_price": pos["entry"], "entry_fut": m.get("entry_fut"), "stop_fut": m.get("stop_fut"),
-            "stop_fut0": m.get("stop_fut0"), "t1_fut": m.get("t1_fut"), "t2_fut": m.get("t2_fut"),
-            "state": "CLOSED" if closed else str(m.get("state") or "OPEN"), "last_action": pos.get("last_action"),
-            "plan": dict(pos.get("management") or {}), "opened_at": pos["opened"], "updated_at": now.isoformat(),
+            "trade_id": pos["trade_id"],
+            "mode": "PAPER",
+            "approval_id": pos.get("approval_id"),
+            "snapshot_id": pos.get("snapshot_id"),
+            "symbol": pos["symbol"],
+            "side": pos["side"],
+            "strike": pos["strike"],
+            "lots": 0 if closed else int(pos["lots"]),
+            "lot_size": int(pos["lot"]),
+            "entry_price": pos["entry"],
+            "entry_fut": m.get("entry_fut"),
+            "stop_fut": m.get("stop_fut"),
+            "stop_fut0": m.get("stop_fut0"),
+            "t1_fut": m.get("t1_fut"),
+            "t2_fut": m.get("t2_fut"),
+            "state": "CLOSED" if closed else str(m.get("state") or "OPEN"),
+            "last_action": pos.get("last_action"),
+            "plan": dict(pos.get("management") or {}),
+            "opened_at": pos["opened"],
+            "updated_at": now.isoformat(),
             "closed_at": None if not closed else closed.get("closed"),
             "exit_reason": None if not closed else closed.get("reason"),
             "realized_pnl": None if not closed else closed.get("pnl_total"),
-        }  # fmt: skip
+        }
         self.put("active_positions", row, now)
 
     # -- the flusher ---------------------------------------------------------------------------------
@@ -132,11 +187,17 @@ class Store:
         except Exception as exc:  # database down: the WAL keeps everything; the next flush retries
             self.last_error = repr(exc)[:200]
             return 0
-        for wid, err in list(self.writer.failed.items())[-3:]:
-            log.warning("journal row refused %s: %s", wid, err)
+        for wid, err in self.writer.failed.items():
+            if wid not in self.logged:  # each refused row is reported once
+                self.logged.add(wid)
+                log.warning("journal row refused %s: %s", wid, err)
         return n
 
     def status(self) -> dict[str, Any]:
-        return {"wal": None if self.wal is None else str(self.wal.path), "flushed": self.flushed,
-                "refused": len(self.writer.failed) if self.writer else 0, "db": bool(self.dsn),
-                "last_error": self.last_error}  # fmt: skip
+        return {
+            "wal": None if self.wal is None else str(self.wal.path),
+            "flushed": self.flushed,
+            "refused": len(self.writer.failed) if self.writer else 0,
+            "db": bool(self.dsn),
+            "last_error": self.last_error,
+        }

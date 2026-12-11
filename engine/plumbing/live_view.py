@@ -28,13 +28,15 @@ from typing import Any
 
 from engine.ind.desk import IndicatorsDesk
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
+from engine.ind.sr_zones import sr_zones as sr_zones_calc
 from engine.ob.desk import OrderbookDesk
+from engine.opt.buildup import futures_buildup
 from engine.opt.chain import parse_chain
 from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
 from engine.opt.vol_history import VolGate, load_vol_history
 from engine.plumbing import checkpoint
-from engine.plumbing.candle_poller import exchange_candles
+from engine.plumbing.candle_poller import exchange_candles, exchange_oi
 from engine.plumbing.clock import IST
 from engine.plumbing.opportunities import QUOTE_MAX_AGE_SEC as OPP_QUOTE_MAX_AGE_SEC
 from engine.plumbing.opportunities import OpportunityTracker, write_rejects, write_signals
@@ -223,6 +225,7 @@ class LiveView:
                       for s in ("tbt", "data", "chain", "candles", "option_candles", "tbt_opt")}  # fmt: skip
         self.optdepth = OptionDepth()  # ATM option books (FYERS Prime TBT, recorder stream tbt_opt)
         self.xc: dict[int, tuple[float, float, float, float, float]] = {}  # exchange candles (candle_poller)
+        self.xoi: dict[int, float] = {}  # the futures' open interest per minute (candles with oi_flag)
         self.pending: list[tuple[int, str, int, Record]] = []
         self.seen_ns = {"tbt": 0, "data": 0}
         self.max_frames = MAX_FRAMES
@@ -247,6 +250,9 @@ class LiveView:
         # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
         # followed to their outcome (owner 2026-12-06)
         self.key_lv: list[dict[str, Any]] = []
+        self.sr_zones: list[dict[str, Any]] = []
+        self.sr_struct: list[dict[str, Any]] | None = None
+        self.sr_struct_bar: int | None = None
         self.trade_lv: list[dict[str, Any]] = []
         self.fast_lv: list[dict[str, Any]] = []
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
@@ -361,6 +367,7 @@ class LiveView:
                 "strategies": {"candidates": new, "fired": st.get("fired") or []},
                 "key_levels": self.key_lv,
                 "trade_levels": self.trade_lv,
+                "sr_zones": self.sr_zones,
                 "ind_live": ind_live,
                 "bars": bars[-40:],
                 "vol_gate": dict(self.volgate.last),
@@ -453,6 +460,7 @@ class LiveView:
         for r in self.tails["candles"].poll(self.max_frames):
             if r.kind is Kind.JSON:
                 self.xc.update(exchange_candles([r.json()]))
+                self.xoi.update(exchange_oi([r.json()]))
                 self.asm.amend(self.xc)  # correct the last bar's OHLC and the session extremes (inputs.amend)
         for r in self.tails["chain"].poll(self.max_frames if len(self.pending) <= PENDING_MAX else 1):
             if r.kind is Kind.JSON and r.local_ns <= cut:
@@ -862,6 +870,17 @@ class LiveView:
             self.key_lv, self.fast_lv, self.trade_lv = key_levels(kb), fast_zones(kb), trade_levels(kb)
         except Exception:
             log.exception("key levels failed; previous kept")
+            return
+        try:
+            # confluence zones (engine/ind/sr_zones.py): structure re-clustered once per closed bar; live order
+            # flow only re-scores the cached structural zones (it never moves their prices)
+            nb = len(bars) - 1
+            if self.sr_struct_bar != nb or self.sr_struct is None:
+                self.sr_struct_bar = nb
+                self.sr_struct = sr_zones_calc(kb, self.last_ob, self.last_ns)["structural"]
+            self.sr_zones = sr_zones_calc(kb, self.last_ob, self.last_ns, self.sr_struct)["zones"]
+        except Exception:
+            log.exception("S/R zones failed; previous kept")
 
     # -- the view -----------------------------------------------------------------------------------
     def payload(
@@ -1020,6 +1039,8 @@ class LiveView:
             "key_levels": self.key_lv,
             "trade_levels": self.trade_lv,
             "fast_zones": self.fast_lv,
+            "sr_zones": self.sr_zones,
+            "fut_buildup": futures_buildup({t: v[3] for t, v in self.xc.items()}, self.xoi, self.last_ob.get("atr_1m")),
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),
             "signals_summary": self.opps.summary(),

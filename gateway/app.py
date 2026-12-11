@@ -241,7 +241,8 @@ def agents_status(now: dt.datetime) -> dict[str, Any] | None:
         "view_ok": v.get("view_ok"), "last_error": v.get("last_error"), "models": v.get("models"),
         "decision": d.get("action"), "decision_ts": d.get("ts"),
         "position": None if not p else f"{p['lots']}×{int(p['strike'])}{p['side']} @ {p['entry']}",
-        "trades_today": len(v.get("trades_today") or []), "exec_calls_today": v.get("exec_calls_today"),
+        "trades_today": v.get("trades_entered", len(v.get("trades_today") or [])),
+        "exec_calls_today": v.get("exec_calls_today"), "market_bias": (v.get("orchestrator") or {}).get("market_bias"),
     }  # fmt: skip
 
 
@@ -427,6 +428,14 @@ def finish_body(body: dict[str, Any]) -> None:
         except Exception:
             log.exception("key levels failed")
             body["key_levels"], body["fast_zones"] = [], []
+    if "sr_zones" not in body:  # an archived session: its confluence zones from structure (no live order flow)
+        try:
+            from engine.ind.sr_zones import sr_zones  # noqa: PLC0415
+
+            body["sr_zones"] = sr_zones(body)["zones"]
+        except Exception:
+            log.exception("S/R zones failed")
+            body["sr_zones"] = []
     ctx = body.pop("level_context", None) or {}
     body.setdefault("profile_week", ctx.get("week_profile") or [])
     fill_vwap_curve(body)

@@ -99,8 +99,9 @@ def brief_age(b: Mapping[str, Any], now: dt.datetime) -> float:
 class AgentRuntime:
     """Everything except the clock and the files: tests drive ``tick`` and ``think`` directly."""
 
-    def __init__(self, cfg: Any, s: Settings, gate: LlmGate, book: PaperBook, lot: int = 65,
-                 store: Store | None = None) -> None:  # fmt: skip
+    def __init__(  # noqa: PLR0917
+        self, cfg: Any, s: Settings, gate: LlmGate, book: PaperBook, lot: int = 65, store: Store | None = None
+    ) -> None:
         self.cfg, self.s, self.gate, self.book, self.lot = cfg, s, gate, book, lot
         self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
         cards = strategy_cards(self.reg)
@@ -110,8 +111,21 @@ class AgentRuntime:
         self.store = store
         self.memory = MemoryStore(cfg, s.max_trades_day)
         self.alerts: list[dict[str, Any]] = []
-        self.orch = Orchestrator(cfg, s, self.reg, self.desks, StrategiesAgent(gate, s, cards), MemoryAgent(gate, s),
-                                 self.memory, self.guard, book, self.broker, store, lot, self.alert)  # fmt: skip
+        self.orch = Orchestrator(
+            cfg,
+            s,
+            self.reg,
+            self.desks,
+            StrategiesAgent(gate, s, cards),
+            MemoryAgent(gate, s),
+            self.memory,
+            self.guard,
+            book,
+            self.broker,
+            store,
+            lot,
+            self.alert,
+        )
         self.view: dict[str, Any] | None = None
         self.armed = False
         self.t_open, self.t_close = _hours(cfg)
@@ -177,37 +191,73 @@ class AgentRuntime:
                 out[d] = {k: v for k, v in a.brief.items() if k != "facts"}
         st = self.orch.setup
         if st is not None:
-            out["strategies"] = {"desk": "strategies", "ts": st.get("ts"), "valid": st.get("status") == "SUCCESS",
-                                 "bias": st.get("direction") or "NEUTRAL", "conviction": float(st.get("confidence") or 0) / 100,
-                                 "key_levels": [], "note": ("SETUP VALID: " if st.get("setup_valid") else "NO SETUP: ")
-                                 + f"{st.get('strategy') or ''} {st.get('thesis') or ''}".strip(),
-                                 "warnings": list(st.get("contradictory_evidence") or [])[:3] + list(st.get("errors") or [])[:2]}  # fmt: skip
+            out["strategies"] = {
+                "desk": "strategies",
+                "ts": st.get("ts"),
+                "valid": st.get("status") == "SUCCESS",
+                "bias": st.get("direction") or "NEUTRAL",
+                "conviction": float(st.get("confidence") or 0) / 100,
+                "key_levels": [],
+                "note": ("SETUP VALID: " if st.get("setup_valid") else "NO SETUP: ")
+                + f"{st.get('strategy') or ''} {st.get('thesis') or ''}".strip(),
+                "warnings": list(st.get("contradictory_evidence") or [])[:3] + list(st.get("errors") or [])[:2],
+            }
         mo = self.orch.memory_agent.out
-        out["memory"] = {"desk": "memory", "ts": None if mo is None else mo.get("ts"), "valid": True, "bias": "NEUTRAL",
-                         "conviction": 0.0, "key_levels": [],
-                         "note": (self.orch.view()["memory"]["status"] + (f": {mo['note']}" if mo and mo.get("note") else "")),
-                         "warnings": [] if mo is None else list(mo.get("warnings") or [])}  # fmt: skip
+        out["memory"] = {
+            "desk": "memory",
+            "ts": None if mo is None else mo.get("ts"),
+            "valid": True,
+            "bias": "NEUTRAL",
+            "conviction": 0.0,
+            "key_levels": [],
+            "note": (self.orch.view()["memory"]["status"] + (f": {mo['note']}" if mo and mo.get("note") else "")),
+            "warnings": [] if mo is None else list(mo.get("warnings") or []),
+        }
         return out
 
     def snapshot(self, now: dt.datetime) -> dict[str, Any]:
         ov = self.orch.view()
         d = ov.get("decision")
-        legacy = None if d is None else {"ts": d.get("ts"), "action": d.get("decision"), "side": d.get("side"),
-                                          "strike": None, "confidence": (float((self.orch.setup or {}).get("confidence") or 0)
-                                                                         / 100), "thesis": "; ".join(d.get("reasoning") or [])[-240:],
-                                          "verdict": (ov.get("risk") or {}).get("verdict")}  # fmt: skip
+        legacy = (
+            None
+            if d is None
+            else {
+                "ts": d.get("ts"),
+                "action": d.get("decision"),
+                "side": d.get("side"),
+                "strike": None,
+                "confidence": (float((self.orch.setup or {}).get("confidence") or 0) / 100),
+                "thesis": "; ".join(d.get("reasoning") or [])[-240:],
+                "verdict": (ov.get("risk") or {}).get("verdict"),
+            }
+        )
         return {
-            "ts": now.isoformat(timespec="seconds"), "mode": "PAPER", "armed": self.armed, "rung": self.rung(),
-            "configured": self.gate.configured, "last_error": self.gate.last_error,
-            "models": {"desks": self.s.desk_model, "execution": f"{self.s.strategies_model} (strategies); code executes"},
-            "view_ok": self.view is not None, "briefs": self.briefs(), "decision": legacy,
-            "recent_decisions": self.orch.recent[-10:], "position": self.book.position,
-            "trades_today": self.book.st["trades_today"], "trades_entered": self.book.entries_today(),
-            "max_trades_day": self.s.max_trades_day, "capital": self.book.st["capital"],
-            "pnl_day": self.book.st["pnl_day"], "spend": self.gate.meter.view(), "alerts": self.alerts[-15:],
-            "exec_calls_today": self.orch.strategies.calls_day, "data_health": self.data_health(),
+            "ts": now.isoformat(timespec="seconds"),
+            "mode": "PAPER",
+            "armed": self.armed,
+            "rung": self.rung(),
+            "configured": self.gate.configured,
+            "last_error": self.gate.last_error,
+            "models": {
+                "desks": self.s.desk_model,
+                "execution": f"{self.s.strategies_model} (strategies); code executes",
+            },
+            "view_ok": self.view is not None,
+            "briefs": self.briefs(),
+            "decision": legacy,
+            "recent_decisions": self.orch.recent[-10:],
+            "position": self.book.position,
+            "trades_today": self.book.st["trades_today"],
+            "trades_entered": self.book.entries_today(),
+            "max_trades_day": self.s.max_trades_day,
+            "capital": self.book.st["capital"],
+            "pnl_day": self.book.st["pnl_day"],
+            "spend": self.gate.meter.view(),
+            "alerts": self.alerts[-15:],
+            "exec_calls_today": self.orch.strategies.calls_day,
+            "data_health": self.data_health(),
             "orchestrator": ov,
-        }  # fmt: skip
+        }
 
 
 def _write(obj: Mapping[str, Any], path: Path) -> None:

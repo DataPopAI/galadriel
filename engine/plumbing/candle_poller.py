@@ -23,11 +23,27 @@ from typing import Any
 
 from engine.plumbing.budget import AUTH_ERROR_CODES, RATE_LIMIT_CODES, ApiBudget, Category, Priority
 
-__all__ = ["CandlePoller", "day_candles", "exchange_candles"]
+__all__ = ["CandlePoller", "day_candles", "exchange_candles", "exchange_oi"]
 
 NS = 1_000_000_000
 
 Ohlcv = tuple[float, float, float, float, float]
+
+
+def exchange_oi(objs: Iterable[Any]) -> dict[int, float]:
+    """bar_ts (ns) → open interest from recorded ``candles`` responses that carry it (oi_flag, 7th column)."""
+    out: dict[int, float] = {}
+    for obj in objs:
+        resp = obj.get("resp") if isinstance(obj, Mapping) else None
+        if not isinstance(resp, Mapping) or resp.get("s") != "ok":
+            continue
+        for c in resp.get("candles") or []:
+            if isinstance(c, (list, tuple)) and len(c) > 6 and c[6] is not None:
+                try:
+                    out[int(c[0]) * NS] = float(c[6])
+                except (TypeError, ValueError):
+                    continue
+    return out
 
 
 def exchange_candles(objs: Iterable[Any]) -> dict[int, Ohlcv]:

@@ -285,6 +285,36 @@ function dataRings(
   return out;
 }
 
+/** The six confluence zones (owner brief 2026-12-12): 3 resistances above, 3 supports below the price. */
+function SrZones({ eod }: { eod: Eod | null }): React.JSX.Element | null {
+  const zs = eod?.sr_zones ?? [];
+  if (zs.length === 0) return null;
+  const res = zs.filter((z) => z.role === "RESISTANCE").sort((a, b) => a.rank - b.rank);
+  const sup = zs.filter((z) => z.role === "SUPPORT").sort((a, b) => a.rank - b.rank);
+  const row = (z: (typeof zs)[number]): string =>
+    `${z.label ?? ""}: ${z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })} · ${z.strength ?? ""} confluence${z.confirmation && z.confirmation.state !== "UNTESTED" ? ` · ${z.confirmation.state}` : ""}`;
+  return (
+    <div className="sr-zones">
+      <div>
+        <b>RESISTANCE</b>
+        {res.map((z) => (
+          <div key={`r${String(z.rank)}`} className="res" title={z.sources.join(", ")}>
+            {row(z)}
+          </div>
+        ))}
+      </div>
+      <div>
+        <b>SUPPORT</b>
+        {sup.map((z) => (
+          <div key={`s${String(z.rank)}`} className="sup" title={z.sources.join(", ")}>
+            {row(z)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Dashboard({
   frame,
   eod,
@@ -457,6 +487,7 @@ export function Dashboard({
           />
         </div>
         <div className="card ag-card">
+          <SrZones eod={eod} />
           <AgentsPanel data={frame?.data ?? null} />
         </div>
       </div>

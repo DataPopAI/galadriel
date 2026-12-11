@@ -1,8 +1,9 @@
-"""Ask the five desk agents and the Execution agent ONCE on a saved live view (a dry run, real model).
+"""Run ONE orchestrator entry cycle on a saved live view (a dry run, real models).
 
 ``python -m tools.agents_once <view.json>`` — e.g. the output of ``python -m engine.plumbing.live_view
---check <date> <view.json>``. Prints each brief (without its facts), the decision and what the risk code
-would say, plus tokens and cost. Nothing is traded and no state is written outside a temp folder.
+--check <date> <view.json>``. Prints the three specialist reports (one snapshot), the Memory agent's context,
+the Strategies agent's setup, the central decision and the risk verdict, plus tokens and cost. Nothing is traded
+and no state is written outside a temp folder.
 """
 
 from __future__ import annotations
@@ -13,9 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from agents.facts import DESKS, desk_facts
 from agents.llm import CostMeter, LlmGate, client_from_env
-from agents.risk import PaperBook, quote_for
+from agents.risk import PaperBook
 from agents.runner import AgentRuntime
 from agents.settings import Settings
 from engine.plumbing.clock import IST
@@ -29,29 +29,20 @@ def main() -> int:
     s = Settings.from_env()
     tmp = Path(tempfile.mkdtemp(prefix="agents_once_"))
     gate = LlmGate(
-        client_from_env(s.base_url, s.timeout_sec), CostMeter(tmp / "spend.json", 1.0, 1.0), tmp / "calls.jsonl"
+        client_from_env(s.base_url, s.timeout_sec), CostMeter(tmp / "spend.json", 2.0, 2.0), tmp / "calls.jsonl"
     )
     cfg = startup()
     rt = AgentRuntime(cfg, s, gate, PaperBook(tmp / "book.json", tmp / "j.jsonl", float(cfg.risk.PAPER_CAPITAL)))
+    view.setdefault("live", {})["data_ts"] = now.isoformat()  # the saved view is "fresh" for the dry run
     rt.view, rt.armed = view, True
-    mem = rt.memory_facts()
-    briefs = {}
-    for d in DESKS:
-        f = desk_facts(d, view, now, mem)
-        b = rt.desks[d].run(now, f, rt.price(), "dry_run")
-        briefs[d] = b
-        print(f"\n== {d} ({len(json.dumps(f))} chars of facts)")
-        print(json.dumps({k: v for k, v in b.items() if k != "facts"}, indent=1, default=str))
-    ctx = rt.exec_context(now)
-    print(f"\n== trade_plans ({len(ctx['trade_plans'])})\n" + json.dumps(ctx["trade_plans"], indent=1, default=str))
-    dec = rt.exe.run(now, "dry_run", ctx, briefs, ())
-    print("\n== execution\n" + json.dumps(dec, indent=1, default=str))
-    if dec["action"] == "ENTER":
-        q = quote_for(view, str(dec["side"]), float(dec["strike"]), now)
-        plans = rt.exec_context(now)["trade_plans"]
-        plan = next((p for p in plans if p["strategy"] == dec.get("strategy")), None)
-        v = rt.guard.check_entry(dec, q, rt.book, now.replace(hour=11), rt.t_open, rt.t_close, True, plan)
-        print(f"risk code (as if 11:00): {v.reason} lots={v.lots} {v.detail}")
+    rt.orch.last_cycle = None
+    rt.think(now.replace(hour=11) if now.time() < dt.time(9, 25) else now)
+    ov = rt.orch.view()
+    for k in ("reports", "memory", "strategies", "decision", "market_bias", "decision_status"):
+        print(f"\n== {k}\n" + json.dumps(ov.get(k), indent=1, default=str))
+    rt.tick(now)
+    print("\n== risk\n" + json.dumps(rt.orch.risk, indent=1, default=str))
+    print("\n== execution\n" + json.dumps(rt.orch.execution, indent=1, default=str))
     print("\n== spend", json.dumps(gate.meter.view()))
     for line in (tmp / "calls.jsonl").read_text().splitlines():
         c = json.loads(line)

@@ -58,8 +58,9 @@ class QuoteLike(Protocol):
 
 
 class Broker(Protocol):
-    def place(self, key: str, symbol: str, side: str, qty: int, lot: int, q: QuoteLike | None,
-              now: dt.datetime) -> Order: ...  # fmt: skip
+    def place(  # noqa: PLR0917
+        self, key: str, symbol: str, side: str, qty: int, lot: int, q: QuoteLike | None, now: dt.datetime
+    ) -> Order: ...
     def position(self, symbol: str) -> int: ...
     def positions(self) -> dict[str, int]: ...
 
@@ -84,16 +85,18 @@ class PaperBroker:
             self.st.update(day=d, orders={})
             self._save()
 
-    def place(self, key: str, symbol: str, side: str, qty: int, lot: int, q: QuoteLike | None,
-              now: dt.datetime) -> Order:  # fmt: skip
+    def place(  # noqa: PLR0917
+        self, key: str, symbol: str, side: str, qty: int, lot: int, q: QuoteLike | None, now: dt.datetime
+    ) -> Order:
         old = self.st["orders"].get(key)
         if old is not None:
             o = Order(**{k: v for k, v in old.items() if k in Order.__dataclass_fields__})
             o.duplicate = True
             return o
         self.st["seq"] = int(self.st["seq"]) + 1
-        o = Order(f"P{now:%Y%m%d}-{self.st['seq']:05d}", key, symbol, side, int(qty),
-                  ts=now.isoformat(timespec="seconds"))  # fmt: skip
+        o = Order(
+            f"P{now:%Y%m%d}-{self.st['seq']:05d}", key, symbol, side, int(qty), ts=now.isoformat(timespec="seconds")
+        )
         px = None if q is None else (q.ask if side == "BUY" else q.bid)
         if qty <= 0 or side not in ("BUY", "SELL"):
             o.status, o.reason = "REJECTED", "BAD_ORDER"

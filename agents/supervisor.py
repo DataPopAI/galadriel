@@ -39,9 +39,16 @@ def _t(x: Any) -> dt.time:
 
 class Supervisor:
     def __init__(  # noqa: PLR0917
-        self, cfg: Any, s: Settings, guard: RiskGuard, book: PaperBook, broker: Broker, store: Store | None,
-        lot: int, alert: Callable[[dt.datetime, str, str], None],
-    ) -> None:  # fmt: skip
+        self,
+        cfg: Any,
+        s: Settings,
+        guard: RiskGuard,
+        book: PaperBook,
+        broker: Broker,
+        store: Store | None,
+        lot: int,
+        alert: Callable[[dt.datetime, str, str], None],
+    ) -> None:
         self.cfg, self.s, self.guard, self.book, self.broker, self.store = cfg, s, guard, book, broker, store
         self.lot, self.alert = lot, alert
         self.error: str | None = None
@@ -50,9 +57,16 @@ class Supervisor:
 
     # -- entry ---------------------------------------------------------------------------------------
     def open_from(  # noqa: PLR0917
-        self, order: Order, approval: Mapping[str, Any], decision: Mapping[str, Any], setup: Mapping[str, Any],
-        reports: Mapping[str, Mapping[str, Any]], snapshot: Mapping[str, Any], q: Quote, now: dt.datetime,
-    ) -> dict[str, Any] | None:  # fmt: skip
+        self,
+        order: Order,
+        approval: Mapping[str, Any],
+        decision: Mapping[str, Any],
+        setup: Mapping[str, Any],
+        reports: Mapping[str, Mapping[str, Any]],
+        snapshot: Mapping[str, Any],
+        q: Quote,
+        now: dt.datetime,
+    ) -> dict[str, Any] | None:
         """The broker-confirmed fill becomes the managed position with its approved plan."""
         if order.filled <= 0 or order.avg_price is None:
             return None
@@ -65,31 +79,65 @@ class Supervisor:
         spread = 0.0 if q.ask is None or q.bid is None else q.ask - q.bid
         cost_unit = self.guard.costs(entry, entry, order.filled, spread) / max(order.filled, 1)
         trade_id = f"T{now:%Y%m%d-%H%M%S}-{p.get('strategy')}"[:60]
-        m = new_position_state(str(p["side"]), fut, float(mg.get("stop_fut") or p.get("invalidation") or fut),
-                               float(mg.get("t1_pts") or 0), mg.get("t2_pts"), lots, p.get("strategy"),
-                               breakeven_pts(cost_unit, spread, delta), mg.get("backstop_premium"))  # fmt: skip
+        m = new_position_state(
+            str(p["side"]),
+            fut,
+            float(mg.get("stop_fut") or p.get("invalidation") or fut),
+            float(mg.get("t1_pts") or 0),
+            mg.get("t2_pts"),
+            lots,
+            p.get("strategy"),
+            breakeven_pts(cost_unit, spread, delta),
+            mg.get("backstop_premium"),
+        )
         pos = {
-            "trade_id": trade_id, "symbol": order.symbol, "side": p["side"], "strike": p["strike"],
-            "expiry": p.get("expiry"), "lots": lots, "units": order.filled, "lot": self.lot, "entry": entry,
+            "trade_id": trade_id,
+            "symbol": order.symbol,
+            "side": p["side"],
+            "strike": p["strike"],
+            "expiry": p.get("expiry"),
+            "lots": lots,
+            "units": order.filled,
+            "lot": self.lot,
+            "entry": entry,
             "stop": float(approval.get("stop") or p.get("stop_premium") or 0),
             "target": float(approval.get("target") or p.get("target_premium") or 0),
-            "opened": now.isoformat(timespec="seconds"), "strategy": p.get("strategy"),
-            "time_stop_min": p.get("time_stop_min"), "paid_premium": p.get("paid_premium"),
-            "invalidation": p.get("invalidation"), "entry_fut": fut, "thesis": setup.get("thesis") or "",
-            "confidence": float(setup.get("confidence") or 0) / 100, "desks": decision.get("supporting_agents"),
-            "management": mg, "mgmt": m, "approval_id": approval.get("approval_id"),
-            "decision_id": decision.get("decision_id"), "snapshot_id": snapshot.get("id"),
-            "order_id": order.order_id, "order_status": order.status, "thesis_status": "VALID",
-            "last_action": "OPEN", "mark": entry, "unrealized": 0.0, "mae_pts": 0.0, "mfe_pts": 0.0,
-            "reports_at_entry": {a: {"direction": r.get("direction"), "confidence": r.get("confidence")}
-                                 for a, r in reports.items()},
+            "opened": now.isoformat(timespec="seconds"),
+            "strategy": p.get("strategy"),
+            "time_stop_min": p.get("time_stop_min"),
+            "paid_premium": p.get("paid_premium"),
+            "invalidation": p.get("invalidation"),
+            "entry_fut": fut,
+            "thesis": setup.get("thesis") or "",
+            "confidence": float(setup.get("confidence") or 0) / 100,
+            "desks": decision.get("supporting_agents"),
+            "management": mg,
+            "mgmt": m,
+            "approval_id": approval.get("approval_id"),
+            "decision_id": decision.get("decision_id"),
+            "snapshot_id": snapshot.get("id"),
+            "order_id": order.order_id,
+            "order_status": order.status,
+            "thesis_status": "VALID",
+            "last_action": "OPEN",
+            "mark": entry,
+            "unrealized": 0.0,
+            "mae_pts": 0.0,
+            "mfe_pts": 0.0,
+            "reports_at_entry": {
+                a: {"direction": r.get("direction"), "confidence": r.get("confidence")} for a, r in reports.items()
+            },
             "setup_at_entry": {"direction": setup.get("direction"), "confidence": setup.get("confidence")},
-        }  # fmt: skip
+        }
         self.book.open_position(pos)
         self._journal_entry(pos, decision, setup, approval, now)
-        self.alert(now, "ENTRY", f"PAPER BUY {lots}×{int(float(p['strike']))}{p['side']} @ {entry:.2f} "
-                                 f"({order.status}); index stop {pts(m['stop_fut'])}, T1 {pts(m['t1_fut'])}, "
-                                 f"T2 {pts(m['t2_fut'])}")  # fmt: skip
+        self.alert(
+            now,
+            "ENTRY",
+            f"PAPER BUY {lots}×{int(float(p['strike']))}{p['side']} @ {entry:.2f} "
+            f"({order.status}); index stop {pts(m['stop_fut'])}, T1 {pts(m['t1_fut'])}, "
+            f"T2 {pts(m['t2_fut'])}",
+        )
         return pos
 
     # -- every second --------------------------------------------------------------------------------
@@ -113,10 +161,17 @@ class Supervisor:
         if pos is None or view is None:
             return
         if "mgmt" not in pos:  # a position opened before the supervisor existed: give it the plan's rules
-            pos["mgmt"] = new_position_state(str(pos["side"]), float(pos.get("entry_fut") or fut or 0),
-                                             float(pos.get("invalidation") or fut or 0), 30.0, None,
-                                             int(pos["lots"]), pos.get("strategy"), 0.0,
-                                             float(pos["entry"]) * (1 - float(self.cfg.opt.PREMIUM_STOP_PCT)))  # fmt: skip
+            pos["mgmt"] = new_position_state(
+                str(pos["side"]),
+                float(pos.get("entry_fut") or fut or 0),
+                float(pos.get("invalidation") or fut or 0),
+                30.0,
+                None,
+                int(pos["lots"]),
+                pos.get("strategy"),
+                0.0,
+                float(pos["entry"]) * (1 - float(self.cfg.opt.PREMIUM_STOP_PCT)),
+            )
             pos.setdefault("trade_id", f"T{pos['opened']}"[:40])
         m = pos["mgmt"]
         q = quote_for(view, str(pos["side"]), float(pos["strike"]), now)
@@ -135,9 +190,19 @@ class Supervisor:
         if bid is not None and self.guard.daily_breached(self.book, float(pos["unrealized"])):
             act = Action("CLOSE", "DAILY_LOSS_LIMIT")
         else:
-            act = step(m, fut, bid, atr, now, _t(self.cfg.exe.HARD_FLAT_TIME), int(pos["lots"]),
-                       dt.datetime.fromisoformat(str(pos["opened"])), pos.get("time_stop_min"),
-                       pos.get("paid_premium"), pos.get("target"))  # fmt: skip
+            act = step(
+                m,
+                fut,
+                bid,
+                atr,
+                now,
+                _t(self.cfg.exe.HARD_FLAT_TIME),
+                int(pos["lots"]),
+                dt.datetime.fromisoformat(str(pos["opened"])),
+                pos.get("time_stop_min"),
+                pos.get("paid_premium"),
+                pos.get("target"),
+            )
         if pos.get("exit_pending") and act.kind not in ("CLOSE", "PARTIAL_EXIT"):
             act = Action("CLOSE", str(pos["exit_pending"]))  # an exit already decided is finished first
         self.last_action = {"ts": now.isoformat(timespec="seconds"), "kind": act.kind, "reason": act.reason}
@@ -155,12 +220,23 @@ class Supervisor:
         up = 1 if m["side"] == "CE" else -1
         if act.stop_fut is not None and (act.stop_fut - float(m["stop_fut0"])) * up < 0:
             return  # never beyond the original approved risk boundary
-        self.book.log({"ts": now.isoformat(timespec="seconds"), "event": "STOP_MOVED", "stop_fut": act.stop_fut,
-                       "reason": act.reason})  # fmt: skip
+        self.book.log(
+            {
+                "ts": now.isoformat(timespec="seconds"),
+                "event": "STOP_MOVED",
+                "stop_fut": act.stop_fut,
+                "reason": act.reason,
+            }
+        )
         if self.store is not None:
             j = self.store.journal_for(now)
-            j.stop(str(pos["trade_id"]), "PAPER", now, float(act.stop_fut or 0),
-                   f"Stop to Nifty {pts(float(act.stop_fut or 0))} ({act.reason.lower()}).")  # fmt: skip
+            j.stop(
+                str(pos["trade_id"]),
+                "PAPER",
+                now,
+                float(act.stop_fut or 0),
+                f"Stop to Nifty {pts(float(act.stop_fut or 0))} ({act.reason.lower()}).",
+            )
             self.store.position_state(pos, now)
 
     def _sell(self, pos: dict[str, Any], lots: int, reason: str, q: Quote | None, now: dt.datetime) -> None:
@@ -184,45 +260,85 @@ class Supervisor:
         if tag == "T1" and sold < int(pos["lots"]):
             part = self.book.scale_out(now, float(o.avg_price), sold, self.lot, cost)
             pos["realized"] = round(float(pos.get("realized") or 0) + float(part["pnl"]), 2)
-            self.alert(now, "PARTIAL_EXIT", f"PAPER SELL {sold}×{int(float(pos['strike']))}{pos['side']} @ "
-                                            f"{o.avg_price:.2f} (T1); {pos['lots']} lot(s) trail from "
-                                            f"{pts(float(pos['mgmt']['stop_fut']))}")  # fmt: skip
+            self.alert(
+                now,
+                "PARTIAL_EXIT",
+                f"PAPER SELL {sold}×{int(float(pos['strike']))}{pos['side']} @ "
+                f"{o.avg_price:.2f} (T1); {pos['lots']} lot(s) trail from "
+                f"{pts(float(pos['mgmt']['stop_fut']))}",
+            )
             if self.store is not None:
                 self.store.journal_for(now).scale_out(
-                    str(pos["trade_id"]), "PAPER", now, sold, float(o.avg_price),
+                    str(pos["trade_id"]),
+                    "PAPER",
+                    now,
+                    sold,
+                    float(o.avg_price),
                     f"Sold {sold} of {sold + int(pos['lots'])} lots at {inr(float(o.avg_price))} at T1; "
-                    f"stop to breakeven, the rest trails.")  # fmt: skip
+                    f"stop to breakeven, the rest trails.",
+                )
                 self.store.position_state(pos, now)
             return
         total_lots = int(pos.get("mgmt", {}).get("lots0") or pos["lots"])
         trade = self.book.close(now, float(o.avg_price), reason, cost)
         pnl_total = round(float(pos.get("realized") or 0) + float(trade["pnl"]), 2)
-        self.alert(now, "EXIT", f"PAPER SELL {sold}×{int(float(pos['strike']))}{pos['side']} @ {o.avg_price:.2f} "
-                                f"({reason}), trade P&L {inr(pnl_total)}")  # fmt: skip
+        self.alert(
+            now,
+            "EXIT",
+            f"PAPER SELL {sold}×{int(float(pos['strike']))}{pos['side']} @ {o.avg_price:.2f} "
+            f"({reason}), trade P&L {inr(pnl_total)}",
+        )
         if self.store is not None:
             self._journal_exit(pos, trade, reason, pnl_total, total_lots, now)
 
     # -- journal ---------------------------------------------------------------------------------------
-    def _journal_entry(self, pos: Mapping[str, Any], decision: Mapping[str, Any], setup: Mapping[str, Any],
-                       approval: Mapping[str, Any], now: dt.datetime) -> None:  # fmt: skip
+    def _journal_entry(
+        self,
+        pos: Mapping[str, Any],
+        decision: Mapping[str, Any],
+        setup: Mapping[str, Any],
+        approval: Mapping[str, Any],
+        now: dt.datetime,
+    ) -> None:
         if self.store is None:
             return
         m = pos["mgmt"]
         expiry = pos.get("expiry") or now.date().isoformat()
         trade = {
-            "trade_id": pos["trade_id"], "mode": "PAPER", "fill_model": "PAPER_V1", "trade_group_id": pos["trade_id"],
-            "session_date": now.date(), "session_type": "NORMAL", "strategy_id": str(pos.get("strategy")),
-            "strategy_version": 1, "decision_id": str(decision.get("decision_id")), "symbol": pos["symbol"],
-            "option_type": pos["side"], "strike": pos["strike"], "expiry": str(expiry)[:10], "lots": pos["lots"],
-            "lot_size": self.lot, "quantity": pos["units"], "entry_ts": now, "entry_price": pos["entry"],
-            "entry_ref_price": decision.get("plan", {}).get("entry_premium"), "stop_underlying": m["stop_fut"],
-            "stop_premium": pos["stop"], "target_t1": m["t1_fut"], "scale_out_r": None,
+            "trade_id": pos["trade_id"],
+            "mode": "PAPER",
+            "fill_model": "PAPER_V1",
+            "trade_group_id": pos["trade_id"],
+            "session_date": now.date(),
+            "session_type": "NORMAL",
+            "strategy_id": str(pos.get("strategy")),
+            "strategy_version": 1,
+            "decision_id": str(decision.get("decision_id")),
+            "symbol": pos["symbol"],
+            "option_type": pos["side"],
+            "strike": pos["strike"],
+            "expiry": str(expiry)[:10],
+            "lots": pos["lots"],
+            "lot_size": self.lot,
+            "quantity": pos["units"],
+            "entry_ts": now,
+            "entry_price": pos["entry"],
+            "entry_ref_price": decision.get("plan", {}).get("entry_premium"),
+            "stop_underlying": m["stop_fut"],
+            "stop_premium": pos["stop"],
+            "target_t1": m["t1_fut"],
+            "scale_out_r": None,
             "risk_per_lot": round((float(pos["entry"]) - float(pos["stop"])) * self.lot, 2),
-        }  # fmt: skip
-        reasons = {"entry_reason": " ".join(str(x) for x in decision.get("reasoning") or [])[:500] or "orchestrator",
-                   "scores_entry": {"consensus": decision.get("consensus_score"), "setup": dict(setup),
-                                    "approval": {k: approval.get(k) for k in ("approval_id", "lots", "limits")}},
-                   "regime_entry": {"market_bias": decision.get("market_bias")}}  # fmt: skip
+        }
+        reasons = {
+            "entry_reason": " ".join(str(x) for x in decision.get("reasoning") or [])[:500] or "orchestrator",
+            "scores_entry": {
+                "consensus": decision.get("consensus_score"),
+                "setup": dict(setup),
+                "approval": {k: approval.get(k) for k in ("approval_id", "lots", "limits")},
+            },
+            "regime_entry": {"market_bias": decision.get("market_bias")},
+        }
         desc = (
             f"Bought {float(pos['strike']):g} {pos['side']} ×{pos['lots']} at {inr(float(pos['entry']))} "
             f"({pos.get('strategy')}). Index stop {pts(m['stop_fut'])}, T1 {pts(m['t1_fut'])}, T2 {pts(m['t2_fut'])}."
@@ -230,44 +346,88 @@ class Supervisor:
         try:
             j = self.store.journal_for(now)
             j.entry(trade, reasons, desc)
-            j.stop(str(pos["trade_id"]), "PAPER", now, float(m["stop_fut"]),
-                   f"Stop set at Nifty {pts(m['stop_fut'])} (premium backstop {inr(float(m['backstop_premium'] or 0))}).",
-                   first=True)  # fmt: skip
+            j.stop(
+                str(pos["trade_id"]),
+                "PAPER",
+                now,
+                float(m["stop_fut"]),
+                f"Stop set at Nifty {pts(m['stop_fut'])} (premium backstop {inr(float(m['backstop_premium'] or 0))}).",
+                first=True,
+            )
         except Exception:
             log.exception("journal entry")
         self.store.position_state(pos, now)
 
-    def _journal_exit(self, pos: Mapping[str, Any], trade: Mapping[str, Any], reason: str, pnl_total: float,
-                      lots0: int, now: dt.datetime) -> None:  # fmt: skip
+    def _journal_exit(  # noqa: PLR0917
+        self,
+        pos: Mapping[str, Any],
+        trade: Mapping[str, Any],
+        reason: str,
+        pnl_total: float,
+        lots0: int,
+        now: dt.datetime,
+    ) -> None:
         assert self.store is not None
         risk_lot = (float(pos["entry"]) - float(pos["stop"])) * self.lot
         r_mult = round(pnl_total / (risk_lot * max(lots0, 1)), 2) if risk_lot > 0 else None
         try:
             j = self.store.journal_for(now)
-            j.exit(str(pos["trade_id"]), "PAPER", now, int(trade["lots"]), float(trade["exit"]), reason,
-                   {"fees": trade.get("costs"), "gross_pnl": round(pnl_total + float(trade.get("costs") or 0), 2),
-                    "net_pnl": pnl_total, "r_multiple": r_mult},
-                   f"Sold {trade['lots']} lots at {inr(float(trade['exit']))} ({reason}). Trade {inr(pnl_total)}.")  # fmt: skip
+            j.exit(
+                str(pos["trade_id"]),
+                "PAPER",
+                now,
+                int(trade["lots"]),
+                float(trade["exit"]),
+                reason,
+                {
+                    "fees": trade.get("costs"),
+                    "gross_pnl": round(pnl_total + float(trade.get("costs") or 0), 2),
+                    "net_pnl": pnl_total,
+                    "r_multiple": r_mult,
+                },
+                f"Sold {trade['lots']} lots at {inr(float(trade['exit']))} ({reason}). Trade {inr(pnl_total)}.",
+            )
         except Exception:
             log.exception("journal exit")
         self.store.position_state(pos, now, {"closed": now.isoformat(), "reason": reason, "pnl_total": pnl_total})
         held = (now - dt.datetime.fromisoformat(str(pos["opened"]))).total_seconds() / 60
-        self.store.put("trading_memory", {
-            "kind": "TRADE_OUTCOME", "strategy_id": pos.get("strategy"), "source": "position supervisor",
-            "relevance": "HIGH" if pnl_total < 0 else "MEDIUM", "trade_id": pos["trade_id"],
-            "text": (f"{pos.get('strategy')} {pos['side']}: {reason} after {held:.0f} min, {inr(pnl_total)}"
-                     f"{'' if r_mult is None else f' ({r_mult:+.2f}R)'}; MAE {pos.get('mae_pts')} pts, "
-                     f"MFE {pos.get('mfe_pts')} pts"),
-            "body": {"mae_pts": pos.get("mae_pts"), "mfe_pts": pos.get("mfe_pts"), "held_min": round(held, 1)},
-        }, now)  # fmt: skip
+        self.store.put(
+            "trading_memory",
+            {
+                "kind": "TRADE_OUTCOME",
+                "strategy_id": pos.get("strategy"),
+                "source": "position supervisor",
+                "relevance": "HIGH" if pnl_total < 0 else "MEDIUM",
+                "trade_id": pos["trade_id"],
+                "text": (
+                    f"{pos.get('strategy')} {pos['side']}: {reason} after {held:.0f} min, {inr(pnl_total)}"
+                    f"{'' if r_mult is None else f' ({r_mult:+.2f}R)'}; MAE {pos.get('mae_pts')} pts, "
+                    f"MFE {pos.get('mfe_pts')} pts"
+                ),
+                "body": {"mae_pts": pos.get("mae_pts"), "mfe_pts": pos.get("mfe_pts"), "held_min": round(held, 1)},
+            },
+            now,
+        )
         want = "LONG" if pos["side"] == "CE" else "SHORT"
         calls = {**dict(pos.get("reports_at_entry") or {}), "strategies": dict(pos.get("setup_at_entry") or {})}
         for agent, c in calls.items():
             d = c.get("direction")
-            self.store.put("agent_performance", {
-                "trade_id": pos["trade_id"], "agent": agent, "ts": now.isoformat(), "direction": d,
-                "confidence": c.get("confidence"), "trade_side": pos["side"],
-                "agreed": None if d in (None, "NEUTRAL") else d == want, "outcome_r": r_mult, "net_pnl": pnl_total,
-                "mae_pts": pos.get("mae_pts"), "mfe_pts": pos.get("mfe_pts"), "held_min": round(held, 1),
-                "exit_reason": reason,
-            }, now)  # fmt: skip
+            self.store.put(
+                "agent_performance",
+                {
+                    "trade_id": pos["trade_id"],
+                    "agent": agent,
+                    "ts": now.isoformat(),
+                    "direction": d,
+                    "confidence": c.get("confidence"),
+                    "trade_side": pos["side"],
+                    "agreed": None if d in (None, "NEUTRAL") else d == want,
+                    "outcome_r": r_mult,
+                    "net_pnl": pnl_total,
+                    "mae_pts": pos.get("mae_pts"),
+                    "mfe_pts": pos.get("mfe_pts"),
+                    "held_min": round(held, 1),
+                    "exit_reason": reason,
+                },
+                now,
+            )

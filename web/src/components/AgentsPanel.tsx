@@ -58,6 +58,53 @@ interface Trade {
   reason: string;
   closed: string;
 }
+interface Report {
+  direction?: string;
+  confidence?: number;
+  data_quality?: string;
+  status?: string;
+  market_snapshot_id?: string;
+  evidence?: string[];
+}
+interface Orchestrator {
+  market_bias: string;
+  decision_status: string;
+  reports: Record<string, Report>;
+  strategies: {
+    setup_valid: boolean;
+    strategy?: string | null;
+    direction?: string;
+    confidence?: number;
+    thesis?: string;
+    status?: string;
+  } | null;
+  memory: { status: string; items: number; database: boolean | null };
+  decision: {
+    ts: string;
+    decision: string;
+    strategy?: string | null;
+    consensus_score: number;
+    supporting_agents: string[];
+    contradicting_agents: string[];
+    reasoning: string[];
+  } | null;
+  risk: { verdict: string; reason: string; lots?: number } | null;
+  execution: { status: string; reason?: string | null; avg_price?: number | null; filled?: number };
+  position_management: {
+    position: string;
+    state?: string;
+    thesis: string;
+    action: string;
+    exit_condition: string;
+    stop_fut?: number;
+    t1_fut?: number;
+    t2_fut?: number;
+    breakeven?: boolean;
+    t1_done?: boolean;
+  } | null;
+  supervisor_error: string | null;
+  journal: { flushed: number; refused: number; db: boolean; last_error: string | null } | null;
+}
 interface AgentsView {
   ts: string;
   armed: boolean;
@@ -80,6 +127,94 @@ interface AgentsView {
     calls_day: number;
   };
   exec_calls_today: number;
+  trades_entered?: number;
+  max_trades_day?: number;
+  orchestrator?: Orchestrator;
+}
+
+function dirCls(d: string | undefined): string {
+  return d === "LONG" || d?.startsWith("BULL")
+    ? "pos"
+    : d === "SHORT" || d?.startsWith("BEAR")
+      ? "neg"
+      : "muted";
+}
+
+/** The coordinated system at a glance (owner brief 2026-12-12 §5 of the dashboard): bias, decision status,
+ *  each specialist, the setup, memory, risk, execution and the position supervisor. */
+function OrchestratorBox({ o }: { o: Orchestrator }): React.JSX.Element {
+  const pm = o.position_management;
+  const st = o.strategies;
+  return (
+    <div className="ag-orch">
+      <div>
+        Market bias <b className={dirCls(o.market_bias)}>{o.market_bias}</b> ·
+        Decision status <b>{o.decision_status}</b>
+        {o.supervisor_error ? (
+          <span className="neg"> · RECONCILE: {o.supervisor_error}</span>
+        ) : null}
+      </div>
+      <div className="ag-orch-grid">
+        {(["orderbook", "options", "indicators"] as const).map((k) => {
+          const r = o.reports[k];
+          return (
+            <span key={k}>
+              {k}:{" "}
+              <b className={dirCls(r?.direction)}>
+                {r ? `${r.direction ?? "—"} ${String(r.confidence ?? 0)}` : "—"}
+              </b>
+              {r && r.status !== "SUCCESS" ? (
+                <span className="neg"> {r.status}</span>
+              ) : null}
+            </span>
+          );
+        })}
+        <span>
+          strategies:{" "}
+          <b className={st?.setup_valid ? "pos" : "muted"}>
+            {st ? (st.setup_valid ? `SETUP VALID ${st.strategy ?? ""}` : "NO SETUP") : "—"}
+          </b>
+        </span>
+        <span>
+          memory: <b>{o.memory.status}</b>
+        </span>
+        <span>
+          risk: <b>{o.risk ? `${o.risk.verdict} (${o.risk.reason})` : "PENDING"}</b>
+        </span>
+        <span>
+          execution: <b>{o.execution.status}</b>
+        </span>
+      </div>
+      {o.decision ? (
+        <div className="muted">
+          {o.decision.ts.slice(11, 19)} {o.decision.decision}
+          {o.decision.strategy ? ` ${o.decision.strategy}` : ""} · consensus{" "}
+          {o.decision.consensus_score.toFixed(2)} ·{" "}
+          {o.decision.reasoning[o.decision.reasoning.length - 1] ?? ""}
+        </div>
+      ) : null}
+      {pm ? (
+        <div>
+          Position management: <b>{pm.position}</b> · thesis <b>{pm.thesis}</b> ·
+          action <b>{pm.action}</b> · exit condition <b>{pm.exit_condition}</b>
+          <span className="muted">
+            {" "}
+            · index stop {pm.stop_fut?.toFixed(1) ?? "—"}
+            {pm.breakeven ? " (breakeven)" : ""} · T1 {pm.t1_fut?.toFixed(0) ?? "—"}
+            {pm.t1_done ? " ✓" : ""} · T2 {pm.t2_fut?.toFixed(0) ?? "—"} · {pm.state}
+          </span>
+        </div>
+      ) : null}
+      {o.journal ? (
+        <div className="muted">
+          journal → Supabase: {o.journal.flushed} rows
+          {o.journal.refused ? `, ${String(o.journal.refused)} refused` : ""}
+          {o.journal.last_error ? ` · ${o.journal.last_error}` : ""}
+          {!o.journal.db ? " · no database configured" : ""}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 const DESKS = [
@@ -218,8 +353,9 @@ export function AgentsPanel({
           );
         })}
       </div>
+      {a.orchestrator ? <OrchestratorBox o={a.orchestrator} /> : null}
       <div className="ag-decision">
-        <b>Execution</b> {t(d?.ts)}:{" "}
+        <b>Decision</b> {t(d?.ts)}:{" "}
         {d ? (
           <>
             <b>{d.action}</b>
@@ -250,7 +386,8 @@ export function AgentsPanel({
         )}{" "}
         · capital {inr(a.capital)} · day{" "}
         <span className={a.pnl_day >= 0 ? "pos" : "neg"}>{inr(a.pnl_day)}</span>{" "}
-        · trades {a.trades_today.length}
+        · trades {a.trades_entered ?? a.trades_today.length}/
+        {a.max_trades_day ?? 6}
       </div>
       {a.trades_today.slice(-5).map((tr, i) => (
         <div key={i} className="muted">

@@ -519,7 +519,8 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
     model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False, log_path=svc.log_dir)
 
     def fetch(day: dt.date) -> Any:
-        return model.history({"symbol": ticker, "resolution": "1", "date_format": "1",
+        # oi_flag: the futures' open interest per minute (price × OI buildup, engine/opt/buildup.py)
+        return model.history({"symbol": ticker, "resolution": "1", "date_format": "1", "oi_flag": "1",
                               "range_from": day.isoformat(), "range_to": day.isoformat()})  # fmt: skip
 
     svc.candles = CandlePoller(fetch, lambda ns, obj: recorder.json("candles", ns, 0, obj), svc.budget,

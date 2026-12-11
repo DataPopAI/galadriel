@@ -33,18 +33,33 @@ class RiskApprover:
         self.guard = guard
 
     def review(  # noqa: PLR0917
-        self, decision: Mapping[str, Any], setup: Mapping[str, Any], q: Quote | None, book: PaperBook,
-        now: dt.datetime, t_open: dt.time, t_close: dt.time, armed: bool, plan: Mapping[str, Any] | None,
+        self,
+        decision: Mapping[str, Any],
+        setup: Mapping[str, Any],
+        q: Quote | None,
+        book: PaperBook,
+        now: dt.datetime,
+        t_open: dt.time,
+        t_close: dt.time,
+        armed: bool,
+        plan: Mapping[str, Any] | None,
         size_mult: float,
-    ) -> dict[str, Any]:  # fmt: skip
+    ) -> dict[str, Any]:
         p = decision.get("plan") or {}
         req = {
-            "strategy": p.get("strategy"), "side": p.get("side"), "strike": p.get("strike"),
-            "stop_premium": p.get("stop_premium"), "target_premium": p.get("target_premium"),
-            "confidence": float(setup.get("confidence") or 0) / 100, "lots": None,
-        }  # fmt: skip
-        base: dict[str, Any] = {"ts": now.isoformat(timespec="seconds"), "request": req,
-                                "decision_id": decision.get("decision_id")}  # fmt: skip
+            "strategy": p.get("strategy"),
+            "side": p.get("side"),
+            "strike": p.get("strike"),
+            "stop_premium": p.get("stop_premium"),
+            "target_premium": p.get("target_premium"),
+            "confidence": float(setup.get("confidence") or 0) / 100,
+            "lots": None,
+        }
+        base: dict[str, Any] = {
+            "ts": now.isoformat(timespec="seconds"),
+            "request": req,
+            "decision_id": decision.get("decision_id"),
+        }
         try:
             exp = dt.datetime.fromisoformat(str(decision.get("decision_expiry")))
         except ValueError:
@@ -61,10 +76,20 @@ class RiskApprover:
             verdict = "REQUEST_MODIFICATION" if v.reason in MODIFY_REASONS else "REJECT"
             return {**base, "verdict": verdict, "reason": v.reason, "detail": detail}
         return {
-            **base, "verdict": "APPROVE", "reason": "APPROVED", "approval_id": f"A{now:%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}",
+            **base,
+            "verdict": "APPROVE",
+            "reason": "APPROVED",
+            "approval_id": f"A{now:%Y%m%d%H%M%S}-{uuid.uuid4().hex[:8]}",
             "expires": (now + dt.timedelta(seconds=APPROVAL_TTL_SEC)).isoformat(timespec="seconds"),
-            "lots": v.lots, "entry": v.entry, "stop": v.stop, "target": v.target, "detail": detail,
-            "limits": {"daily_loss_room": round(self.guard.rooms(book).daily, 2),
-                       "trades_today": book.entries_today(), "max_trades_day": self.guard.s.max_trades_day,
-                       "max_positions": 1},
-        }  # fmt: skip
+            "lots": v.lots,
+            "entry": v.entry,
+            "stop": v.stop,
+            "target": v.target,
+            "detail": detail,
+            "limits": {
+                "daily_loss_room": round(self.guard.rooms(book).daily, 2),
+                "trades_today": book.entries_today(),
+                "max_trades_day": self.guard.s.max_trades_day,
+                "max_positions": 1,
+            },
+        }

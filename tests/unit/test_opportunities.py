@@ -182,7 +182,8 @@ def test_trap_reversal_scales_out_at_the_first_target_and_trails_the_rest(tr: An
     assert o["fixed_arm"]["status"] == "TARGET"
     assert o["runner_lots"] == lots - lots // 2
     m = o["mgmt"]
-    assert m["be_done"] and m["stop_fut"] == round(25800.0 + m["be_pts"], 2)  # breakeven + costs
+    assert m["be_done"]
+    assert m["stop_fut"] == round(25800.0 + m["be_pts"], 2)
     t.update(at(10, 20), 25900.0, lambda _: 160.0, 10.0)  # +100 pts = 6.7R: trail 1.5 × ATR from the best
     assert m["stop_fut"] == 25885.0
     t.update(at(10, 25), 25884.0, lambda _: 152.0, 10.0)  # through the trail
@@ -209,7 +210,8 @@ def test_breakeven_at_one_r_before_t1(tr: Any) -> None:
     t.on_signals(at(10, 0), V, fresh)
     o = t.items[0]
     t.update(at(10, 2), 25816.0, lambda _: 108.0, 8.0)  # +16 pts ≥ 1R (15)
-    assert o["mgmt"]["be_done"] and o["status"] == "OPEN"
+    assert o["mgmt"]["be_done"]
+    assert o["status"] == "OPEN"
     t.update(at(10, 4), 25800.0, lambda _: 99.5, 8.0)
     assert o["status"] == "BREAKEVEN_STOP"
 

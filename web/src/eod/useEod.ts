@@ -155,6 +155,10 @@ export interface KeyLevel {
   /** The whole area when weaker levels within 20 pts joined this one (the drawn band is the level's own). */
   readonly area_low?: number;
   readonly area_high?: number;
+  /** Confluence zones (engine/ind/sr_zones.py): Strong / Medium / Weak, and the live order-flow confirmation. */
+  readonly strength?: string;
+  readonly label?: string;
+  readonly confirmation?: { orderflow: number; events: readonly string[]; state: string };
 }
 export interface Signal {
   readonly kind: "SIGNAL" | "TAKEN";
@@ -431,6 +435,8 @@ export interface Eod {
   readonly sr?: readonly SrZone[];
   /** The chart's support / resistance (engine/ind/key_levels.py): ≤ 3 a side, strongest first by rank. */
   readonly key_levels?: readonly KeyLevel[];
+  /** The 3 supports + 3 resistances by weighted confluence (owner 2026-12-12): drawn in place of key_levels. */
+  readonly sr_zones?: readonly KeyLevel[];
   /** Low-volume nodes near price (previous day, week composite, today): price tends to move fast through them. */
   readonly fast_zones?: readonly {
     low: number;

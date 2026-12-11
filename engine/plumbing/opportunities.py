@@ -363,9 +363,7 @@ class OpportunityTracker:
                           "costs": fixed["costs"], "pnl_net": round(fixed["gross"] - fixed["costs"], 2),
                           "exit_ts": now.isoformat(timespec="seconds")}  # fmt: skip
         k = scale_lots(lots)
-        o["legs"] = (
-            [{**self._leg(o, k, bid), "ts": now.isoformat(timespec="seconds"), "why": "TARGET1"}] if k else []
-        )
+        o["legs"] = [{**self._leg(o, k, bid), "ts": now.isoformat(timespec="seconds"), "why": "TARGET1"}] if k else []
         o["runner_lots"] = lots - k
         o["first_target_ts"] = now.isoformat(timespec="seconds")
         o["mark"] = round(bid, 2)

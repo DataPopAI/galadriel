@@ -148,7 +148,8 @@ def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
     assert set(rt.desks) == {"orderbook", "indicators", "options"}
     snaps = {a.brief["report"]["market_snapshot_id"] for a in rt.desks.values() if a.brief}
     assert len(snaps) == 1  # every specialist read the same snapshot
-    assert rt.orch.decision is not None and rt.orch.decision["decision"] == "LONG", rt.orch.decision
+    assert rt.orch.decision is not None
+    assert rt.orch.decision["decision"] == "LONG", rt.orch.decision
     rt.tick(NOW)
     pos = rt.book.position
     assert pos is not None, (rt.orch.risk, rt.orch.execution)
@@ -158,7 +159,8 @@ def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
     assert pos["lots"] == 7  # AFFORD (engine/risk/sizing.py): cash binds, ₹6,660 a lot with costs
     assert pos["strategy"] == "sweep_reversal"
     assert pos["mgmt"]["stop_fut"] == 25515.0
-    assert pos["approval_id"] and rt.broker.position(SYM) == 7 * 65
+    assert pos["approval_id"]
+    assert rt.broker.position(SYM) == 7 * 65
     # a premium dip without the index reaching its stop: HOLD (2026-12-07 noise stops)
     rt.view = view(NOW + dt.timedelta(seconds=30), bid=90.0, ask=91.0)  # below the old 5 % / 92.5 premium stops
     rt.tick(NOW + dt.timedelta(seconds=30))
@@ -219,7 +221,9 @@ def test_trade_plan_from_registry() -> None:
     assert p["time_stop_min"] == 25.0
     assert p["reward_risk"] == 1.76
     m = p["management"]
-    assert m["stop_fut"] == 25515.0 and m["t1_pts"] == 30.0 and m["t2_pts"] == 60.0
+    assert m["stop_fut"] == 25515.0
+    assert m["t1_pts"] == 30.0
+    assert m["t2_pts"] == 60.0
     assert m["backstop_premium"] == 65.65  # 101 × (1 − PREMIUM_STOP_PCT 0.35)
     assert trade_plans(view(), reg, CFG, NOW + dt.timedelta(minutes=11)) == []  # the signal is too old
 
@@ -475,7 +479,8 @@ def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) 
     pos = rt.book.position
     assert pos is not None
     m = pos["mgmt"]
-    assert m["t1_done"] and m["be_done"]
+    assert m["t1_done"]
+    assert m["be_done"]
     assert m["stop_fut"] == round(float(m["entry_fut"]) + float(m["be_pts"]), 2)  # breakeven + costs
     assert int(pos["lots"]) == lots - lots // 2
     t2 = t + dt.timedelta(minutes=2)

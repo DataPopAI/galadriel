@@ -56,10 +56,13 @@ def make_snapshot(view: Mapping[str, Any] | None, now: dt.datetime) -> dict[str,
     except ValueError:
         age = None
     return {
-        "id": f"S{now:%Y%m%d-%H%M%S}-{h}", "ts": _iso(now), "data_ts": data_ts or None,
-        "price": None if price is None else float(price), "age_sec": None if age is None else round(age, 1),
+        "id": f"S{now:%Y%m%d-%H%M%S}-{h}",
+        "ts": _iso(now),
+        "data_ts": data_ts or None,
+        "price": None if price is None else float(price),
+        "age_sec": None if age is None else round(age, 1),
         "stale": view is None or age is None or age > SNAPSHOT_MAX_AGE_SEC,
-    }  # fmt: skip
+    }
 
 
 def _strs(x: Any, n: int, k: int = 140) -> list[str]:
@@ -69,9 +72,12 @@ def _strs(x: Any, n: int, k: int = 140) -> list[str]:
 
 
 def envelope(
-    agent: str, brief: Mapping[str, Any], reply: Mapping[str, Any] | None, snapshot: Mapping[str, Any],
+    agent: str,
+    brief: Mapping[str, Any],
+    reply: Mapping[str, Any] | None,
+    snapshot: Mapping[str, Any],
     ttl_sec: float = REPORT_TTL_SEC,
-) -> dict[str, Any]:  # fmt: skip
+) -> dict[str, Any]:
     """The common envelope around a validated brief (agents/briefs.py). Strict: a reply whose optional fields
     have the wrong type or value is FAILED (the brief is then neutral and unusable), never silently repaired."""
     ts = str(brief.get("ts"))
@@ -95,17 +101,24 @@ def envelope(
     elif brief.get("stale"):
         status = "STALE"
     return {
-        "agent": agent, "timestamp": ts, "market_snapshot_id": snapshot.get("id"), "instrument": "NIFTY",
-        "timeframe": "1m/5m", "direction": brief.get("bias") if ok else "NEUTRAL",
+        "agent": agent,
+        "timestamp": ts,
+        "market_snapshot_id": snapshot.get("id"),
+        "instrument": "NIFTY",
+        "timeframe": "1m/5m",
+        "direction": brief.get("bias") if ok else "NEUTRAL",
         "confidence": round(100 * float(brief.get("conviction") or 0)) if ok else 0,
-        "evidence": _strs(r.get("evidence"), 6), "interpretation": str(brief.get("note") or ""),
+        "evidence": _strs(r.get("evidence"), 6),
+        "interpretation": str(brief.get("note") or ""),
         "recommendation": " ".join(str(r.get("recommendation") or "").split())[:160],
         "contradictory_evidence": _strs(r.get("contradictory_evidence"), 5),
         "key_levels": list(brief.get("key_levels") or []),
         "invalidation_conditions": _strs(r.get("invalidation_conditions"), 4),
-        "data_quality": dq if dq in DATA_QUALITY else "LOW", "valid_until": until, "status": status,
+        "data_quality": dq if dq in DATA_QUALITY else "LOW",
+        "valid_until": until,
+        "status": status,
         "errors": errors + ([] if brief.get("valid") else list(brief.get("warnings") or [])[:2]),
-    }  # fmt: skip
+    }
 
 
 def usable(rep: Mapping[str, Any] | None, snapshot_id: str | None, now: dt.datetime) -> str | None:

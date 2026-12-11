@@ -71,15 +71,27 @@ class MemoryStore:
         les = weekend_lessons()
         for x in (les or {}).get("lessons") or []:
             text = x if isinstance(x, str) else (x.get("text") or x.get("lesson") or str(x))
-            items.append({"text": " ".join(str(text).split())[:220], "source": "weekend review",
-                          "date": (les or {}).get("date"), "relevance": "LOW",
-                          "strategy": x.get("strategy") if isinstance(x, Mapping) else None})  # fmt: skip
+            items.append(
+                {
+                    "text": " ".join(str(text).split())[:220],
+                    "source": "weekend review",
+                    "date": (les or {}).get("date"),
+                    "relevance": "LOW",
+                    "strategy": x.get("strategy") if isinstance(x, Mapping) else None,
+                }
+            )
         self.by_strategy = self._strategy_record(today)
         for sid, st in self.by_strategy.items():
-            items.append({"text": f"{sid}: {st['n']} trades in {LOOKBACK_DAYS} sessions, {st['wins']} won, "
-                                  f"net ₹{st['net']:,.0f}; exits {st['exits']}",
-                          "source": "signals (SIM / replay / PAPER outcomes)", "date": st["last"],
-                          "relevance": "LOW", "strategy": sid})  # fmt: skip
+            items.append(
+                {
+                    "text": f"{sid}: {st['n']} trades in {LOOKBACK_DAYS} sessions, {st['wins']} won, "
+                    f"net ₹{st['net']:,.0f}; exits {st['exits']}",
+                    "source": "signals (SIM / replay / PAPER outcomes)",
+                    "date": st["last"],
+                    "relevance": "LOW",
+                    "strategy": sid,
+                }
+            )
         items.extend(self._db_rows())
         self.items = items
 
@@ -128,13 +140,21 @@ class MemoryStore:
         for (r,) in rules:
             if not any(x["text"] == r for x in self.rules):
                 self.rules.append({"text": str(r), "source": "trading_rules", "date": None, "relevance": "RULE"})
-        return [{"text": str(t), "source": f"trading_memory ({s})", "date": None if d is None else d.isoformat(),
-                 "relevance": str(rv or "LOW"), "strategy": sid} for t, s, d, sid, rv in mem]  # fmt: skip
+        return [
+            {
+                "text": str(t),
+                "source": f"trading_memory ({s})",
+                "date": None if d is None else d.isoformat(),
+                "relevance": str(rv or "LOW"),
+                "strategy": sid,
+            }
+            for t, s, d, sid, rv in mem
+        ]
 
     # -- on demand -----------------------------------------------------------------------------------
     def context_for(
         self, plans: Sequence[Mapping[str, Any]], today_state: Mapping[str, Any] | None = None
-    ) -> dict[str, Any]:  # fmt: skip
+    ) -> dict[str, Any]:
         sids = {str(p.get("strategy")) for p in plans}
         sides = {str(p.get("side")) for p in plans}
         ranked = []
@@ -149,8 +169,11 @@ class MemoryStore:
         ranked.sort(key=lambda x: order.get(str(x["relevance"]), 3))
         rec = {s: self.by_strategy[s] for s in sids if s in self.by_strategy}
         return {
-            "rules": self.rules, "relevant": [{k: v for k, v in x.items() if v is not None} for x in ranked[:MAX_ITEMS]],
-            "strategy_record": rec, "today": dict(today_state or {}),
-            "loaded": self.loaded_at is not None, "database": self.db_ok,
+            "rules": self.rules,
+            "relevant": [{k: v for k, v in x.items() if v is not None} for x in ranked[:MAX_ITEMS]],
+            "strategy_record": rec,
+            "today": dict(today_state or {}),
+            "loaded": self.loaded_at is not None,
+            "database": self.db_ok,
             "note": "context only: live evidence outranks memory",
-        }  # fmt: skip
+        }

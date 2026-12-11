@@ -748,7 +748,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const s1 = eod.vwap_curve?.sigma ?? [];
     return bars.map((b) => (b.last1m >= 0 ? (s1[b.last1m] ?? null) : null));
   }, [bars, eod.vwap_curve]);
-  const keyLv = showSr ? (eod.key_levels ?? []) : [];
+  const keyLv = showSr
+    ? eod.sr_zones && eod.sr_zones.length > 0
+      ? eod.sr_zones
+      : (eod.key_levels ?? [])
+    : [];
   const showBubbles = bubOn;
   const tIndex = useMemo(() => {
     const m = new Map<string, number>();
@@ -1360,6 +1364,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       {z.price.toLocaleString("en-IN", {
                         maximumFractionDigits: 0,
                       })}{" "}
+                      {z.strength ? `· ${z.strength} confluence ` : ""}
+                      {z.confirmation && z.confirmation.state !== "UNTESTED"
+                        ? `· ${z.confirmation.state} `
+                        : ""}
                       · {z.sources.slice(0, 3).join(" + ")}
                       {z.sources.length > 3
                         ? ` +${String(z.sources.length - 3)} more`
