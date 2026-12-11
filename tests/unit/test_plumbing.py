@@ -546,6 +546,16 @@ def test_gateway_login_redirects_with_state_and_refuses_forged_callbacks(
     bad = client.get("/fyers/callback", params={"auth_code": "x", "state": "forged", "s": "ok"})
     assert bad.status_code == 400
     assert "refused" in bad.text
+    # a real sign-in returns to the dashboard itself (owner 2026-12-12: no blank page after the PIN)
+    import gateway.app as ga
+
+    st = ga._states.issue()
+    monkeypatch.setattr(ga, "exchange_auth_code", lambda *a: (_ for _ in ()).throw(ga.AuthError("nope")))
+    r = client.get("/fyers/callback", params={"auth_code": "x", "state": st, "s": "ok"}, follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (303, "/?fyers=exchange_failed")
+    st = ga._states.issue()
+    r = client.get("/fyers/callback", params={"state": st, "s": "fail"}, follow_redirects=False)
+    assert r.headers["location"] == "/?fyers=no_code"
     health = client.get("/health").json()
     assert health == {"status": "ok", "fyers_token_today": False}
     assert json.loads(json.dumps(health))  # plain JSON, nothing secret

@@ -1,0 +1,628 @@
+import { useEffect, useState } from "react";
+import type { Eod, KeyLevel } from "../eod/useEod";
+
+/**
+ * The coordinated trading system (owner 2026-12-12): every step of the latest architecture on one page —
+ * market bias and decision status, the three specialists' reports on one snapshot, memory, the Strategies
+ * agent's setup, the central decision (stages), risk approval, execution, the position supervisor (index stop,
+ * breakeven, T1 / T2, trail, or the straddle's two legs), the plans on the table (with the hedged straddle's
+ * conditions), price × OI buildup, the 3 + 3 S/R zones, the permanent rules, and the whole-system replays of
+ * the last recorded sessions. Polls /api/agents and /api/replays; reads the S/R zones from the live view.
+ */
+
+/** The fields this page reads, declared so they read as plain properties; anything else stays reachable. */
+type Field =
+  | "action"
+  | "at_level"
+  | "bias"
+  | "blocked"
+  | "breakeven"
+  | "capital_split"
+  | "class"
+  | "condition"
+  | "conditions"
+  | "confidence"
+  | "consensus_score"
+  | "contradicting_agents"
+  | "contradictory_evidence"
+  | "data_quality"
+  | "date"
+  | "decision"
+  | "direction"
+  | "entry"
+  | "entry_premium"
+  | "evidence"
+  | "exit_condition"
+  | "exit_premium"
+  | "flushed"
+  | "indicators"
+  | "invalidation_conditions"
+  | "lean"
+  | "legs"
+  | "lots"
+  | "ltp_change"
+  | "mae_pts"
+  | "mandatory_conditions"
+  | "mark"
+  | "market_snapshot_id"
+  | "met"
+  | "mfe_pts"
+  | "neutral_agents"
+  | "note"
+  | "oi_change"
+  | "oi_change_pct"
+  | "options"
+  | "orderbook"
+  | "pnl"
+  | "position"
+  | "price_change"
+  | "quality"
+  | "reading"
+  | "reason"
+  | "reasoning"
+  | "refused"
+  | "relevance"
+  | "reward_risk"
+  | "setup_valid"
+  | "side"
+  | "source"
+  | "state"
+  | "status"
+  | "stop_fut"
+  | "stop_fut0"
+  | "stop_premium"
+  | "strategy"
+  | "strike"
+  | "structure"
+  | "supporting_agents"
+  | "t1_done"
+  | "t1_fut"
+  | "t2_fut"
+  | "target_premium"
+  | "text"
+  | "thesis"
+  | "top"
+  | "trail_k"
+  | "ts"
+  | "type"
+  | "units"
+  | "unrealized"
+  | "verdict";
+type Obj = Partial<Record<Field, unknown>> & Record<string, unknown>;
+
+interface Orch {
+  market_bias: string;
+  decision_status: string;
+  reports: Partial<Record<"orderbook" | "options" | "indicators", Obj>>;
+  strategies: Obj | null;
+  memory: {
+    status: string;
+    items: number;
+    database: boolean | null;
+    curated?: Obj[] | null;
+  };
+  decision: Obj | null;
+  risk: Obj | null;
+  execution: Obj;
+  position_management: Obj | null;
+  plans?: Obj[];
+  buildup?: { futures?: Obj | null; chain?: Obj | null } | null;
+  recent_decisions?: Obj[];
+  rules?: string[] | null;
+  supervisor_error: string | null;
+  journal: Obj | null;
+  cycles_today?: number;
+}
+interface AgentsView {
+  ts: string;
+  armed: boolean;
+  rung: string;
+  capital: number;
+  pnl_day: number;
+  trades_entered?: number;
+  max_trades_day?: number;
+  orchestrator?: Orch;
+}
+interface Replay {
+  day: string;
+  session_type?: string;
+  commit?: string;
+  ran_at?: string;
+  agents: {
+    trades: number;
+    wins: number;
+    pnl_net: number;
+    decisions: Record<string, number>;
+    no_trade_reasons: Record<string, number>;
+    list: Obj[];
+  };
+  code_sim: { opportunities?: number; wins?: number; pnl_net?: number };
+  model_calls?: number;
+  cost_usd?: number;
+}
+
+function s(x: unknown): string {
+  if (x === null || x === undefined) return "—";
+  if (typeof x === "number")
+    return Number.isInteger(x) ? String(x) : x.toFixed(2);
+  if (typeof x === "string") return x;
+  if (typeof x === "boolean") return x ? "yes" : "no";
+  return JSON.stringify(x);
+}
+function inr(v: unknown): string {
+  return typeof v === "number"
+    ? `₹${Math.round(v).toLocaleString("en-IN")}`
+    : "—";
+}
+function cls(d: unknown): string {
+  const t = typeof d === "string" ? d : "";
+  return t === "LONG" ||
+    t.startsWith("BULL") ||
+    t === "APPROVE" ||
+    t === "FILLED"
+    ? "pos"
+    : t === "SHORT" || t.startsWith("BEAR") || t === "REJECT"
+      ? "neg"
+      : "";
+}
+function list(x: unknown): string[] {
+  return Array.isArray(x)
+    ? x.map((v) => (typeof v === "string" ? v : JSON.stringify(v)))
+    : [];
+}
+
+function usePoll(url: string, every: number): unknown {
+  const [v, setV] = useState<unknown>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = async (): Promise<void> => {
+      try {
+        const r = await fetch(url, {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (r.ok && alive) setV(await r.json());
+      } catch {
+        /* next poll */
+      }
+    };
+    void load();
+    const id = setInterval(() => void load(), every);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [url, every]);
+  return v;
+}
+
+function Card({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <div className="card sys-card">
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Report({
+  name,
+  r,
+}: {
+  name: string;
+  r: Obj | undefined;
+}): React.JSX.Element {
+  return (
+    <Card title={name}>
+      {r ? (
+        <>
+          <div>
+            <b className={cls(r.direction)}>{s(r.direction)}</b>{" "}
+            {s(r.confidence)} · quality {s(r.data_quality)} ·{" "}
+            <span className={r.status === "SUCCESS" ? "" : "neg"}>
+              {s(r.status)}
+            </span>
+          </div>
+          <div className="muted">snapshot {s(r.market_snapshot_id)}</div>
+          {list(r.evidence).map((e, i) => (
+            <div key={`e${String(i)}`}>• {e}</div>
+          ))}
+          {list(r.contradictory_evidence).map((e, i) => (
+            <div key={`c${String(i)}`} className="neg">
+              ✕ {e}
+            </div>
+          ))}
+          {list(r.invalidation_conditions).map((e, i) => (
+            <div key={`i${String(i)}`} className="muted">
+              invalid if: {e}
+            </div>
+          ))}
+        </>
+      ) : (
+        <div className="muted">
+          no report yet (trading stopped or outside market hours)
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Zones({ zones }: { zones: readonly KeyLevel[] }): React.JSX.Element {
+  const sorted = [...zones].sort((a, b) => b.price - a.price);
+  return (
+    <table className="sys-table">
+      <thead>
+        <tr>
+          <th>Zone</th>
+          <th>Price</th>
+          <th>Strength</th>
+          <th>Score</th>
+          <th>Live confirmation</th>
+          <th>Sources</th>
+        </tr>
+      </thead>
+      <tbody>
+        {sorted.map((z) => (
+          <tr
+            key={`${z.role}${String(z.rank)}`}
+            className={z.role === "RESISTANCE" ? "neg" : "pos"}
+          >
+            <td>
+              {z.label ??
+                `${z.role === "RESISTANCE" ? "R" : "S"}${String(z.rank)}`}
+            </td>
+            <td>
+              {z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+            </td>
+            <td>{z.strength ?? "—"}</td>
+            <td>{z.score.toFixed(2)}</td>
+            <td>
+              {z.confirmation?.state ?? "—"}
+              {z.confirmation && z.confirmation.events.length > 0
+                ? ` · ${z.confirmation.events.join("; ")}`
+                : ""}
+            </td>
+            <td className="muted">{z.sources.slice(0, 5).join(", ")}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
+  const ag =
+    (usePoll("/api/agents", 3000) as { agents: AgentsView | null } | null)
+      ?.agents ?? null;
+  const rp =
+    (usePoll("/api/replays", 60000) as { replays: Replay[] } | null)?.replays ??
+    [];
+  const o = ag?.orchestrator;
+  const pm = o?.position_management;
+  const dec = o?.decision;
+  const st = o?.strategies;
+  const fb = o?.buildup?.futures;
+  const cb = o?.buildup?.chain;
+  return (
+    <div className="sys">
+      <div className="sys-head card">
+        Market bias{" "}
+        <b className={cls(o?.market_bias)}>{o?.market_bias ?? "—"}</b> ·
+        Decision status <b>{o?.decision_status ?? "—"}</b> · Trading{" "}
+        <b>{ag ? (ag.armed ? "ARMED (START)" : "STOPPED") : "—"}</b> · trades{" "}
+        {ag?.trades_entered ?? 0}/{ag?.max_trades_day ?? 6} · capital{" "}
+        {inr(ag?.capital)} · day{" "}
+        <span className={(ag?.pnl_day ?? 0) >= 0 ? "pos" : "neg"}>
+          {inr(ag?.pnl_day)}
+        </span>
+        {o?.supervisor_error ? (
+          <span className="neg"> · RECONCILE: {o.supervisor_error}</span>
+        ) : null}
+        <div className="muted">
+          Data, charts and the code&apos;s analysis run whenever Fyers is signed
+          in; START arms trading, STOP halts it and closes every open position
+          for the day.
+        </div>
+      </div>
+      <div className="sys-grid">
+        <Report name="Orderbook agent" r={o?.reports.orderbook} />
+        <Report name="Options agent" r={o?.reports.options} />
+        <Report name="Indicators agent" r={o?.reports.indicators} />
+        <Card title="Memory agent (context, no vote)">
+          <div>
+            <b>{o?.memory.status ?? "—"}</b> · {o?.memory.items ?? 0} items ·
+            database{" "}
+            {o?.memory.database === null || o?.memory.database === undefined
+              ? "—"
+              : o.memory.database
+                ? "ok"
+                : "unreachable"}
+          </div>
+          {(o?.memory.curated ?? []).map((c, i) => (
+            <div key={i}>
+              • {s(c.text)}{" "}
+              <span className="muted">
+                ({s(c.source)}, {s(c.date)}, {s(c.relevance)})
+              </span>
+            </div>
+          ))}
+        </Card>
+        <Card title="Strategies agent (setup)">
+          {st ? (
+            <>
+              <div>
+                <b className={st.setup_valid ? "pos" : ""}>
+                  {st.setup_valid ? "SETUP VALID" : "NO SETUP"}
+                </b>{" "}
+                {s(st.strategy)} · {s(st.direction)} · confidence{" "}
+                {s(st.confidence)} · quality {s(st.quality)}
+              </div>
+              <div>{s(st.thesis)}</div>
+              {(Array.isArray(st.mandatory_conditions)
+                ? (st.mandatory_conditions as Obj[])
+                : []
+              ).map((c, i) => (
+                <div key={i} className={c.met ? "pos" : "neg"}>
+                  {c.met ? "✓" : "✕"} {s(c.condition)}
+                </div>
+              ))}
+              {list(st.contradictory_evidence).map((e, i) => (
+                <div key={`x${String(i)}`} className="neg">
+                  ✕ {e}
+                </div>
+              ))}
+            </>
+          ) : (
+            <div className="muted">no setup evaluated yet</div>
+          )}
+        </Card>
+        <Card title="Central decision engine">
+          {dec ? (
+            <>
+              <div>
+                <b className={cls(dec.decision)}>{s(dec.decision)}</b>{" "}
+                {s(dec.strategy)} · consensus {s(dec.consensus_score)} ·{" "}
+                {s(dec.ts).slice(11, 19)}
+              </div>
+              <div className="muted">
+                supporting {list(dec.supporting_agents).join(", ") || "—"} ·
+                against {list(dec.contradicting_agents).join(", ") || "—"} ·
+                neutral {list(dec.neutral_agents).join(", ") || "—"}
+              </div>
+              {list(dec.reasoning).map((r, i) => (
+                <div key={i}>{r}</div>
+              ))}
+            </>
+          ) : (
+            <div className="muted">no decision yet</div>
+          )}
+        </Card>
+        <Card title="Risk approval → Execution">
+          <div>
+            Risk{" "}
+            <b className={cls(o?.risk?.verdict)}>
+              {s(o?.risk?.verdict ?? "PENDING")}
+            </b>{" "}
+            {s(o?.risk?.reason)}
+            {o?.risk?.lots ? ` · ${s(o.risk.lots)} lots` : ""}
+          </div>
+          <div>
+            Execution{" "}
+            <b className={cls(o?.execution.status)}>
+              {s(o?.execution.status ?? "IDLE")}
+            </b>{" "}
+            {o?.execution.reason ? s(o.execution.reason) : ""}
+          </div>
+          <div className="muted">
+            journal → Supabase: {s(o?.journal?.flushed)} rows
+            {o?.journal?.refused ? `, ${s(o.journal.refused)} refused` : ""}
+          </div>
+        </Card>
+        <Card title="Position supervisor">
+          {pm ? (
+            <>
+              <div>
+                <b>{s(pm.position)}</b> · thesis <b>{s(pm.thesis)}</b> · action{" "}
+                <b>{s(pm.action)}</b> · exit condition{" "}
+                <b>{s(pm.exit_condition)}</b>
+              </div>
+              <div className="muted">
+                entry {s(pm.entry)} · mark {s(pm.mark)} ·{" "}
+                <span
+                  className={cls(
+                    (pm.unrealized as number) >= 0 ? "LONG" : "SHORT",
+                  )}
+                >
+                  {inr(pm.unrealized)}
+                </span>{" "}
+                · {s(pm.state)}
+              </div>
+              {pm.structure ? (
+                <div>
+                  stop {s(pm.stop_premium)} · target {s(pm.target_premium)} ·
+                  breakeven {s(pm.breakeven)} · legs{" "}
+                  {(Array.isArray(pm.legs) ? (pm.legs as Obj[]) : [])
+                    .map((l) => `${s(l.side)} ${s(l.entry)}×${s(l.units)}`)
+                    .join(" + ")}{" "}
+                  · capital split {s(pm.capital_split)}
+                </div>
+              ) : (
+                <div>
+                  index stop {s(pm.stop_fut)} (initial {s(pm.stop_fut0)})
+                  {pm.breakeven ? " · breakeven" : ""} · T1 {s(pm.t1_fut)}
+                  {pm.t1_done ? " ✓" : ""} · T2 {s(pm.t2_fut)}
+                  {pm.trail_k ? ` · trail ${s(pm.trail_k)}×ATR` : ""} · MAE{" "}
+                  {s(pm.mae_pts)} / MFE {s(pm.mfe_pts)} pts
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="muted">flat</div>
+          )}
+        </Card>
+      </div>
+      <div className="card sys-card">
+        <h3>Plans on the table (code) — incl. the hedged straddle</h3>
+        <table className="sys-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Side</th>
+              <th>Strike</th>
+              <th>Premium</th>
+              <th>R:R</th>
+              <th>At / catalyst</th>
+              <th>Blocked by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(o?.plans ?? []).map((p, i) => (
+              <tr key={i}>
+                <td>{s(p.strategy)}</td>
+                <td>{s(p.side)}</td>
+                <td>{s(p.strike)}</td>
+                <td>{s(p.entry_premium)}</td>
+                <td>{s(p.reward_risk)}</td>
+                <td>{s(p.at_level)}</td>
+                <td className={p.blocked ? "neg" : "pos"}>
+                  {p.blocked ? s(p.blocked) : "—"}
+                  {p.conditions ? (
+                    <span className="muted">
+                      {" "}
+                      ·{" "}
+                      {Object.entries(p.conditions as Obj)
+                        .map(([k, v]) => `${k} ${v ? "✓" : "✕"}`)
+                        .join(" ")}
+                    </span>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="sys-grid">
+        <Card title="Price × OI buildup (inferred)">
+          <div>
+            Futures:{" "}
+            {fb && fb.status !== "NO_OI"
+              ? ["15m", "60m", "day"]
+                  .map((k) => {
+                    const w = fb[k] as Obj | undefined;
+                    return w
+                      ? `${k} ${s(w.class)} (${s(w.price_change)} pts, OI ${s(w.oi_change_pct)} %)`
+                      : "";
+                  })
+                  .filter(Boolean)
+                  .join(" · ")
+              : s(fb?.note ?? "no futures OI yet")}
+          </div>
+          <div>
+            Option chain: <b className={cls(cb?.bias)}>{s(cb?.bias)}</b> lean{" "}
+            {s(cb?.lean)}
+          </div>
+          {(Array.isArray(cb?.top) ? (cb.top as Obj[]) : []).map((l, i) => (
+            <div key={i} className="muted">
+              {s(l.strike)} {s(l.type)}: {s(l.reading)} (ΔOI {s(l.oi_change)},
+              LTP {s(l.ltp_change)})
+            </div>
+          ))}
+        </Card>
+        <Card title="Recent decisions">
+          {(o?.recent_decisions ?? []).length === 0 ? (
+            <div className="muted">none yet today</div>
+          ) : null}
+          {[...(o?.recent_decisions ?? [])].reverse().map((d, i) => (
+            <div key={i}>
+              {s(d.ts).slice(11, 19)}{" "}
+              <b className={cls(d.decision)}>{s(d.decision)}</b> {s(d.strategy)}{" "}
+              · consensus {s(d.consensus_score)}
+            </div>
+          ))}
+        </Card>
+        <Card title="Permanent trading rules">
+          {(o?.rules ?? []).map((r, i) => (
+            <div key={i}>• {r}</div>
+          ))}
+        </Card>
+      </div>
+      <div className="card sys-card">
+        <h3>Support & resistance — 3 + 3 confluence zones</h3>
+        {eod?.sr_zones && eod.sr_zones.length > 0 ? (
+          <Zones zones={eod.sr_zones} />
+        ) : (
+          <div className="muted">no zones yet</div>
+        )}
+      </div>
+      <div className="card sys-card">
+        <h3>
+          Whole-system replays of the last recorded sessions (latest
+          architecture, real models, PAPER)
+        </h3>
+        <table className="sys-table">
+          <thead>
+            <tr>
+              <th>Session</th>
+              <th>Agents: trades / won</th>
+              <th>Agents net</th>
+              <th>Decisions</th>
+              <th>Top NO_TRADE reasons</th>
+              <th>Code-only SIM</th>
+              <th>Model calls / cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rp.map((r) => (
+              <tr key={r.day}>
+                <td>
+                  {r.day} {r.session_type === "EXPIRY" ? "(expiry)" : ""}
+                  <div className="muted">
+                    {r.commit} · {s(r.ran_at).slice(0, 16)}
+                  </div>
+                </td>
+                <td>
+                  {r.agents.trades} / {r.agents.wins}
+                  {r.agents.list.map((t, i) => (
+                    <div key={i} className="muted">
+                      {s(t.ts).slice(11, 16)} {s(t.strategy)} {s(t.side)}{" "}
+                      {s(t.strike)} ×{s(t.lots)} {s(t.entry_premium)}→
+                      {s(t.exit_premium)} {s(t.status)} {inr(t.pnl)}
+                    </div>
+                  ))}
+                </td>
+                <td className={r.agents.pnl_net >= 0 ? "pos" : "neg"}>
+                  {inr(r.agents.pnl_net)}
+                </td>
+                <td>
+                  {Object.entries(r.agents.decisions)
+                    .map(([k, v]) => `${k} ${String(v)}`)
+                    .join(" · ")}
+                </td>
+                <td className="muted">
+                  {Object.entries(r.agents.no_trade_reasons)
+                    .slice(0, 4)
+                    .map(([k, v]) => `${k} (${String(v)})`)
+                    .join(" | ")}
+                </td>
+                <td>
+                  {s(r.code_sim.opportunities)} trades, {s(r.code_sim.wins)}{" "}
+                  won, {inr(r.code_sim.pnl_net)}
+                </td>
+                <td>
+                  {s(r.model_calls)} / ${s(r.cost_usd)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {rp.length === 0 ? <div className="muted">no replays yet</div> : null}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,160 @@
+"""Replay a recorded session through the WHOLE coordinated system (owner 2026-12-12 02:49: "tests run using the
+latest architecture for the last 4 trading sessions").
+
+    sudo -u galadriel bash -lc 'cd ~/galadriel && set -a && . /etc/galadriel/env && set +a && \
+        GALADRIEL_STATE_DIR=/tmp/ar-<day> .venv/bin/python -m tools.agents_replay <YYYY-MM-DD> <out_dir>'
+
+The recording is fed to the live view in data-time order; at each strategy candidate and every
+``PERIODIC_SEC`` (``POSITION_SEC`` while a position is open) of DATA time the view is built and the agents
+runtime runs exactly as live: the orchestrator (memory, the three specialists on one snapshot, the Strategies
+agent — REAL model calls —, the central decision engine), risk approval, the PAPER broker, the position
+supervisor. Trading is armed (as if START was pressed at the open); the book starts at risk.PAPER_CAPITAL.
+Nothing is written to the database (no journal store) and the live services' state is untouched (run it with a
+temporary GALADRIEL_STATE_DIR).
+
+Writes to ``out_dir``: ``<day>.json`` — the day's summary (the agents' trades, decisions by outcome, the
+NO_TRADE reasons, the code-only SIM tracker on the same day, model calls and cost) — and ``<day>.signals.json``
+— the agents' trades as REPLAY trade tags for the chart.
+"""
+
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from agents.llm import CostMeter, LlmGate, client_from_env
+from agents.risk import PaperBook
+from agents.runner import AgentRuntime, agents_dir
+from agents.settings import Settings
+from engine.plumbing.clock import IST
+from engine.plumbing.live_view import LiveView, _hours, _meta, _static
+from engine.plumbing.opportunities import taken_trades
+from engine.plumbing.paths import recordings_dir
+from engine.plumbing.recorder import Tail
+from shared.config import startup
+
+log = logging.getLogger("galadriel.agents_replay")
+
+PERIODIC_SEC = 60.0  # flat: the agents look at the market this often (their own timers decide model calls)
+POSITION_SEC = 5.0  # in a position: the supervisor's view this often (live: every second)
+BUDGET_USD = 15.0
+
+
+def _commit() -> str:
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                              check=False, cwd=Path(__file__).resolve().parents[1]).stdout.strip()  # fmt: skip
+    except OSError:
+        return ""
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
+    day = dt.date.fromisoformat(sys.argv[1])
+    out_dir = Path(sys.argv[2])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg = startup()
+    session = recordings_dir() / day.isoformat()
+    meta = _meta(list(Tail(session / "data.galrec").poll()))
+    if meta is None:
+        print(f"no recording for {day}")
+        return 1
+    t_open, t_close = _hours(meta)
+    from engine.plumbing.ob_archive import session_type_for  # noqa: PLC0415
+
+    exp = (meta.get("options") or {}).get("expiry")
+    stype = session_type_for(day, [dt.date.fromisoformat(str(exp))] if exp else [])
+    lv = LiveView(cfg, session, meta, _static(cfg, day, t_open, t_close, stype))
+    s = Settings.from_env()
+    d = agents_dir()
+    gate = LlmGate(client_from_env(s.base_url, s.timeout_sec, s.retries_on_timeout),
+                   CostMeter(d / "ai_spend.json", BUDGET_USD, BUDGET_USD * 2), d / "llm_calls.jsonl")  # fmt: skip
+    book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
+    rt = AgentRuntime(cfg, s, gate, book)
+    rt.armed = True
+    state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
+                             "reasons": collections.Counter(), "seen": set()}  # fmt: skip
+    feed = lv._feed
+    t_wall = time.monotonic()
+
+    def step(ns: int) -> None:
+        now = dt.datetime.fromtimestamp(ns / 1e9, IST)
+        if not (t_open <= now.time() <= t_close):
+            return
+        rt.view = lv.payload(now, 0.0, lv.health(now))
+        rt.think(now)
+        rt.tick(now)
+        dec = rt.orch.decision
+        if dec is not None and dec.get("decision_id") not in state["seen"]:
+            state["seen"].add(dec.get("decision_id"))
+            state["decisions"][dec["decision"]] += 1
+            if dec["decision"] == "NO_TRADE":
+                why = next((str(x)[:70] for x in dec.get("reasoning") or [] if str(x).startswith("stage")), "?")
+                state["reasons"][why] += 1
+        state["steps"] += 1
+
+    def hooked(stream: str, rec: Any, ns: int) -> None:
+        feed(stream, rec, ns)
+        cs = (lv.strat or {}).get("candidates") or []
+        n = (len(cs), cs[-1].get("ts") if cs else None)  # the list is capped: the newest candidate marks a new one
+        gap = POSITION_SEC if rt.book.position is not None else PERIODIC_SEC
+        if state["next"] is None:
+            state["next"] = ns
+        if ns >= state["next"] or n != state["cands"]:
+            state["cands"] = n
+            state["next"] = ns + int(gap * 1e9)
+            try:
+                step(ns)
+            except Exception:  # one bad step is logged, the replay goes on
+                log.exception("agents step failed at %s", ns)
+
+    lv._feed = hooked  # type: ignore[method-assign]
+    lv.drain()
+    end = dt.datetime.combine(day, t_close, IST) + dt.timedelta(minutes=1)
+    rt.view = lv.payload(end, 0.0, lv.health(end))
+    rt.tick(end)  # the hard flat closes anything left
+    trades = taken_trades(day.isoformat())
+    for t in trades:
+        t.update(kind="SIGNAL", source="REPLAY", architecture="orchestrator",
+                 dir="BUY" if t.get("side") == "CE" else "SELL" if t.get("side") == "PE" else "STRADDLE",
+                 pnl_net=t.get("pnl"), lot=65)  # fmt: skip
+    calls = [json.loads(x) for x in (d / "llm_calls.jsonl").read_text().splitlines()] if (
+        d / "llm_calls.jsonl").exists() else []  # fmt: skip
+    closed = [t for t in trades if t.get("status") not in (None, "OPEN")]
+    sim = lv.opps.summary()
+    summary = {
+        "day": day.isoformat(), "session_type": stype, "commit": _commit(),
+        "ran_at": dt.datetime.now(IST).isoformat(timespec="seconds"),
+        "wall_min": round((time.monotonic() - t_wall) / 60, 1), "steps": state["steps"],
+        "agents": {
+            "trades": len(trades), "wins": sum(1 for t in closed if float(t.get("pnl") or 0) > 0),
+            "pnl_net": round(sum(float(t.get("pnl") or 0) for t in closed), 2),
+            "capital_end": round(float(book.st["capital"]), 2),
+            "decisions": dict(state["decisions"]), "no_trade_reasons": dict(state["reasons"].most_common(8)),
+            "list": [{k: t.get(k) for k in ("ts", "side", "strike", "strategy", "lots", "entry_premium",
+                                             "exit_premium", "status", "exit_ts", "pnl")} for t in trades],
+        },
+        "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),
+                     "pnl_net": sim.get("pnl_net")},
+        "model_calls": len([c for c in calls if c.get("in") is not None]),
+        "model_errors": len([c for c in calls if c.get("error")]),
+        "cost_usd": round(sum(float(c.get("usd") or 0) for c in calls), 3),
+    }  # fmt: skip
+    (out_dir / f"{day}.json").write_text(json.dumps(summary, indent=1, default=str))
+    (out_dir / f"{day}.signals.json").write_text(json.dumps(trades, default=str))
+    os.chmod(out_dir / f"{day}.json", 0o644)
+    os.chmod(out_dir / f"{day}.signals.json", 0o644)
+    print(json.dumps({k: summary[k] for k in ("day", "agents", "code_sim", "cost_usd", "wall_min")}, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

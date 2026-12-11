@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -84,3 +85,21 @@ def test_asgi_server_has_a_websocket_implementation() -> None:
     import importlib.util
 
     assert importlib.util.find_spec("websockets") is not None or importlib.util.find_spec("wsproto") is not None
+
+
+def test_replays_endpoint_lists_newest_four_days_and_login_keeps_the_query(client: TestClient, tmp_path: Path) -> None:
+    r = client.get("/?fyers=signed_in", follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/login?next=/%3Ffyers%3Dsigned_in"  # the Fyers outcome survives the login
+    assert client.get("/api/replays").status_code == 401
+    code = auth.totp_now("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", time.time())
+    assert client.post("/api/login", json={"password": "a very long password!", "totp": code}).status_code == 200
+    assert client.get("/api/replays").json() == {"replays": []}
+    d = tmp_path / "replays"
+    d.mkdir()
+    for day in ("2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"):
+        (d / f"{day}.json").write_text(json.dumps({"day": day}))
+        (d / f"{day}.signals.json").write_text("[]")
+    (d / "2026-12-09.json").write_text("{broken")
+    days = [x["day"] for x in client.get("/api/replays").json()["replays"]]
+    assert days == ["2026-12-08", "2026-12-07", "2026-12-04", "2026-12-03"]  # newest four; the broken one skipped

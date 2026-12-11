@@ -9,11 +9,13 @@ import { ItDeskPage } from "./pages/ItDeskPage";
 import { OptionsEod } from "./pages/EodPages";
 import { JournalPage } from "./pages/JournalPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SystemPage } from "./pages/SystemPage";
 import { useEod } from "./eod/useEod";
 
-/** UI_SPEC §0: six pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
+/** UI_SPEC §0: seven pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
 const PAGES = [
   { path: "/", label: "Dashboard", icon: "◧" },
+  { path: "/system", label: "Trading System", icon: "⎔" },
   { path: "/options", label: "Options", icon: "⛓" },
   { path: "/journal", label: "Trading Journal", icon: "☰" },
   { path: "/auth", label: "Authentication", icon: "⚿" },
@@ -41,9 +43,44 @@ function usePath(): [string, (p: string) => void] {
   ];
 }
 
+/** After the Fyers PIN the callback returns here with ?fyers=<outcome> (owner 2026-12-12: no blank page). */
+const FYERS_OUTCOME: Record<string, [string, string]> = {
+  signed_in: [
+    "ok",
+    "Signed in to Fyers. Today's token is stored: recording, charts and analysis start within a minute. Trading itself still needs START.",
+  ],
+  exchange_failed: [
+    "bad",
+    "Fyers sign-in failed while exchanging the code. Open Authentication and sign in again.",
+  ],
+  no_code: [
+    "bad",
+    "Fyers did not return an authorisation code. Open Authentication and sign in again.",
+  ],
+};
+
+function useFyersOutcome(): [[string, string] | null, () => void] {
+  const [msg, setMsg] = useState<[string, string] | null>(() => {
+    const k = new URLSearchParams(location.search).get("fyers");
+    return k ? (FYERS_OUTCOME[k] ?? null) : null;
+  });
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has("fyers")) {
+      history.replaceState(null, "", location.pathname); // the outcome is shown once, not kept in the URL
+    }
+  }, []);
+  return [
+    msg,
+    () => {
+      setMsg(null);
+    },
+  ];
+}
+
 function navDot(label: string, f: Frame | null): string | null {
   if (label === "Authentication") return f?.fyers.connected ? null : "red";
-  if (label === "IT Desk") return f && (f.engine?.critical?.length ?? 0) > 0 ? "red" : null;
+  if (label === "IT Desk")
+    return f && (f.engine?.critical?.length ?? 0) > 0 ? "red" : null;
   return null;
 }
 
@@ -52,10 +89,13 @@ export function App(): React.JSX.Element {
   const { eod, error: eodError } = useEod();
   const [path, go] = usePath();
   const [collapsed, setCollapsed] = useState(false);
+  const [fyersMsg, clearFyers] = useFyersOutcome();
 
   useEffect(() => {
     // the heartbeat lives in a worker so rendering can never starve it
-    const w = new Worker(new URL("./heartbeat.worker.ts", import.meta.url), { type: "module" });
+    const w = new Worker(new URL("./heartbeat.worker.ts", import.meta.url), {
+      type: "module",
+    });
     return () => {
       w.terminate();
     };
@@ -71,6 +111,9 @@ export function App(): React.JSX.Element {
       break;
     case "/options":
       page = <OptionsEod eod={eod} error={eodError} />;
+      break;
+    case "/system":
+      page = <SystemPage eod={eod} />;
       break;
     case "/journal":
       page = <JournalPage />;
@@ -108,7 +151,9 @@ export function App(): React.JSX.Element {
             >
               <span className="icon">{p.icon}</span>
               <span className="label">{p.label}</span>
-              {dot ? <span className={`dot ${dot}`} title="needs attention" /> : null}
+              {dot ? (
+                <span className={`dot ${dot}`} title="needs attention" />
+              ) : null}
             </a>
           );
         })}
@@ -116,6 +161,14 @@ export function App(): React.JSX.Element {
       <main>
         <TopBar frame={frame} connected={connected} />
         <CriticalBanner frame={frame} connected={connected} />
+        {fyersMsg ? (
+          <div className={`fyers-banner ${fyersMsg[0]}`} role="status">
+            {fyersMsg[1]}{" "}
+            <button onClick={clearFyers} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        ) : null}
         {/* the dashboard stays mounted on every tab (owner 2026-12-06): its chart keeps zoom, timeframe,
             layers and drawings instead of resetting when the owner browses elsewhere */}
         <section className="page" hidden={page !== null}>

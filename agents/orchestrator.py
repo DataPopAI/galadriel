@@ -169,14 +169,12 @@ class Orchestrator:
         if self.day != now.date():
             self.day, self.cycles_day = now.date(), 0
             self.seen_plans = set()
-        if not (armed or self.s.briefs_when_stopped):
-            self.status = "STOPPED"
-            return
+        stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
             self.status = "MARKET_CLOSED"
             return
         failed = {d for d, h in health.items() if not h.get("ok", True)}
-        for d in failed & set(self.desks):
+        for d in failed & set(self.desks) if not stopped else set():
             self.desks[d].data_failed(now, str(health[d].get("reason") or "input not updating"))
         if view is None:
             self.status = "NO_MARKET_DATA"
@@ -207,6 +205,11 @@ class Orchestrator:
             "futures": view.get("fut_buildup"),
             "chain": chain_buildup(o.get("rows") or [], (o.get("desk") or {}).get("atm_strike")),
         }
+        if stopped:
+            # owner 2026-12-12: without START (or after STOP) the data and the code's analysis keep running —
+            # plans, buildup, S/R, memory — but no model is called and nothing is traded
+            self.status = "STOPPED"
+            return
         live = [p for p in plans if not p.get("blocked")]
         mem_ctx = self.memory.context_for(
             live or plans,
@@ -578,6 +581,7 @@ class Orchestrator:
             "plans": self.last_plans,
             "buildup": self.last_buildup,
             "recent_decisions": self.recent[-12:],
+            "rules": [r["text"] for r in self.memory.rules] or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

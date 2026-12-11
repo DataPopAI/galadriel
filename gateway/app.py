@@ -29,6 +29,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import psycopg
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
@@ -272,7 +273,8 @@ Sign in</button>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();const d=new FormData(e.target);
 const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({password:d.get('password'),totp:d.get('totp')})});
-if(r.ok){location.href=new URLSearchParams(location.search).get('next')||'/'}
+if(r.ok){const n=new URLSearchParams(location.search).get('next')||'/';
+location.href=(n.startsWith('/')&&!n.startsWith('//'))?n:'/'}
 else{document.getElementById('m').textContent=(await r.json()).error||'Sign-in failed'}};
 </script>"""
 
@@ -581,6 +583,27 @@ async def api_proposal_decide(pid: int, request: Request) -> Response:
     return JSONResponse({"ok": True, "proposal": r, "note": f"#{pid} {r['status']} — in force from the next plan"})
 
 
+@app.get("/api/replays")
+def api_replays(request: Request) -> Response:
+    """The newest whole-system replays of recorded sessions (tools/agents_replay.py summaries in
+    ``replays/``): the agents' trades and decisions per day, beside the code-only simulation."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+
+    out: list[Any] = []
+    days = sorted((p for p in (state_dir() / "replays").glob("20*.json") if not p.name.endswith(".signals.json")),
+                  reverse=True)  # fmt: skip
+    for p in days:
+        if len(out) == 4:
+            break
+        try:
+            out.append(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            continue
+    return JSONResponse({"replays": out}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/agents")
 def api_agents(request: Request) -> Response:
     """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk
@@ -769,16 +792,19 @@ def fyers_login(request: Request) -> RedirectResponse:
     return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
 
-@app.get("/fyers/callback")
+@app.get("/fyers/callback", response_model=None)
 def fyers_callback(
     auth_code: str = Query(default=""), state: str = Query(default=""), s: str = Query(default="")
-) -> HTMLResponse:
+) -> Response:
+    """Fyers sends the browser here after the PIN. Success goes straight back to the dashboard (owner
+    2026-12-12: the plain confirmation page read as a blank page); the dashboard shows the outcome. A forged or
+    expired state is still refused here (400), never redirected."""
     if not _states.consume(state):
         return _page(
             "Sign-in refused", "This sign-in link was not started here or has expired. Open /fyers/login again.", 400
         )
     if s != "ok" or not auth_code:
-        return _page("Sign-in failed", "Fyers did not return an authorisation code.", 400)
+        return _to_dashboard("no_code")
     try:
         rec = exchange_auth_code(
             _env("FYERS_APP_ID"),
@@ -789,12 +815,14 @@ def fyers_callback(
         )
         TokenStore(token_path(), _env("DASHBOARD_LOGIN_SECRET")).save(rec)
     except AuthError as exc:
-        return _page("Sign-in failed", str(exc), 502)
-    return _page(
-        "Signed in to Fyers",
-        f"Today's token is stored ({rec.issued_date_ist}). "
-        "The recorder picks it up within a minute. You can close this tab.",
-    )
+        log.warning("Fyers sign-in failed: %s", exc)
+        return _to_dashboard("exchange_failed")
+    return _to_dashboard("signed_in")
+
+
+def _to_dashboard(outcome: str) -> RedirectResponse:
+    """303 to the dashboard with a short outcome code (never a token or a message from Fyers in the URL)."""
+    return RedirectResponse(f"/?fyers={outcome}", status_code=303, headers={"Cache-Control": "no-store"})
 
 
 # --- the web app ---------------------------------------------------------------------------------
@@ -804,7 +832,9 @@ def fyers_callback(
 def web(path: str, request: Request) -> Response:
     """The built dashboard (``web/dist``). Behind the login; any unknown path is the SPA entry."""
     if _login_configured() and not _authed(request):
-        return RedirectResponse(f"/login?next=/{path}", status_code=302, headers={"Cache-Control": "no-store"})
+        target = f"/{path}" + (f"?{request.url.query}" if request.url.query else "")  # keeps ?fyers=… after login
+        return RedirectResponse(f"/login?next={quote(target, safe='/')}", status_code=302,
+                                headers={"Cache-Control": "no-store"})  # fmt: skip
     if not WEB_DIST.is_dir():
         return _page("Galadriel", "The web app is not built yet (npm run build in web/).", 503)
     f = (WEB_DIST / path).resolve()
