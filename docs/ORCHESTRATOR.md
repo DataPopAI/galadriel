@@ -105,7 +105,7 @@ Medium ≥ 0.35 / Weak. Structural part recomputed on each closed bar (prices st
 a zone's confirmation, never its price. Shown on the chart (S1–S3, R1–R3) and given to the Orderbook,
 Options and Strategies agents.
 
-## 6. Not built (honest list; see §8 of the status at the bottom)
+## 6. Not built (honest list; also §10)
 
 * LIVE broker path (Fyers orders, broker-side SL orders, real reconciliation): LIVE stays locked; the
   Broker interface has a PAPER implementation only.
@@ -132,7 +132,7 @@ Options and Strategies agents.
 | S/R confluence zones 3 + 3 with order-flow confirmation (absorption, replenishment, fakeout, exhaustion) | engine/ind/sr_zones.py, live view, chart, dashboard | built |
 | Futures + option-chain price × OI buildup | engine/opt/buildup.py, candle poll oi_flag, Options agent facts | built |
 | Dashboard: market bias, decision status, each desk, setup, memory, risk, execution, position management, journal | web/src/components/AgentsPanel.tsx, Dashboard.tsx | built |
-| Tests: protocol, consensus, contradictions, hysteresis, risk verdicts, duplicate orders, partial fills, stop handling, lifecycle, premature-exit prevention, reconciliation, journal to a real Postgres | tests/unit/test_orchestrator.py, tests/unit/test_agents.py, tests/unit/test_opportunities.py, tests/db/test_migrations.py | 973 unit + 44 DB passing |
+| Tests: protocol, consensus, contradictions, hysteresis, risk verdicts, duplicate orders, partial fills, stop handling, lifecycle, premature-exit prevention, reconciliation, journal to a real Postgres | tests/unit/test_orchestrator.py, tests/unit/test_agents.py, tests/unit/test_opportunities.py, tests/db/test_migrations.py | 972 unit + 44 DB (incl. migration 0020 and the full journal chain on Postgres 16) passing |
 
 ## 8. How the agents communicate now
 
