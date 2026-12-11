@@ -25,10 +25,11 @@ from agents.broker import Broker, Order, reconcile
 from agents.risk import PaperBook, Quote, RiskGuard, quote_for
 from agents.settings import Settings
 from agents.store import Store
+from agents.straddle import step_structure
 from engine.exe.journal import inr, pts
 from engine.strat.position_rules import Action, breakeven_pts, new_position_state, step
 
-__all__ = ["Supervisor"]
+__all__ = ["Supervisor", "open_structure", "sell_structure", "tick_structure"]
 
 log = logging.getLogger("galadriel.agents.supervisor")
 
@@ -149,7 +150,13 @@ class Supervisor:
                 self.alert(now, "RECONCILE", f"position mismatch: {bad} — no new entries")
             self.error = bad
             held = self.broker.positions()
-            if pos is not None:
+            if pos is not None and pos.get("legs"):
+                for lg in pos["legs"]:
+                    lg["units"] = held.get(str(lg["symbol"]), 0)
+                if not any(int(lg["units"]) for lg in pos["legs"]):
+                    self.book.close(now, float(pos.get("mark") or pos["entry"]), "RECONCILED_FLAT", 0.0)
+                    return
+            elif pos is not None:
                 pos["units"] = held.get(str(pos["symbol"]), 0)
                 pos["lots"] = int(pos["units"]) // self.lot
                 if pos["units"] <= 0:  # the broker holds nothing: the position is gone; record it closed
@@ -159,6 +166,10 @@ class Supervisor:
             self.error = None
         pos = self.book.position
         if pos is None or view is None:
+            return
+        if pos.get("structure"):
+            tick_structure(self, pos, now, view)
+            self.book.save()
             return
         if "mgmt" not in pos:  # a position opened before the supervisor existed: give it the plan's rules
             pos["mgmt"] = new_position_state(
@@ -431,3 +442,227 @@ class Supervisor:
                 },
                 now,
             )
+
+
+# -- two-leg (straddle) positions: opened from two confirmed fills, managed on the pair's combined bid
+#    (agents/straddle.py ``step_structure``), closed leg by leg through the broker
+
+
+def _leg_quotes(view: Mapping[str, Any], pos: Mapping[str, Any], now: dt.datetime) -> dict[str, Quote | None]:
+    return {str(lg["side"]): quote_for(view, str(lg["side"]), float(lg["strike"]), now) for lg in pos["legs"]}
+
+
+def open_structure(  # noqa: PLR0917
+    sup: Supervisor,
+    orders: Mapping[str, Order],
+    approval: Mapping[str, Any],
+    decision: Mapping[str, Any],
+    setup: Mapping[str, Any],
+    snapshot: Mapping[str, Any],
+    quotes: Mapping[str, Quote],
+    now: dt.datetime,
+) -> dict[str, Any] | None:
+    """Both legs confirmed with the same units become one managed structure."""
+    units = min(o.filled for o in orders.values())
+    if units <= 0:
+        return None
+    p = decision.get("plan") or {}
+    mg = dict(p.get("management") or {})
+    legs = []
+    for side in ("CE", "PE"):
+        o = orders[side]
+        legs.append(
+            {
+                "side": side,
+                "strike": p["strike"],
+                "symbol": o.symbol,
+                "units": units,
+                "entry": float(o.avg_price or 0),
+                "order_id": o.order_id,
+            }
+        )
+    entry = sum(float(lg["entry"]) for lg in legs)
+    cost_unit = sum(sup.guard.costs(float(lg["entry"]), float(lg["entry"]), units, 0.0) for lg in legs) / max(
+        units, 1
+    ) + sum(max(0.0, (q.ask or 0) - (q.bid or 0)) for q in quotes.values())
+    lots = units // sup.lot
+    stop = entry * (1 - float(mg.get("sl_frac") or 0.2))
+    trade_id = f"T{now:%Y%m%d-%H%M%S}-straddle"
+    m = {
+        "entry": round(entry, 2),
+        "stop": round(stop, 2),
+        "stop0": round(stop, 2),
+        "best": round(entry, 2),
+        "tp_frac": mg.get("tp_frac", 0.3),
+        "be_frac": mg.get("be_frac", 0.15),
+        "trail_frac": mg.get("trail_frac", 0.1),
+        "time_stop_min": mg.get("time_stop_min", 30),
+        "paid_frac": mg.get("paid_frac", 0.1),
+        "cost_unit": round(cost_unit, 2),
+        "be_done": False,
+        "state": "OPEN",
+    }
+    pos = {
+        "trade_id": trade_id,
+        "structure": "STRADDLE",
+        "legs": legs,
+        "side": "BOTH",
+        "strike": p["strike"],
+        "symbol": "+".join(str(lg["symbol"]) for lg in legs),
+        "expiry": p.get("expiry"),
+        "lots": lots,
+        "units": units,
+        "lot": sup.lot,
+        "entry": round(entry, 2),
+        "stop": round(stop, 2),
+        "target": round(entry * (1 + float(m["tp_frac"])), 2),
+        "opened": now.isoformat(timespec="seconds"),
+        "strategy": p.get("strategy"),
+        "time_stop_min": m["time_stop_min"],
+        "entry_fut": snapshot.get("price"),
+        "thesis": setup.get("thesis") or "",
+        "confidence": float(setup.get("confidence") or 0) / 100,
+        "management": mg,
+        "smgmt": m,
+        "approval_id": approval.get("approval_id"),
+        "decision_id": decision.get("decision_id"),
+        "snapshot_id": snapshot.get("id"),
+        "thesis_status": "VALID",
+        "last_action": "OPEN",
+        "mark": entry,
+        "unrealized": 0.0,
+        "capital_split": (approval.get("detail") or {}).get("capital_split"),
+    }
+    sup.book.open_position(pos)
+    sup.alert(
+        now,
+        "ENTRY",
+        f"PAPER BUY STRADDLE {lots}×{int(float(p['strike']))} CE+PE @ {entry:.2f} "
+        f"(CE {legs[0]['entry']:.2f} + PE {legs[1]['entry']:.2f}); stop {stop:.2f}, "
+        f"target {pos['target']:.2f}",
+    )
+    if sup.store is not None:
+        for lg in legs:
+            try:
+                sup.store.journal_for(now).entry(
+                    {
+                        "trade_id": f"{trade_id}-{lg['side']}",
+                        "mode": "PAPER",
+                        "fill_model": "PAPER_V1",
+                        "trade_group_id": trade_id,
+                        "session_date": now.date(),
+                        "session_type": "NORMAL",
+                        "strategy_id": str(p.get("strategy")),
+                        "strategy_version": 1,
+                        "decision_id": str(decision.get("decision_id")),
+                        "symbol": lg["symbol"],
+                        "option_type": lg["side"],
+                        "strike": lg["strike"],
+                        "expiry": str(p.get("expiry") or now.date().isoformat())[:10],
+                        "lots": lots,
+                        "lot_size": sup.lot,
+                        "quantity": units,
+                        "entry_ts": now,
+                        "entry_price": lg["entry"],
+                        "stop_premium": None,
+                        "target_t1": None,
+                    },
+                    {
+                        "entry_reason": "long straddle (two legs, one structure)",
+                        "scores_entry": {"setup": dict(setup), "approval": approval.get("approval_id")},
+                        "regime_entry": {"market_bias": decision.get("market_bias")},
+                    },
+                    f"Bought {float(lg['strike']):g} {lg['side']} ×{lots} at {inr(float(lg['entry']))} (straddle leg).",
+                )
+            except Exception:
+                log.exception("journal straddle entry")
+        sup.store.position_state({**pos, "side": None, "mgmt": {"state": "OPEN"}}, now)
+    return pos
+
+
+def tick_structure(self: Supervisor, pos: dict[str, Any], now: dt.datetime, view: Mapping[str, Any]) -> None:
+    qs = _leg_quotes(view, pos, now)
+    m = pos["smgmt"]
+    bids = [
+        q.bid if q is not None and q.age_sec is not None and q.age_sec <= self.s.quote_max_age_sec else None
+        for q in qs.values()
+    ]
+    comb = None if any(b is None for b in bids) else float(sum(b for b in bids if b is not None))
+    if comb is not None:
+        pos["mark"] = round(comb, 2)
+        pos["unrealized"] = round((comb - float(pos["entry"])) * int(pos["units"]), 2)
+    if comb is not None and self.guard.daily_breached(self.book, float(pos["unrealized"])):
+        act, why = "CLOSE", "DAILY_LOSS_LIMIT"
+    else:
+        act, why = step_structure(
+            m, comb, now, _t(self.cfg.exe.HARD_FLAT_TIME), dt.datetime.fromisoformat(str(pos["opened"]))
+        )
+    if pos.get("exit_pending"):
+        act, why = "CLOSE", str(pos["exit_pending"])
+    self.last_action = {"ts": now.isoformat(timespec="seconds"), "kind": act, "reason": why}
+    pos["last_action"] = act
+    if act == "PROTECT":
+        pos["stop"] = m["stop"]
+        m["state"] = "PROTECTING"
+        self.book.log(
+            {"ts": now.isoformat(timespec="seconds"), "event": "STOP_MOVED", "stop": m["stop"], "reason": why}
+        )
+    elif act == "CLOSE":
+        sell_structure(self, pos, why, qs, now)
+    elif m.get("state") == "OPEN":
+        m["state"] = "HOLDING"
+
+
+def sell_structure(
+    self: Supervisor, pos: dict[str, Any], reason: str, qs: Mapping[str, Quote | None], now: dt.datetime
+) -> None:
+    """Sell every leg still held; the position closes when both are out (an exit refused for one leg stays
+    EXIT_PENDING for that leg and is retried every second)."""
+    for lg in pos["legs"]:
+        if int(lg.get("units") or 0) <= 0:
+            continue
+        q = qs.get(str(lg["side"]))
+        key = f"{pos['trade_id']}:EXIT:{lg['side']}:{self.exit_attempts}"
+        o = self.broker.place(key, str(lg["symbol"]), "SELL", int(lg["units"]), self.lot, q, now)
+        if o.filled > 0 and o.avg_price is not None:
+            lg["exit"] = float(o.avg_price)
+            lg["sold"] = int(lg.get("sold") or 0) + o.filled
+            lg["units"] = int(lg["units"]) - o.filled
+        else:
+            self.exit_attempts += 1
+    if any(int(lg.get("units") or 0) > 0 for lg in pos["legs"]):
+        pos["exit_pending"] = reason
+        pos["smgmt"]["state"] = "EXIT_PENDING"
+        if self.exit_attempts in (1, 10, 60):
+            self.alert(now, "EXIT_PENDING", f"{reason}: a straddle leg could not be sold yet; retrying every second")
+        return
+    self.exit_attempts = 0
+    exit_px = sum(float(lg.get("exit") or 0) for lg in pos["legs"])
+    units = int(pos["units"])
+    cost = sum(self.guard.costs(float(lg["entry"]), float(lg.get("exit") or 0), units, 0.0) for lg in pos["legs"])
+    pos["units"] = units  # book.close uses the per-leg units and the combined prices
+    trade = self.book.close(now, exit_px, reason, cost)
+    self.alert(
+        now, "EXIT", f"PAPER SELL STRADDLE {pos['lots']}× @ {exit_px:.2f} ({reason}), P&L {inr(float(trade['pnl']))}"
+    )
+    if self.store is not None:
+        for lg in pos["legs"]:
+            try:
+                gross = (float(lg.get("exit") or 0) - float(lg["entry"])) * units
+                self.store.journal_for(now).exit(
+                    f"{pos['trade_id']}-{lg['side']}",
+                    "PAPER",
+                    now,
+                    int(pos["lots"]),
+                    float(lg.get("exit") or 0),
+                    reason,
+                    {"gross_pnl": round(gross, 2)},
+                    f"Sold the {lg['side']} leg at {inr(float(lg.get('exit') or 0))} ({reason}).",
+                )
+            except Exception:
+                log.exception("journal straddle exit")
+        self.store.position_state(
+            {**pos, "side": None, "mgmt": {"state": "CLOSED"}},
+            now,
+            {"closed": now.isoformat(), "reason": reason, "pnl_total": trade["pnl"]},
+        )

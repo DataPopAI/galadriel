@@ -30,9 +30,10 @@ import logging
 import queue
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any
 
-from agents.approval import RiskApprover
+from agents.approval import RiskApprover, review_structure
 from agents.broker import Broker
 from agents.decision import SPECIALISTS, MarketBias, decide, specialist_score
 from agents.desks import DeskAgent
@@ -43,9 +44,13 @@ from agents.protocol import make_snapshot
 from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.settings import Settings
 from agents.store import Store
+from agents.straddle import STRATEGY_ID as STRADDLE_ID
+from agents.straddle import straddle_plan
 from agents.strategist import MemoryAgent, StrategiesAgent
-from agents.supervisor import Supervisor
+from agents.supervisor import Supervisor, open_structure
+from engine.opt.buildup import chain_buildup
 from engine.risk.regime import regime_size_mult
+from engine.strat.arbitration import market_read
 
 __all__ = ["Orchestrator"]
 
@@ -91,6 +96,8 @@ class Orchestrator:
         self.cycles_day: int = 0
         self.day: dt.date | None = None
         self.recent: list[dict[str, Any]] = []
+        self.last_plans: list[dict[str, Any]] = []
+        self.last_buildup: dict[str, Any] | None = None
         pos = book.position
         if pos is not None and not broker.positions():  # deploy with a position open: the ledger adopts it
             adopt = getattr(broker, "adopt", None)
@@ -176,7 +183,30 @@ class Orchestrator:
             return
         self.memory.preload(now.date())
         snap = make_snapshot(view, now)
-        plans = trade_plans(view, self.reg, self.cfg, now)
+        plans = self._plans(view, now)
+        self.last_plans = [
+            {
+                k: p.get(k)
+                for k in (
+                    "strategy",
+                    "side",
+                    "strike",
+                    "blocked",
+                    "archetype",
+                    "at_level",
+                    "entry_premium",
+                    "reward_risk",
+                    "conditions",
+                    "signal_ts",
+                )
+            }
+            for p in plans
+        ][-12:]
+        o = view.get("options") or {}
+        self.last_buildup = {
+            "futures": view.get("fut_buildup"),
+            "chain": chain_buildup(o.get("rows") or [], (o.get("desk") or {}).get("atm_strike")),
+        }
         live = [p for p in plans if not p.get("blocked")]
         mem_ctx = self.memory.context_for(
             live or plans,
@@ -254,12 +284,102 @@ class Orchestrator:
         ][-20:]
         if self.store is not None:
             self.store.decision(dec, now)
-        if dec["decision"] in ("LONG", "SHORT"):
+        if dec["decision"] in ("LONG", "SHORT", "STRADDLE"):
             self.status = "PENDING_RISK_APPROVAL"
             self.queue.put({"decision": dec, "setup": setup, "reports": dict(self.reports), "snapshot": snap})
         else:
             self.status = "NO_TRADE"
             self._proposal(dec, setup, snap, None, None, None, now)
+
+    def _plans(self, view: Mapping[str, Any], now: dt.datetime) -> list[dict[str, Any]]:
+        """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment."""
+        plans = trade_plans(view, self.reg, self.cfg, now)
+        fut = view.get("orderbook", {}).get("last_price") if isinstance(view.get("orderbook"), Mapping) else None
+        sp = straddle_plan(view, self.cfg, now, market_read(view, None if fut is None else float(fut)))
+        return [*plans, sp] if sp is not None else plans
+
+    def _execute_structure(  # noqa: PLR0917
+        self,
+        dec: Mapping[str, Any],
+        setup: Mapping[str, Any],
+        snap: Mapping[str, Any],
+        now: dt.datetime,
+        view: Mapping[str, Any],
+        armed: bool,
+        t_open: dt.time,
+        t_close: dt.time,
+    ) -> None:
+        """Risk approval and the two orders of a straddle. Both legs get the same units: a partly filled leg is
+        matched by selling the other's excess; a leg that does not fill at all unwinds the other at once."""
+        p = dec.get("plan") or {}
+        k = float(p.get("strike") or 0)
+        qce, qpe = quote_for(view, "CE", k, now), quote_for(view, "PE", k, now)
+        plan_now = next((x for x in self._plans(view, now) if x.get("strategy") == STRADDLE_ID), None)
+        risk = review_structure(
+            self.approver,
+            dec,
+            setup,
+            qce,
+            qpe,
+            self.book,
+            now,
+            t_open,
+            t_close,
+            armed and not self.supervisor.error,
+            plan_now,
+            regime_size_mult(view),
+        )
+        self.risk = risk
+        if risk["verdict"] != "APPROVE" or qce is None or qpe is None:
+            self.status = "RISK_" + str(risk["verdict"])
+            self.execution = {"status": "NOT_SENT", "reason": risk.get("reason")}
+            self._proposal(dec, setup, snap, risk, self.execution, None, now)
+            return
+        if dt.datetime.fromisoformat(str(risk["expires"])) < now or self.book.position is not None:
+            self.execution = {"status": "NOT_SENT", "reason": "APPROVAL_EXPIRED_OR_STATE_CHANGED"}
+            self._proposal(dec, setup, snap, risk, self.execution, None, now)
+            return
+        aid, units = str(risk["approval_id"]), int(risk["lots"]) * self.lot
+        orders = {
+            side: self.broker.place(f"{aid}:{side}", q.symbol, "BUY", units, self.lot, q, now)
+            for side, q in (("CE", qce), ("PE", qpe))
+        }
+        quotes = {"CE": qce, "PE": qpe}
+        lo = min(o.filled for o in orders.values())
+        for side, o in orders.items():
+            extra = o.filled - lo
+            if extra > 0:  # match the legs: sell the excess (or the whole leg when the other did not fill)
+                back = self.broker.place(f"{aid}:{side}:BALANCE", o.symbol, "SELL", extra, self.lot, quotes[side], now)
+                if back.filled < extra:
+                    self.alert(now, "RECONCILE", f"straddle {side} excess {extra} units not sold back ({back.reason})")
+        self.execution = {
+            "status": "FILLED" if lo == units else "PARTIALLY_FILLED" if lo > 0 else "LEG_FAILED_UNWOUND",
+            "legs": {
+                s_: {
+                    "order_id": o.order_id,
+                    "status": o.status,
+                    "filled": o.filled,
+                    "avg_price": o.avg_price,
+                    "reason": o.reason,
+                }
+                for s_, o in orders.items()
+            },
+        }
+        pos = None
+        if lo > 0 and not any(o.duplicate for o in orders.values()):
+            matched = {s_: replace(o, filled=lo) for s_, o in orders.items()}
+            pos = open_structure(
+                self.supervisor,
+                matched,
+                risk,
+                dec,
+                setup,
+                snap,
+                {s_: q for s_, q in quotes.items() if q is not None},
+                now,
+            )
+        self.status = "EXECUTED" if pos is not None else "EXECUTION_" + str(self.execution["status"])
+        self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
     # == B. position management + approved entries (code loop, every second) ========================
     def tick(  # noqa: PLR0917
@@ -294,6 +414,9 @@ class Orchestrator:
         if view is None:
             self.risk = {"verdict": "REJECT", "reason": "NO_MARKET_DATA"}
             self._proposal(dec, setup, snap, self.risk, None, None, now)
+            return
+        if dec.get("decision") == "STRADDLE":
+            self._execute_structure(dec, setup, snap, now, view, armed, t_open, t_close)
             return
         plan_now = next(
             (x for x in trade_plans(view, self.reg, self.cfg, now) if x["strategy"] == p.get("strategy")), None
@@ -373,6 +496,9 @@ class Orchestrator:
         )
 
     # == the dashboard's view =========================================================================
+    def _pm(self, pos: Mapping[str, Any], m: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:
+        return _pm_structure(pos, sup) if pos.get("structure") else _pm_single(pos, m, sup)
+
     def view(self) -> dict[str, Any]:
         pos = self.book.position
         m = (pos or {}).get("mgmt") or {}
@@ -448,31 +574,56 @@ class Orchestrator:
             if self.risk is None
             else {k: self.risk.get(k) for k in ("verdict", "reason", "lots", "ts", "approval_id", "limits")},
             "execution": self.execution or {"status": "IDLE"},
-            "position_management": None
-            if pos is None
-            else {
-                "position": f"NIFTY {'LONG' if pos['side'] == 'CE' else 'SHORT'} "
-                f"{pos['lots']}×{pos['strike']}{pos['side']}",
-                "state": m.get("state"),
-                "thesis": pos.get("thesis_status") or "VALID",
-                "action": sup.get("kind") or "HOLD",
-                "exit_condition": "Not triggered"
-                if sup.get("kind") in (None, "HOLD", "PROTECT")
-                else sup.get("reason"),
-                "stop_fut": m.get("stop_fut"),
-                "stop_fut0": m.get("stop_fut0"),
-                "t1_fut": m.get("t1_fut"),
-                "t2_fut": m.get("t2_fut"),
-                "breakeven": m.get("be_done"),
-                "t1_done": m.get("t1_done"),
-                "trail_k": m.get("trail_k"),
-                "mae_pts": pos.get("mae_pts"),
-                "mfe_pts": pos.get("mfe_pts"),
-            },
+            "position_management": None if pos is None else self._pm(pos, m, sup),
+            "plans": self.last_plans,
+            "buildup": self.last_buildup,
+            "recent_decisions": self.recent[-12:],
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
         }
+
+
+def _pm_single(pos: Mapping[str, Any], m: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "position": f"NIFTY {'LONG' if pos['side'] == 'CE' else 'SHORT'} {pos['lots']}×{pos['strike']}{pos['side']}",
+        "state": m.get("state"),
+        "thesis": pos.get("thesis_status") or "VALID",
+        "action": sup.get("kind") or "HOLD",
+        "exit_condition": "Not triggered" if sup.get("kind") in (None, "HOLD", "PROTECT") else sup.get("reason"),
+        "stop_fut": m.get("stop_fut"),
+        "stop_fut0": m.get("stop_fut0"),
+        "t1_fut": m.get("t1_fut"),
+        "t2_fut": m.get("t2_fut"),
+        "breakeven": m.get("be_done"),
+        "t1_done": m.get("t1_done"),
+        "trail_k": m.get("trail_k"),
+        "mae_pts": pos.get("mae_pts"),
+        "mfe_pts": pos.get("mfe_pts"),
+        "entry": pos.get("entry"),
+        "mark": pos.get("mark"),
+        "unrealized": pos.get("unrealized"),
+    }
+
+
+def _pm_structure(pos: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:
+    m = pos.get("smgmt") or {}
+    return {
+        "position": f"NIFTY STRADDLE {pos['lots']}×{int(float(pos['strike']))} CE+PE",
+        "structure": "STRADDLE",
+        "state": m.get("state"),
+        "thesis": pos.get("thesis_status") or "VALID",
+        "action": sup.get("kind") or "HOLD",
+        "exit_condition": "Not triggered" if sup.get("kind") in (None, "HOLD", "PROTECT") else sup.get("reason"),
+        "entry": pos.get("entry"),
+        "mark": pos.get("mark"),
+        "unrealized": pos.get("unrealized"),
+        "stop_premium": m.get("stop"),
+        "target_premium": pos.get("target"),
+        "breakeven": m.get("be_done"),
+        "legs": [{k: lg.get(k) for k in ("side", "strike", "entry", "units", "exit")} for lg in pos.get("legs") or []],
+        "capital_split": pos.get("capital_split"),
+    }
 
 
 def _slim_plan(p: Mapping[str, Any]) -> dict[str, Any]:

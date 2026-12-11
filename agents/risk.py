@@ -301,6 +301,73 @@ class RiskGuard:
                 lots = fit
         return Verdict(True, "APPROVED", lots, entry, stop, target, detail={"binding": res.binding, **res.steps})
 
+    def check_structure(  # noqa: PLR0917
+        self, plan: Mapping[str, Any], qce: Quote | None, qpe: Quote | None, book: PaperBook, now: dt.datetime,
+        t_open: dt.time, t_close: dt.time, armed: bool, confidence: float, size_mult: float = 1.0,
+    ) -> Verdict:  # fmt: skip
+        """Two-leg (straddle) entry: the same hard limits as a single leg, sized on the PAIR (agents/straddle.py).
+        Equal lots on both legs; cash per pair = both asks × lot + both legs' costs; risk = the stop fraction of
+        the pair premium; capped by the thinner leg's top-5 ask depth."""
+        if not armed:
+            return Verdict(False, "TRADING_STOPPED")
+        if book.position is not None:
+            return Verdict(False, "POSITION_OPEN")
+        w = self.window(now, t_open, t_close)
+        if w:
+            return Verdict(False, w)
+        if book.entries_today() >= self.s.max_trades_day:
+            return Verdict(False, "MAX_TRADES_DAY")
+        if self.daily_breached(book):
+            return Verdict(False, "DAILY_LOSS_LIMIT")
+        if confidence < self.s.min_confidence:
+            return Verdict(False, "LOW_CONFIDENCE")
+        if plan.get("blocked"):
+            return Verdict(False, f"PLAN_BLOCKED_{plan['blocked']}")
+        legs = []
+        for q in (qce, qpe):
+            if q is None or q.bid is None or q.ask is None or q.ask <= 0 or q.bid <= 0:
+                return Verdict(False, "NO_QUOTE")
+            if q.age_sec is None or q.age_sec > self.s.quote_max_age_sec:
+                return Verdict(False, "STALE_QUOTE")
+            if (q.ask - q.bid) / q.ask > self.spread_max:
+                return Verdict(False, "SPREAD_TOO_WIDE")
+            legs.append(q)
+        assert qce is not None
+        assert qpe is not None
+        assert qce.ask is not None
+        assert qpe.ask is not None
+        assert qce.bid is not None
+        assert qpe.bid is not None
+        entry = qce.ask + qpe.ask
+        mg = plan.get("management") or {}
+        stop = entry * (1 - float(mg.get("sl_frac") or 0.2))
+        target = entry * (1 + float(mg.get("tp_frac") or 0.3))
+        if (target - entry) / (entry - stop) < self.min_rr - 1e-9:
+            return Verdict(False, "RR_BELOW_MIN")
+        units = self.lot
+        cost = self.costs(qce.ask, qce.ask, units, qce.ask - qce.bid) + self.costs(
+            qpe.ask, qpe.ask, units, qpe.ask - qpe.bid
+        )
+        req = {
+            "premium_per_lot": entry * units,
+            "risk_per_lot": (entry - stop) * units,
+            "round_trip_cost_per_lot": cost,
+        }
+        cap = float(book.st["capital"])
+        res = size_afford(req, Multipliers(), self.rooms(book), cap, cap, 0, self.lot, self.cfg)
+        lots = apply_size_mult(res.lots, size_mult)
+        if lots < 1:
+            return Verdict(False, res.reason, detail={"message": res.message, **res.steps})
+        for q in legs:
+            if q.ask_qty5 is not None:
+                fit = q.ask_qty5 // units
+                if fit < 1:
+                    return Verdict(False, "OPTION_BOOK_THIN", detail={"symbol": q.symbol, "ask_qty5": q.ask_qty5})
+                lots = min(lots, fit)
+        split = {"CE": round(qce.ask / entry, 3), "PE": round(qpe.ask / entry, 3)}
+        return Verdict(True, "APPROVED", lots, round(entry, 2), round(stop, 2), round(target, 2),
+                       detail={"binding": res.binding, "capital_split": split, **res.steps})  # fmt: skip
+
     def check_stop_change(self, new_stop: float, pos: Mapping[str, Any], q: Quote | None) -> Verdict:
         if new_stop <= float(pos["stop"]):
             return Verdict(False, "STOP_ONLY_TIGHTENS")

@@ -34,6 +34,7 @@ __all__ = [
     "CRITICAL_CONF",
     "ENTER_MIN",
     "SPECIALISTS",
+    "STRADDLE_MAX_LEAN",
     "WEIGHTS",
     "MarketBias",
     "decide",
@@ -51,6 +52,10 @@ MIN_SETUP_CONFIDENCE = 55
 # the old move); the Strategies agent must still explain it for the dissent to be accepted
 PERMITTED_DISSENT: dict[str, frozenset[str]] = {"REVERSAL": frozenset({"indicators"})}
 DECISION_TTL_SEC = 60.0
+# a two-leg (straddle) plan needs a market without direction: the specialists' weighted lean within this, and no
+# specialist directional at STRADDLE_STRONG or more (a strong direction is traded with one leg, not two)
+STRADDLE_MAX_LEAN = 0.25
+STRADDLE_STRONG = 70
 # market-bias hysteresis (§10): a classification changes only on clear evidence; reversal needs confirmation
 BIAS_ON = 0.30
 BIAS_WEAK = 0.10
@@ -187,7 +192,7 @@ def decide(  # noqa: PLR0917
     else:
         if plan.get("blocked"):
             mand.append(f"plan blocked: {plan['blocked']}")
-        want = "LONG" if side == "CE" else "SHORT"
+        want = "NEUTRAL" if side == "BOTH" else "LONG" if side == "CE" else "SHORT"
         if str(s.get("direction")) != want:
             mand.append(f"setup direction {s.get('direction')} is not the plan's {want}")
         unmet = [str(c.get("condition")) for c in s.get("mandatory_conditions") or [] if not c.get("met")]
@@ -202,6 +207,8 @@ def decide(  # noqa: PLR0917
         reasons.append("stage 5: " + "; ".join(mand))
         return out
     out.update(strategy=plan["strategy"], side=side)
+    if side == "BOTH":
+        return _decide_structure(out, reports, s, plan, reasons, stages)
     # stages 2-4: alignment and weighted evidence
     num = den = 0.0
     for a in (*SPECIALISTS, "strategies"):
@@ -281,6 +288,8 @@ def decide(  # noqa: PLR0917
                 "archetype",
                 "at_level",
                 "signal_ts",
+                "legs",
+                "structure",
             )
         },
     )
@@ -288,4 +297,45 @@ def decide(  # noqa: PLR0917
         f"stage 7: {out['decision']} {plan['strategy']} — consensus {score:+.2f} ≥ {need:.2f}, "
         f"supporting {', '.join(out['supporting_agents'])}"
     )
+    return out
+
+
+def _decide_structure(  # noqa: PLR0917
+    out: dict[str, Any], reports: Mapping[str, Mapping[str, Any]], s: Mapping[str, Any], plan: Mapping[str, Any],
+    reasons: list[str], stages: dict[str, Any],
+) -> dict[str, Any]:  # fmt: skip
+    """Stages 2-7 for a non-directional (straddle) plan: the edge is a move either way, so agreement means the
+    specialists see NO side — a strong directional specialist is the critical contradiction."""
+    lean = specialist_score(reports) or 0.0
+    strong = []
+    for a in SPECIALISTS:
+        r = reports[a]
+        d = str(r.get("direction") or "NEUTRAL")
+        conf = float(r.get("confidence") or 0)
+        if d != "NEUTRAL" and conf >= STRADDLE_STRONG and r.get("data_quality") in ("HIGH", "MEDIUM"):
+            strong.append(f"{a} {d} {conf:g}")
+            out["contradicting_agents"].append(a)
+        elif d == "NEUTRAL" or conf < 50:
+            out["supporting_agents"].append(a)
+        else:
+            out["neutral_agents"].append(a)
+    out["supporting_agents"].append("strategies")
+    score = round(1.0 - min(1.0, abs(lean) / STRADDLE_MAX_LEAN), 3) if abs(lean) <= STRADDLE_MAX_LEAN else 0.0
+    out["consensus_score"] = score
+    stages["2_4_alignment"] = {"lean": lean, "max_lean": STRADDLE_MAX_LEAN, "score": score}
+    stages["6_critical"] = strong or "NONE"
+    if strong:
+        reasons.append(
+            "stage 6: a strongly directional specialist — trade the direction, not a straddle: " + "; ".join(strong)
+        )
+        return out
+    if abs(lean) > STRADDLE_MAX_LEAN:
+        reasons.append(f"stage 7: the specialists lean {lean:+.2f}: not two-sided (≤ {STRADDLE_MAX_LEAN})")
+        return out
+    out.update(decision="STRADDLE", risk_approval_required=True,
+               plan={k: plan.get(k) for k in ("strategy", "side", "structure", "strike", "expiry", "legs",
+                                               "entry_premium", "stop_premium", "target_premium", "paid_premium",
+                                               "reward_risk", "nifty_fut", "time_stop_min", "management",
+                                               "archetype", "at_level", "signal_ts")})  # fmt: skip
+    reasons.append(f"stage 7: STRADDLE — specialists two-sided (lean {lean:+.2f}), catalyst {plan.get('at_level')}")
     return out

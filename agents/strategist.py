@@ -45,6 +45,10 @@ STRATEGIES_SYSTEM = (
     "explain lagging indicators, nothing may explain away opposite order flow at the level. Do not manufacture "
     "consensus; prefer no setup when evidence is thin.\n"
     "4. confidence (0-100) is your judgement of setup quality, not a probability. Below 55 means no setup.\n"
+    "5. long_straddle (side BOTH: buy the ATM call AND put, equal lots) is the hedged, non-directional plan: "
+    "valid only with direction NEUTRAL, when the reports show NO side (two-sided, no specialist strongly "
+    "directional), its catalyst holds (a scheduled release or a compression coil) and IV is cheap — a move either "
+    "way must outrun two premiums' decay. Prefer a single leg whenever the evidence has a direction.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '

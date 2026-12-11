@@ -38,6 +38,7 @@ from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.settings import Settings
 from agents.store import Store
 from agents.strategist import MemoryAgent, StrategiesAgent
+from agents.supervisor import sell_structure
 from engine.plumbing.clock import IST
 from engine.plumbing.live_view import failed_desks, read_live_view
 from engine.plumbing.paths import state_dir
@@ -170,7 +171,12 @@ class AgentRuntime:
             return
         self.alert(now, "START" if armed else "STOP", "trading armed by START" if armed else "trading stopped by STOP")
         pos = self.book.position
-        if not armed and pos is not None and self.view is not None:
+        if not armed and pos is not None and self.view is not None and pos.get("structure"):
+            qs = {
+                str(lg["side"]): quote_for(self.view, str(lg["side"]), float(lg["strike"]), now) for lg in pos["legs"]
+            }
+            sell_structure(self.orch.supervisor, pos, "STOPPED_BY_OWNER", qs, now)
+        elif not armed and pos is not None and self.view is not None:
             q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
             self.orch.supervisor._sell(pos, int(pos["lots"]), "STOPPED_BY_OWNER", q, now)
 

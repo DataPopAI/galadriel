@@ -156,6 +156,11 @@ def reconcile(book_pos: Mapping[str, Any] | None, broker: Broker) -> str | None:
     held = broker.positions()
     if book_pos is None:
         return None if not held else f"broker holds {held} but no position is managed"
+    if book_pos.get("legs"):  # a two-leg structure: every open leg must match the broker's quantity
+        want = {str(lg["symbol"]): int(lg.get("units") or 0) for lg in book_pos["legs"] if int(lg.get("units") or 0)}
+        if held != want:
+            return f"structure legs {want}, broker {held}"
+        return None
     sym = str(book_pos.get("symbol"))
     units = int(book_pos.get("units") or 0)
     b = held.get(sym, 0)

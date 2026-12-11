@@ -15,6 +15,7 @@ What is written (migration 0020 + the reused 0002 tables):
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import logging
 import threading
 from collections.abc import Mapping
@@ -55,7 +56,10 @@ class Store:
             if self.wal is not None:
                 self.wal.close()
             self.day = d
-            self.wal = Wal(self.directory, f"agents-{d}")
+            # the WAL id is "<stem>:<seq>" and the database lands each id once: the stem names the folder too,
+            # so two journals of the same day (a replay, a test) never collide in galadriel.wal_applied
+            tag = hashlib.sha1(str(self.directory.resolve()).encode()).hexdigest()[:6]  # noqa: S324 - an id
+            self.wal = Wal(self.directory, f"agents-{d}-{tag}")
             self.journal = Journal(self.wal, self.config_hash)
             self.seen_snapshots = set()
         return self.wal
@@ -120,10 +124,10 @@ class Store:
                 "decision_id": dec["decision_id"],
                 "ts": now.isoformat(),
                 "session_date": now.date().isoformat(),
-                "action": "ENTER" if dec.get("decision") in ("LONG", "SHORT") else "REFUSE",
+                "action": "ENTER" if dec.get("decision") in ("LONG", "SHORT", "STRADDLE") else "REFUSE",
                 "strategy_id": dec.get("strategy"),
                 "strategy_version": None,
-                "failing_gate": None if dec.get("decision") in ("LONG", "SHORT") else stage[:120] or None,
+                "failing_gate": None if dec.get("decision") in ("LONG", "SHORT", "STRADDLE") else stage[:120] or None,
                 "scores": {
                     k: dec.get(k)
                     for k in (
@@ -173,6 +177,7 @@ class Store:
             "closed_at": None if not closed else closed.get("closed"),
             "exit_reason": None if not closed else closed.get("reason"),
             "realized_pnl": None if not closed else closed.get("pnl_total"),
+            "structure": pos.get("structure"),
         }
         self.put("active_positions", row, now)
 

@@ -459,3 +459,42 @@ def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_
     assert q("SELECT count(*) FROM galadriel.agent_performance") == 4
     assert q("SELECT count(*) FROM galadriel.trading_rules WHERE active") >= 6
     assert store.flush() == 0  # exactly once
+
+
+def test_straddle_journal_lands_in_the_database(db: psycopg.Connection, tmp_path: Path) -> None:
+    """Two legs, one structure (migration 0021): two trade_log rows sharing a group, decision STRADDLE."""
+    import datetime as _dt
+
+    from agents.store import Store
+    from tests.unit.test_straddle import NOW, _straddle_rt, sview
+
+    assert DSN
+    rt = _straddle_rt(tmp_path)
+    store = Store(tmp_path / "wal", "0" * 64, DSN)
+    rt.store = rt.orch.store = rt.orch.supervisor.store = store
+    t0 = NOW + _dt.timedelta(minutes=30)  # another moment than the other journal test (snapshot ids are data ids)
+    v0 = sview(t0)
+    v0["live"]["data_ts"] = t0.isoformat()
+    rt.view = v0
+    rt.think(t0)
+    rt.tick(t0)
+    t = t0 + _dt.timedelta(minutes=2)
+    v = sview(t, ce=(70.0, 71.0), pe=(80.0, 81.0))  # the pair falls through its stop
+    v["live"]["data_ts"] = t.isoformat()
+    rt.view = v
+    rt.tick(t)
+    store.flush()
+    assert store.writer is not None
+    assert store.writer.failed == {}, store.writer.failed
+    q = lambda sql: db.execute(sql).fetchall()  # noqa: E731
+    assert q("SELECT decision FROM galadriel.trade_proposals WHERE decision = 'STRADDLE'")
+    rows = q(
+        "SELECT option_type, trade_group_id, exit_trigger FROM galadriel.trade_log WHERE strategy_id = 'long_straddle'"
+    )
+    assert sorted(r[0] for r in rows) == ["CE", "PE"]
+    assert len({r[1] for r in rows}) == 1
+    assert {r[2] for r in rows} == {"STOP"}
+    assert q("SELECT structure, state FROM galadriel.active_positions WHERE structure = 'STRADDLE'")[-1] == (
+        "STRADDLE",
+        "CLOSED",
+    )
