@@ -48,12 +48,13 @@ from engine.plumbing.clock import IST
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import apply_size_mult, profile_shape, regime_size_mult
 from engine.risk.sizing import Multipliers, Room, size_afford
-from engine.strat.runner_exit import RUNNER_STRATEGIES, describe, runner_start, runner_step, scale_lots
+from engine.strat.position_rules import breakeven_pts, new_position_state, step
+from engine.strat.runner_exit import scale_lots
 
 __all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_rejects", "write_signals"]
 
 QUOTE_MAX_AGE_SEC = 10.0
-MAX_PER_DAY = 10  # = the agents' max_trades_day (owner 2026-12-07 18:07: 10, was 6)
+MAX_PER_DAY = 6  # = the agents' max_trades_day (owner 2026-12-12 brief: 6; 10 from 2026-12-07 18:07)
 FRESH_SEC = 30.0
 COOLDOWN_MIN = 15.0
 REJECT_LOG_MAX = 20000
@@ -296,17 +297,26 @@ class OpportunityTracker:
                 "level_tol_pts": p.get("level_tol_pts"), "stop_allowance_pts": p.get("stop_allowance_pts"),
                 "capital": self.capital, "size_mult": mult, "profile_shape": profile_shape(view),
                 "relaxed": p.get("relaxed") or [], "market_read": p.get("market_read"),
-                "two_sided_ignored": p.get("two_sided_ignored"),
+                "two_sided_ignored": p.get("two_sided_ignored"), "management": p.get("management"),
             })  # fmt: skip
+            o = self.items[-1]
+            mg = p.get("management") or {}
+            entry = float(p["entry_premium"])
+            spread = entry * float(p.get("spread_pct") or 0) / 100
+            cost_unit = round_trip_cost(entry, entry, self.lot, 0.0, self.costs) / self.lot
+            o["mgmt"] = new_position_state(
+                str(p["side"]), float(p["nifty_fut"]), float(mg.get("stop_fut") or p["invalidation"]),
+                float(mg.get("t1_pts") or p["points_to_target"]), mg.get("t2_pts"), lots, str(p["strategy"]),
+                breakeven_pts(cost_unit, spread, float(p.get("delta") or 0.5)), mg.get("backstop_premium"),
+            )  # fmt: skip
 
     def update(
         self, now: dt.datetime, fut: float | None, bid_of: Callable[[str | None], float | None],
         atr: float | None = None,
     ) -> None:  # fmt: skip
-        """Follow the open opportunity on its option's bid (risk-code exits, in the risk code's order).
-
-        Trap reversals (engine/strat/runner_exit.py) scale out half at the first target and trail the rest on
-        the futures price; every other strategy exits all lots at the target as before."""
+        """Follow the open opportunity on the SAME position rules the agents' supervisor uses
+        (engine/strat/position_rules.py): the index stop, breakeven at +1R, half at T1 and the ATR trail, T2,
+        the unpaid time stop, the premium backstop and the hard flat."""
         o = self.open_item
         if o is None:
             return
@@ -317,32 +327,26 @@ class OpportunityTracker:
         o["mfe"] = round(max(float(o["mfe"]), bid - entry), 2)
         o["mae"] = round(min(float(o["mae"]), bid - entry), 2)
         held = (now - dt.datetime.fromisoformat(str(o["ts"]))).total_seconds() / 60
-        up = 1.0 if o["side"] == "CE" else -1.0
-        run = o.get("runner")
-        why = None
-        if now >= self.hard_flat:
-            why = "HARD_FLAT"
-        elif run is not None:
-            if fut is not None and runner_step(run, fut, atr):
-                why = "TRAIL"
-        elif bid <= float(o["stop_premium"]):
-            why = "STOP"
-        elif bid >= float(o["target_premium"]):
-            if o.get("strategy") in RUNNER_STRATEGIES and fut is not None:
-                self._first_target(o, now, bid, fut, held)
-                return
-            why = "TARGET"
-        elif fut is not None and (fut - float(o["invalidation"])) * up <= 0:
-            why = "INVALIDATED"
-        elif o.get("time_stop_min") and held >= float(o["time_stop_min"]) and bid < float(o["paid_premium"]):
-            why = "TIME_STOP"
-        if why is not None:
-            self._finish(o, now, bid, why, held)
-        else:
-            o["mark"] = round(bid, 2)
-            o["pnl_per_lot"] = round((bid - entry) * self.lot, 2)
-            if run is not None:
-                o["runner_view"] = describe(run)
+        if "mgmt" not in o:  # an item recorded before the shared rules (old signals file): its old stop
+            o["mgmt"] = new_position_state(str(o["side"]), float(o["fut"]), float(o["invalidation"]),
+                                           float(o.get("points_to_target") or 20.0), None, int(o.get("lots") or 1),
+                                           str(o.get("strategy")), 0.0, None)  # fmt: skip
+        lots = int(o.get("runner_lots", o.get("lots") or 0))
+        act = step(o["mgmt"], fut, bid, atr, now, self.hard_flat.time(), lots,
+                   dt.datetime.fromisoformat(str(o["ts"])), o.get("time_stop_min"), o.get("paid_premium"),
+                   o.get("target_premium"))  # fmt: skip
+        if act.kind == "PARTIAL_EXIT":
+            self._first_target(o, now, bid, lots)
+            return
+        if act.kind == "CLOSE":
+            self._finish(o, now, bid, act.reason, held)
+            return
+        o["mark"] = round(bid, 2)
+        o["pnl_per_lot"] = round((bid - entry) * self.lot, 2)
+        m = o["mgmt"]
+        o["runner_view"] = (f"index stop {float(m['stop_fut']):.1f}"
+                            + (" (breakeven)" if m.get("be_done") and not m.get("t1_done") else "")
+                            + (f", trail {m.get('trail_k')}×ATR" if m.get("t1_done") else ""))  # fmt: skip
 
     def _leg(self, o: dict[str, Any], lots: int, price: float) -> dict[str, float]:
         entry = float(o["entry_premium"])
@@ -351,21 +355,18 @@ class OpportunityTracker:
         return {"lots": lots, "exit_premium": round(price, 2), "gross": round((price - entry) * units, 2),
                 "costs": round(cost, 2)}  # fmt: skip
 
-    def _first_target(self, o: dict[str, Any], now: dt.datetime, bid: float, fut: float, held: float) -> None:
-        """Trap reversal at its first target: sell half, the rest runs on a breakeven-then-ATR trail. The
+    def _first_target(self, o: dict[str, Any], now: dt.datetime, bid: float, lots: int) -> None:
+        """T1: sell half (the shared rules only ask with 2+ lots); the rest trails from breakeven. The
         fixed-target arm (all lots here) is recorded alongside, for the exit comparison."""
-        lots = int(o.get("lots") or 0)
         fixed = self._leg(o, lots, bid)
         o["fixed_arm"] = {"status": "TARGET", "exit_premium": fixed["exit_premium"], "pnl_gross": fixed["gross"],
                           "costs": fixed["costs"], "pnl_net": round(fixed["gross"] - fixed["costs"], 2),
                           "exit_ts": now.isoformat(timespec="seconds")}  # fmt: skip
         k = scale_lots(lots)
         o["legs"] = (
-            [{**self._leg(o, k, bid), "ts": now.isoformat(timespec="seconds"), "why": "FIRST_TARGET"}] if k else []
+            [{**self._leg(o, k, bid), "ts": now.isoformat(timespec="seconds"), "why": "TARGET1"}] if k else []
         )
         o["runner_lots"] = lots - k
-        risk = abs(float(o["fut"]) - float(o["invalidation"]))
-        o["runner"] = runner_start(str(o["side"]), float(o["fut"]), risk, fut)
         o["first_target_ts"] = now.isoformat(timespec="seconds")
         o["mark"] = round(bid, 2)
 

@@ -59,6 +59,7 @@ from engine.strat.arbitration import (
 )
 from engine.strat.guards import Candidate, strategy_exit_plan
 from engine.strat.learned import Learned
+from engine.strat.position_rules import BE_R, T2_MULT, index_stop
 from engine.strat.registry import Registry
 
 __all__ = ["CANDIDATE_MAX_AGE_SEC", "STOP_BUFFER_PTS", "at_key_level", "key_level_at", "trade_plans"]
@@ -172,7 +173,10 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
         up = 1.0 if side == "CE" else -1.0
         level = ep["level_price"]
         min_t = float(ep["min_target_pts"])
-        invalid = float(level) - up * STOP_BUFFER_PTS if level is not None else cand.signal_price - up * min_t / 2
+        atr = _f((view.get("orderbook") or {}).get("atr_1m"))
+        # the stop is on the index (engine/strat/position_rules.py): beyond the level by a volatility buffer and
+        # never inside the noise band (1.5 × ATR); with no level, the signal price ∓ min_target / 2
+        invalid = index_stop(side, fut, level, atr, max(0.0, (fut - cand.signal_price) * up) + min_t / 2)
         ot = e.raw.get("options_translation") or {}
         floor = _f(ot.get("stop_floor_pts"))
         if floor is not None and (fut - invalid) * up < floor:  # the setup's own minimum stop distance
@@ -197,7 +201,6 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             plan["blocked"] = "PRICE_ALREADY_BEYOND_INVALIDATION"
             plans.append(plan)
             continue
-        atr = _f((view.get("orderbook") or {}).get("atr_1m"))
         allowance = max(STOP_MAX_FLOOR_PTS, STOP_MAX_MULT * min_t, STOP_MAX_ATR * (atr or 0.0))
         tol = AT_LEVEL_PTS if atr is None else min(LEVEL_TOL_CAP_PTS, max(LEVEL_TOL_FLOOR_PTS, LEVEL_TOL_ATR * atr))
         plan.update(atr_1m=atr, level_tol_pts=round(tol, 1), stop_allowance_pts=round(allowance, 1))
@@ -213,8 +216,14 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             continue
         ask, bid, d = float(leg["ask"]), float(leg["bid"]), abs(float(leg["delta"]))
         max_stop = float(cfg.opt.PREMIUM_STOP_PCT)  # the premium backstop (Options §9.2)
-        stop = ask - d * stop_pts
-        stop = min(ask * (1 - MIN_STOP_FRAC), max(ask * (1 - max_stop), stop))
+        # the premium expected at the INDEX stop (delta × points + the spread paid back on exit), floored at
+        # 5 % of the ask: what sizing and reward/risk use. The option-bid stop itself is only the catastrophic
+        # backstop at PREMIUM_STOP_PCT (2026-12-07: a 5 % bid stop, half of it spread, stopped trades in 20 s)
+        risk_unit = max(d * stop_pts + (ask - bid), MIN_STOP_FRAC * ask)
+        stop = ask - risk_unit
+        if risk_unit > max_stop * ask:
+            plan["blocked_detail"] = f"index stop {stop_pts:.0f} pts costs {100 * risk_unit / ask:.0f} % of premium"
+            plan["blocked"] = "STOP_TOO_WIDE_FOR_PREMIUM"
         # the target is floored at MIN_RR × the PREMIUM risk, not only the index stop: when the 5 % noise floor
         # widens a tight structural stop, a target sized on index points alone fell below 1.5R and the plan was
         # REWARD_RISK_BELOW_MIN_RR (2026-12-07: 806 plans, e.g. 14:58 absorption_breakout CE at R/R 1.39 with
@@ -232,7 +241,18 @@ def trade_plans(view: Mapping[str, Any], reg: Registry, cfg: Any, now: dt.dateti
             "stop_premium": round(stop, 2), "target_premium": round(target, 2),
             "paid_premium": round(ask + d * min_t, 2),
             "reward_risk": round((target - ask) / (ask - stop), 2) if ask > stop else None,
+            "expiry": leg.get("expiry"),
         })  # fmt: skip
+        # the approved trade-management plan (engine/strat/position_rules.py), fixed before entry
+        thesis_pts = (float(tgt) - fut) * up if tgt is not None else None
+        t2_pts = max(T2_MULT * tgt_pts, thesis_pts or 0.0)
+        plan["management"] = {
+            "stop_fut": round(invalid, 2), "risk_pts": round(stop_pts, 2), "t1_pts": round(tgt_pts, 2),
+            "t2_pts": round(t2_pts, 2), "breakeven_at_r": BE_R, "partial_at_t1": "half (2+ lots); 1 lot: all",
+            "trail": "after T1: best index price - k x ATR(14, 1-min), k 3 -> 2 (2R / 4 ATR) -> 1.5 (4R)",
+            "backstop_premium": round(ask * (1 - max_stop), 2), "time_stop_min": ep["time_stop_min"],
+            "full_exit": ["index stop", "T2", "time stop unpaid", "hard flat", "daily loss limit"],
+        }  # fmt: skip
         if (ask - bid) / ask > float(cfg.opt.SPREAD_HARD_MAX):
             plan["blocked"] = "SPREAD_TOO_WIDE"
         elif plan["reward_risk"] is not None and plan["reward_risk"] < float(cfg.risk.MIN_RR):

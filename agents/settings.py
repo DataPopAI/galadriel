@@ -32,6 +32,13 @@ class Settings:
     desk_reasoning: str = "low"
     exec_model: str = "claude-opus-5-5"
     exec_reasoning: str = "medium"
+    # owner brief 2026-12-12: the Strategies agent evaluates the setup on one snapshot (Opus; it replaced the
+    # Execution model's entry judgement — execution itself is code now)
+    strategies_model: str = "claude-opus-5-5"
+    strategies_reasoning: str = "medium"
+    strategies_max_tokens: int = 6000
+    entry_cycle_min_gap_sec: float = 45.0  # entry cycles (3 specialists + strategies) at most this often
+    report_ttl_sec: float = 180.0  # a specialist report is usable this long (agents/protocol.py)
     # 2026-12-04 live: grok-4.7 desk answers p50 10.5 s, p90 16.7 s, max 19.8 s; 6/122 hit the old 20 s
     # read timeout. 60 s + one retry on a timeout; a slow answer never delays a stop (agent thread).
     timeout_sec: float = 60.0
@@ -59,7 +66,7 @@ class Settings:
     max_spread_frac: float = 0.025  # = opt.SPREAD_HARD_MAX (the code uses the smaller of the two)
     min_stop_frac: float = 0.05  # stop at least 5% below the entry premium
     max_stop_frac: float = 0.35  # and no more than opt.PREMIUM_STOP_PCT 35% below it (smaller of the two)
-    max_trades_day: int = 10  # owner 2026-12-07 18:07 (was 6)
+    max_trades_day: int = 6  # owner 2026-12-12 brief: 6 a day or the daily loss limit, whichever first (was 10)
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)
 

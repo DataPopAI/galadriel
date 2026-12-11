@@ -1,0 +1,239 @@
+"""The Central Decision Engine (owner brief 2026-12-12 §7, §10): code, not an AI.
+
+Seven stages, in order, each recorded in the decision:
+
+1. data quality and freshness — the three specialist reports (orderbook, options, indicators) must be
+   SUCCESS, on this cycle's snapshot and unexpired; a missing one means NO_TRADE (critical information
+   missing is never substituted);
+2. directional alignment — each report's signed score = direction × confidence / 100 × quality weight;
+3. agreements and disagreements — supporting / contradicting / neutral agents;
+4. quality of the evidence — the weighted score (``WEIGHTS``; neutral counts 0, never against);
+5. mandatory strategy conditions — the Strategies agent's setup is valid, selects an UNBLOCKED code plan on
+   the plan's side, every mandatory condition it lists is met, confidence ≥ ``MIN_SETUP_CONFIDENCE``;
+6. critical contradictions — a specialist against the trade with confidence ≥ ``CRITICAL_CONF`` and data
+   quality at least MEDIUM vetoes it, unless the strategy's archetype permits that dissent
+   (``PERMITTED_DISSENT``) AND the Strategies agent gave an evidence-based explanation;
+7. the decision — LONG / SHORT when the consensus score reaches ``ENTER_MIN`` (+ ``AGAINST_BIAS_EXTRA``
+   against a confirmed market bias, the hysteresis of §10), else NO_TRADE.
+
+Not majority voting: one strong opposite specialist can veto three weak agreeing ones, and a neutral desk
+neither helps nor hurts. Every weight and threshold here is provisional, recorded per decision, and refit only
+from enough out-of-sample outcomes (agent_performance); nothing is refit automatically.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from agents.protocol import usable
+
+__all__ = [
+    "CRITICAL_CONF",
+    "ENTER_MIN",
+    "SPECIALISTS",
+    "WEIGHTS",
+    "MarketBias",
+    "decide",
+    "specialist_score",
+]
+
+SPECIALISTS = ("orderbook", "options", "indicators")
+WEIGHTS = {"orderbook": 0.30, "options": 0.20, "indicators": 0.25, "strategies": 0.25}
+QUALITY = {"HIGH": 1.0, "MEDIUM": 0.7, "LOW": 0.4}
+ENTER_MIN = 0.20
+AGAINST_BIAS_EXTRA = 0.15
+CRITICAL_CONF = 60
+MIN_SETUP_CONFIDENCE = 55
+# archetype → specialists whose dissent the setup expects (a reversal is traded while the indicators still show
+# the old move); the Strategies agent must still explain it for the dissent to be accepted
+PERMITTED_DISSENT: dict[str, frozenset[str]] = {"REVERSAL": frozenset({"indicators"})}
+DECISION_TTL_SEC = 60.0
+# market-bias hysteresis (§10): a classification changes only on clear evidence; reversal needs confirmation
+BIAS_ON = 0.30
+BIAS_WEAK = 0.10
+BIAS_OFF = -0.10
+REVERSAL_CYCLES = 2
+
+
+def _sign(direction: Any, side: str) -> int:
+    d = str(direction or "NEUTRAL").upper()
+    if d == "NEUTRAL":
+        return 0
+    want = "LONG" if side == "CE" else "SHORT"
+    return 1 if d == want else -1
+
+
+def specialist_score(reports: Mapping[str, Mapping[str, Any]]) -> float | None:
+    """The specialists' direction-free market score in [-1, 1] (+ = up), weighted; None without any report."""
+    num = den = 0.0
+    for a in SPECIALISTS:
+        r = reports.get(a)
+        if not r or r.get("status") != "SUCCESS":
+            continue
+        w = WEIGHTS[a]
+        d = str(r.get("direction") or "NEUTRAL")
+        s = 0.0 if d == "NEUTRAL" else (1.0 if d == "LONG" else -1.0)
+        num += w * s * float(r.get("confidence") or 0) / 100 * QUALITY.get(str(r.get("data_quality")), 0.4)
+        den += w
+    return None if den == 0 else round(num / den, 3)
+
+
+@dataclass
+class MarketBias:
+    """BULLISH / BULLISH_WEAKENING / NEUTRAL / BEARISH_WEAKENING / BEARISH with hysteresis: a one-cycle dip does
+    not reverse the classification; a reversal needs ``REVERSAL_CYCLES`` consecutive cycles past −BIAS_ON."""
+
+    state: str = "NEUTRAL"
+    against: int = 0
+    history: list[tuple[str, float]] = field(default_factory=list)
+
+    def update(self, score: float | None, ts: str = "") -> str:
+        if score is None:
+            return self.state
+        s = score
+        bull = self.state.startswith("BULLISH")
+        bear = self.state.startswith("BEARISH")
+        if (bull and s <= -BIAS_ON) or (bear and s >= BIAS_ON):
+            self.against += 1
+            if self.against >= REVERSAL_CYCLES:
+                self.state, self.against = ("BEARISH" if bull else "BULLISH"), 0
+            elif not self.state.endswith("WEAKENING"):
+                self.state += "_WEAKENING"
+        else:
+            self.against = 0
+            if self.state == "NEUTRAL":
+                if s >= BIAS_ON:
+                    self.state = "BULLISH"
+                elif s <= -BIAS_ON:
+                    self.state = "BEARISH"
+            elif bull:
+                if s >= BIAS_ON:
+                    self.state = "BULLISH"
+                elif s < BIAS_OFF:
+                    self.state = "NEUTRAL"
+                elif s < BIAS_WEAK:
+                    self.state = "BULLISH_WEAKENING"
+            elif bear:
+                if s <= -BIAS_ON:
+                    self.state = "BEARISH"
+                elif s > -BIAS_OFF:
+                    self.state = "NEUTRAL"
+                elif s > -BIAS_WEAK:
+                    self.state = "BEARISH_WEAKENING"
+        self.history = [*self.history, (ts, s)][-20:]
+        return self.state
+
+    def confirmed(self) -> str | None:
+        """The side a confirmed bias favours (CE / PE), or None."""
+        return {"BULLISH": "CE", "BEARISH": "PE"}.get(self.state)
+
+
+def decide(
+    snapshot: Mapping[str, Any], reports: Mapping[str, Mapping[str, Any]], setup: Mapping[str, Any] | None,
+    plans: Sequence[Mapping[str, Any]], bias: MarketBias, now: dt.datetime,
+) -> dict[str, Any]:  # fmt: skip
+    """One centralized decision. ``setup`` is the Strategies agent's validated output; ``plans`` the code's
+    trade plans of this snapshot."""
+    sid = snapshot.get("id")
+    reasons: list[str] = []
+    stages: dict[str, Any] = {}
+    out: dict[str, Any] = {
+        "decision": "NO_TRADE", "market_snapshot_id": sid, "ts": now.isoformat(timespec="seconds"),
+        "supporting_agents": [], "contradicting_agents": [], "neutral_agents": [], "consensus_score": 0.0,
+        "setup_valid": False, "mandatory_conditions_met": False, "reasoning": reasons,
+        "risk_approval_required": False, "strategy": None, "side": None, "plan": None, "stages": stages,
+        "decision_expiry": (now + dt.timedelta(seconds=DECISION_TTL_SEC)).isoformat(timespec="seconds"),
+        "market_bias": bias.state, "weights": dict(WEIGHTS),
+    }  # fmt: skip
+    # stage 1: data quality and freshness
+    if snapshot.get("stale"):
+        reasons.append(f"stage 1: snapshot stale ({snapshot.get('age_sec')} s)")
+        stages["1_freshness"] = "STALE_SNAPSHOT"
+        return out
+    bad = {a: usable(reports.get(a), sid, now) for a in SPECIALISTS}
+    bad = {a: why for a, why in bad.items() if why}
+    stages["1_freshness"] = bad or "OK"
+    if bad:
+        reasons.append("stage 1: unusable reports " + ", ".join(f"{a} {w}" for a, w in bad.items()))
+        return out
+    # stage 5 first needs the setup's side; without a valid setup nothing else matters
+    s = setup or {}
+    plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)
+    side = None if plan is None else str(plan.get("side"))
+    mand: list[str] = []
+    if not s.get("setup_valid"):
+        mand.append("strategies agent: no valid setup")
+    elif plan is None:
+        mand.append(f"setup names {s.get('strategy')!r}, not a live code plan")
+    else:
+        if plan.get("blocked"):
+            mand.append(f"plan blocked: {plan['blocked']}")
+        want = "LONG" if side == "CE" else "SHORT"
+        if str(s.get("direction")) != want:
+            mand.append(f"setup direction {s.get('direction')} is not the plan's {want}")
+        unmet = [str(c.get("condition")) for c in s.get("mandatory_conditions") or [] if not c.get("met")]
+        if unmet:
+            mand.append("unmet: " + "; ".join(unmet[:3]))
+        if float(s.get("confidence") or 0) < MIN_SETUP_CONFIDENCE:
+            mand.append(f"setup confidence {s.get('confidence')} < {MIN_SETUP_CONFIDENCE}")
+    out["setup_valid"] = bool(s.get("setup_valid")) and plan is not None and not plan.get("blocked")
+    out["mandatory_conditions_met"] = not mand
+    stages["5_mandatory"] = mand or "OK"
+    if mand or side is None or plan is None:
+        reasons.append("stage 5: " + "; ".join(mand))
+        return out
+    out.update(strategy=plan["strategy"], side=side)
+    # stages 2-4: alignment and weighted evidence
+    num = den = 0.0
+    for a in (*SPECIALISTS, "strategies"):
+        r = reports.get(a) if a != "strategies" else {"direction": s.get("direction"), "confidence":
+                                                       s.get("confidence"), "data_quality": "HIGH"}  # fmt: skip
+        sg = _sign((r or {}).get("direction"), side)
+        conf = float((r or {}).get("confidence") or 0)
+        q = QUALITY.get(str((r or {}).get("data_quality")), 0.4)
+        num += WEIGHTS[a] * sg * conf / 100 * q
+        den += WEIGHTS[a]
+        key = "supporting_agents" if sg > 0 else "contradicting_agents" if sg < 0 else "neutral_agents"
+        out[key].append(a)
+    score = round(num / den, 3) if den else 0.0
+    out["consensus_score"] = score
+    stages["2_4_alignment"] = {"supporting": out["supporting_agents"], "contradicting": out["contradicting_agents"],
+                               "neutral": out["neutral_agents"], "score": score}  # fmt: skip
+    # stage 6: critical contradictions
+    arch = str(plan.get("archetype") or "UNCLASSIFIED")
+    crit = []
+    for a in SPECIALISTS:
+        r = reports[a]
+        if _sign(r.get("direction"), side) < 0 and float(r.get("confidence") or 0) >= CRITICAL_CONF \
+                and r.get("data_quality") in ("HIGH", "MEDIUM"):  # fmt: skip
+            permitted = a in PERMITTED_DISSENT.get(arch, frozenset()) and bool(s.get("contradiction_explanation"))
+            if permitted:
+                reasons.append(f"stage 6: {a} against ({r.get('confidence')}) accepted for a {arch}: "
+                               f"{s.get('contradiction_explanation')}")  # fmt: skip
+            else:
+                crit.append(f"{a} {r.get('direction')} {r.get('confidence')} ({r.get('data_quality')})")
+    stages["6_critical"] = crit or "NONE"
+    if crit:
+        reasons.append("stage 6: critical contradiction — " + "; ".join(crit))
+        return out
+    # stage 7: the decision, with the market-bias hysteresis
+    need = ENTER_MIN
+    conf_side = bias.confirmed()
+    if conf_side is not None and conf_side != side:
+        need += AGAINST_BIAS_EXTRA
+        reasons.append(f"stage 7: against the confirmed {bias.state} bias: needs {need:.2f}")
+    stages["7_threshold"] = need
+    if score < need:
+        reasons.append(f"stage 7: consensus {score:+.2f} below {need:.2f}")
+        return out
+    out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
+               plan={k: plan.get(k) for k in ("strategy", "side", "strike", "symbol", "expiry", "entry_premium",
+                                               "stop_premium", "target_premium", "paid_premium", "reward_risk",
+                                               "invalidation", "nifty_fut", "time_stop_min", "delta",
+                                               "management", "archetype", "at_level", "signal_ts")})  # fmt: skip
+    reasons.append(f"stage 7: {out['decision']} {plan['strategy']} — consensus {score:+.2f} ≥ {need:.2f}, "
+                   f"supporting {', '.join(out['supporting_agents'])}")  # fmt: skip
+    return out

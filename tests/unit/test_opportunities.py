@@ -28,7 +28,8 @@ def plan(
          "points_to_target": 40.0, "time_stop_min": 20, "strike": 25800, "symbol": "NSE:NIFTY25800CE", "delta": 0.5,
          "entry_premium": 100.0, "stop_premium": 92.5, "target_premium": 120.0, "paid_premium": 107.5,
          "reward_risk": 2.67, "spread_pct": 0.5, "why": ["swept 25790, reclaimed"],
-         "agreeing": [sid, "sweep_reversal"]}  # fmt: skip
+         "agreeing": [sid, "sweep_reversal"],
+         "management": {"stop_fut": 25785.0, "t1_pts": 40.0, "t2_pts": 80.0, "backstop_premium": 65.0}}  # fmt: skip
     p.update(kw)
     return p
 
@@ -51,6 +52,12 @@ V: dict[str, Any] = {
 
 def fresh(_: str | None) -> float:
     return 2.0
+
+
+def flat(t: OpportunityTracker, when: dt.datetime) -> None:
+    """Take the open item out at T1 (half) and T2 (the rest): flat again."""
+    t.update(when, 25841.0, lambda _: 121.0)
+    t.update(when + dt.timedelta(seconds=30), 25881.0, lambda _: 140.0)
 
 
 def test_only_fully_qualified_signals_become_opportunities(tr: Any) -> None:
@@ -76,7 +83,7 @@ def test_only_fully_qualified_signals_become_opportunities(tr: Any) -> None:
 
 @pytest.mark.parametrize(
     ("bid", "fut", "minutes", "status"),
-    [(121.0, 25820.0, 5, "TARGET"), (92.0, 25795.0, 5, "STOP"), (99.0, 25784.0, 5, "INVALIDATED"),
+    [(88.0, 25784.0, 5, "STOP"), (92.0, 25795.0, 5, "OPEN"), (64.0, 25790.0, 5, "PREMIUM_BACKSTOP"),
      (101.0, 25801.0, 21, "TIME_STOP"), (101.0, 25801.0, 5, "OPEN")],
 )  # fmt: skip
 def test_outcomes_follow_the_risk_code(tr: Any, bid: float, fut: float, minutes: int, status: str) -> None:
@@ -98,7 +105,8 @@ def test_hard_flat_closes_and_a_new_signal_can_follow_a_closed_one(tr: Any) -> N
     t, q = tr
     q += [[plan(ts="x")], [plan(ts="y", side="PE", symbol="NSE:NIFTY25800PE", invalidation=25815.0)]]
     t.on_signals(at(10, 0), V, fresh)
-    t.update(at(10, 3), 25830.0, lambda _: 125.0)  # target
+    flat(t, at(10, 3))
+    assert t.items[0]["status"] == "TARGET2"
     t.on_signals(at(11, 0), V, fresh)
     assert [o["dir"] for o in t.items] == ["BUY", "SELL"]
     t.update(at(15, 29), 25800.0, lambda _: 103.0)
@@ -125,7 +133,7 @@ def test_repeat_stale_and_unconfirmed_signals_are_not_opportunities(tr: Any) -> 
     q += [[plan(ts="a")], [plan(ts="b")], [plan(ts="c", age_sec=120)], [plan(ts="d", agreeing=[])],
           [plan(ts="e", agreeing=[], level_price=25790.0)]]  # fmt: skip
     t.on_signals(at(10, 0), V, fresh)
-    t.update(at(10, 2), 25830.0, lambda _: 125.0)  # target hit, flat again
+    flat(t, at(10, 2))  # T1 + T2: flat again
     t.on_signals(at(10, 5), V, fresh)  # same setup 5 min later: churn
     t.on_signals(at(10, 30), V, fresh)  # 2-minute-old trigger
     t.on_signals(at(10, 31), {}, fresh)  # not at any key level (another strategy agreeing does not replace it)
@@ -162,19 +170,21 @@ def test_history_sessions_carry_their_own_trade_tags(tmp_path, monkeypatch) -> N
 
 
 def test_trap_reversal_scales_out_at_the_first_target_and_trails_the_rest(tr: Any) -> None:
-    """runner_exit: half at the first target, the rest on a breakeven → ATR trail; fixed arm recorded."""
+    """Shared position rules: half at T1 with the stop to breakeven + costs, the rest on the ATR trail; the
+    fixed-target arm is recorded."""
     t, q = tr
-    q.append([plan(sid="sweep_reversal")])
+    q.append([plan(sid="sweep_reversal", management={"stop_fut": 25785.0, "t1_pts": 40.0, "t2_pts": 300.0})])
     t.on_signals(at(10, 0), V, fresh)
     o = t.items[0]
     lots = int(o["lots"])
-    t.update(at(10, 3), 25820.0, lambda _: 121.0, 10.0)  # first target: half sold, the rest runs
+    t.update(at(10, 3), 25820.0, lambda _: 121.0, 10.0)  # the T1 premium: half sold, the rest runs
     assert o["status"] == "OPEN"
     assert o["fixed_arm"]["status"] == "TARGET"
     assert o["runner_lots"] == lots - lots // 2
-    assert o["runner"]["stop_fut"] == 25800.0  # breakeven on the futures
+    m = o["mgmt"]
+    assert m["be_done"] and m["stop_fut"] == round(25800.0 + m["be_pts"], 2)  # breakeven + costs
     t.update(at(10, 20), 25900.0, lambda _: 160.0, 10.0)  # +100 pts = 6.7R: trail 1.5 × ATR from the best
-    assert o["runner"]["stop_fut"] == 25885.0
+    assert m["stop_fut"] == 25885.0
     t.update(at(10, 25), 25884.0, lambda _: 152.0, 10.0)  # through the trail
     assert o["status"] == "TRAIL"
     assert [leg["exit_premium"] for leg in o["legs"]][-1] == 152.0
@@ -189,7 +199,19 @@ def test_a_small_trap_reversal_gives_the_runner_back_at_breakeven(tr: Any) -> No
     t.update(at(10, 3), 25820.0, lambda _: 121.0, 10.0)
     t.update(at(10, 8), 25800.0, lambda _: 99.0, 10.0)  # back to entry: the runner closes at breakeven
     assert o["status"] == "TRAIL"
-    assert o["legs"][0]["why"] in {"FIRST_TARGET", "TRAIL"}
+    assert o["legs"][0]["why"] == "TARGET1"
+
+
+def test_breakeven_at_one_r_before_t1(tr: Any) -> None:
+    """+1R on the index moves the stop to entry + costs; a return to entry then closes as BREAKEVEN_STOP."""
+    t, q = tr
+    q.append([plan()])
+    t.on_signals(at(10, 0), V, fresh)
+    o = t.items[0]
+    t.update(at(10, 2), 25816.0, lambda _: 108.0, 8.0)  # +16 pts ≥ 1R (15)
+    assert o["mgmt"]["be_done"] and o["status"] == "OPEN"
+    t.update(at(10, 4), 25800.0, lambda _: 99.5, 8.0)
+    assert o["status"] == "BREAKEVEN_STOP"
 
 
 def test_a_ranging_day_trades_half_the_lots(tr: Any) -> None:
@@ -197,7 +219,7 @@ def test_a_ranging_day_trades_half_the_lots(tr: Any) -> None:
     q += [[plan(ts="p")], [plan(ts="d")]]
     t.on_signals(at(10, 0), V, fresh)
     full = int(t.items[0]["lots"])
-    t.update(at(10, 2), 25830.0, lambda _: 125.0)  # flat again
+    flat(t, at(10, 2))
     t.on_signals(at(10, 30), {**V, "ind_live": {"auction": {"profile_shape": "D"}}}, fresh)
     o = t.items[1]
     assert (o["size_mult"], o["profile_shape"]) == (0.5, "D")

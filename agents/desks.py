@@ -10,6 +10,7 @@ from typing import Any
 from agents.briefs import neutral_brief, validate_brief
 from agents.llm import LlmGate
 from agents.prompts import desk_system
+from agents.protocol import envelope
 from agents.settings import Settings
 
 __all__ = ["DeskAgent", "material_key"]
@@ -53,6 +54,7 @@ class DeskAgent:
         self.last_at: dt.datetime | None = None
         self.last_price: float | None = None
         self.last_key: tuple[Any, ...] | None = None
+        self.last_reply: Mapping[str, Any] | None = None
 
     def due(self, now: dt.datetime, facts: Mapping[str, Any], price: float | None) -> str | None:
         if self.last_at is None:
@@ -80,10 +82,24 @@ class DeskAgent:
             return self.brief
         brief = neutral_brief(self.desk, now.isoformat(timespec="seconds"), {}, msg)
         brief.update(warnings=[msg], valid=False, data_failed=msg, trigger="data_check")
+        brief["report"] = envelope(self.desk, brief, None, {"id": None}, self.s.report_ttl_sec)
         self.brief, self.last_at, self.last_key = brief, None, None
         return brief
 
-    def run(self, now: dt.datetime, facts: Mapping[str, Any], price: float | None, why: str) -> dict[str, Any]:
+    def run(
+        self, now: dt.datetime, facts: Mapping[str, Any], price: float | None, why: str,
+        snapshot: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """One report on ``snapshot`` (agents/protocol.py): the brief plus its common envelope (``report``)."""
+        brief = self._run(now, facts, price, why)
+        snap = snapshot or {"id": None}
+        brief["report"] = envelope(self.desk, brief, self.last_reply, snap, self.s.report_ttl_sec)
+        brief["market_snapshot_id"] = snap.get("id")
+        self.brief = brief
+        return brief
+
+    def _run(self, now: dt.datetime, facts: Mapping[str, Any], price: float | None, why: str) -> dict[str, Any]:
+        self.last_reply = None
         ts = now.isoformat(timespec="seconds")
         prev = None
         if self.brief and self.brief.get("valid"):
@@ -105,6 +121,7 @@ class DeskAgent:
                 return brief
             brief = neutral_brief(self.desk, ts, facts, f"agent unavailable: {self.gate.last_error}")
         else:
+            self.last_reply = res.obj
             brief = validate_brief(self.desk, ts, res.obj, facts, price)
         brief["trigger"] = why
         self.brief = brief

@@ -28,7 +28,12 @@ BRIEF_SCHEMA_TEXT = (
     'Reply with ONE JSON object, no prose: {"bias": "LONG"|"SHORT"|"NEUTRAL", "conviction": 0.0-1.0, '
     '"key_levels": [{"price": number, "kind": "support"|"resistance"|"magnet"|"trap"|"pivot", "why": "<=12 words"}] '
     '(at most 5, prices copied from the facts), "changed": "<=20 words: what moved since your last brief", '
-    '"warnings": ["<=15 words each", at most 5], "note": "<=25 words"}. '
+    '"warnings": ["<=15 words each", at most 5], "note": "<=25 words: your interpretation", '
+    '"evidence": ["<=15 words each: OBSERVED facts with their numbers, at most 6"], '
+    '"contradictory_evidence": ["<=15 words each: facts against your bias, at most 5"], '
+    '"invalidation_conditions": ["<=15 words each: what would prove your bias wrong, at most 4"], '
+    '"recommendation": "<=20 words", "data_quality": "HIGH"|"MEDIUM"|"LOW" (how complete and fresh your facts '
+    "are)}. Keep observed facts (evidence) apart from interpretation (note). "
     "LONG = favours buying CE (Nifty up); SHORT = favours buying PE (Nifty down). Use NEUTRAL with low "
     "conviction when the facts are thin, stale or contradictory. Never invent a number that is not in the facts."
 )

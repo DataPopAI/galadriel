@@ -141,7 +141,8 @@ def near_atm_quotes(view: Mapping[str, Any], width: int = 3, now: dt.datetime | 
                     "ltp": lq["ltp"] if fresh else None, "bid": lq["bid"] if fresh else None,
                     "ask": lq["ask"] if fresh else None, "price_src": lq["src"], "price_age_sec": lq["age_sec"],
                     "stale": not fresh, "oi": r.get("oi"), "oi_change": r.get("oi_change"),
-                    "iv": r.get("iv"), "delta": r.get("delta"), "theta": r.get("theta")})  # fmt: skip
+                    "iv": r.get("iv"), "delta": r.get("delta"), "theta": r.get("theta"),
+                    "expiry": r.get("expiry")})  # fmt: skip
     return out
 
 

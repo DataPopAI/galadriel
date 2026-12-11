@@ -93,11 +93,25 @@ class PaperBook:
         if self.st["week"] != w:
             self.st.update(week=w, pnl_week=0.0, open_week=cap)
         if self.st["day"] != d:
-            self.st.update(day=d, pnl_day=0.0, open_day=cap, trades_today=[])
+            self.st.update(day=d, pnl_day=0.0, open_day=cap, trades_today=[], entries_today=0)
 
     @property
     def position(self) -> dict[str, Any] | None:
         return self.st.get("position")
+
+    def entries_today(self) -> int:
+        """Trades ENTERED today (owner 2026-12-12: at most 6 a day): a partial exit is not another trade."""
+        legacy = len([t for t in self.st["trades_today"] if not t.get("partial")]) + (self.position is not None)
+        return max(int(self.st.get("entries_today") or 0), legacy)
+
+    def open_position(self, pos: dict[str, Any]) -> dict[str, Any]:
+        """The supervisor's entry (agents/supervisor.py): the broker-confirmed fill becomes the position."""
+        prev = self.entries_today()
+        self.st["position"] = pos
+        self.st["entries_today"] = prev + 1
+        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
+        self.save()
+        return pos
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -231,7 +245,7 @@ class RiskGuard:
         w = self.window(now, t_open, t_close)
         if w:
             return Verdict(False, w)
-        if len(book.st["trades_today"]) >= self.s.max_trades_day:
+        if book.entries_today() >= self.s.max_trades_day:
             return Verdict(False, "MAX_TRADES_DAY")
         if self.daily_breached(book):
             return Verdict(False, "DAILY_LOSS_LIMIT")

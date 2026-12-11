@@ -65,12 +65,21 @@ def view(now: dt.datetime = NOW, bid: float = 100.0, ask: float = 101.0) -> dict
 
 
 def brief_reply(_m: str, system: str, _u: str) -> dict[str, Any]:
+    if "STRATEGIES AGENT" in system:
+        return {"setup_valid": True, "strategy": "sweep_reversal", "direction": "LONG", "confidence": 70,
+                "quality": "B", "mandatory_conditions": [{"condition": "sweep of PDL reclaimed", "met": True}],
+                "supporting_evidence": ["bid absorption 25525"], "contradictory_evidence": [],
+                "contradiction_explanation": None, "thesis": "buyers defend 25525"}  # fmt: skip
+    if "MEMORY AGENT" in system:
+        return {"context": [{"text": "sweep_reversal worked at PDL", "source": "signals", "date": "2026-12-03",
+                             "relevance": "HIGH"}], "warnings": [], "note": "ok"}  # fmt: skip
     if "EXECUTION AGENT" in system:
         return {"action": "ENTER", "strategy": "sweep_reversal", "side": "CE", "strike": 25500, "lots": 3,
                 "stop_premium": 93.5, "target_premium": 116.0, "confidence": 0.7, "thesis": "buyers defend 25525",
                 "desks_agreeing": ["orderbook", "strategies"]}  # fmt: skip
     return {"bias": "LONG", "conviction": 0.7, "key_levels": [{"price": 25525, "kind": "support", "why": "absorbed"}],
-            "changed": "x", "warnings": [], "note": "up"}  # fmt: skip
+            "changed": "x", "warnings": [], "note": "up", "evidence": ["bid absorption at 25525"],
+            "data_quality": "HIGH"}  # fmt: skip
 
 
 def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0) -> AgentRuntime:
@@ -132,31 +141,38 @@ def test_decision_validation_never_enters_on_malformed() -> None:
 
 
 def test_full_cycle_enter_then_code_stop(tmp_path: Path) -> None:
+    """Orchestrator: 3 specialists on one snapshot → Strategies setup → central decision → risk approval →
+    idempotent PAPER order → supervisor. The stop is on the index; a premium dip alone does not stop."""
     rt = runtime(tmp_path)
     rt.think(NOW)
-    assert set(rt.desks) == {"orderbook", "indicators", "options", "strategies", "memory"}
-    assert all(a.brief and a.brief["valid"] for a in rt.desks.values())
+    assert set(rt.desks) == {"orderbook", "indicators", "options"}
+    snaps = {a.brief["report"]["market_snapshot_id"] for a in rt.desks.values() if a.brief}
+    assert len(snaps) == 1  # every specialist read the same snapshot
+    assert rt.orch.decision is not None and rt.orch.decision["decision"] == "LONG", rt.orch.decision
     rt.tick(NOW)
     pos = rt.book.position
-    assert pos is not None, rt.recent
+    assert pos is not None, (rt.orch.risk, rt.orch.execution)
     assert pos["entry"] == 101.0
-    assert pos["stop"] == 93.5
+    assert pos["stop"] == 92.5  # the premium expected at the index stop (sizing / R:R)
     assert pos["side"] == "CE"
-    # AFFORD: 0.9 × 50,000 / (101 × 65) = 6 lots by cash; the agent asked 3 → 3
-    assert pos["lots"] == 3
-    # the strategy's own exits travel with the position
+    assert pos["lots"] == 7  # AFFORD (engine/risk/sizing.py): cash binds, ₹6,660 a lot with costs
     assert pos["strategy"] == "sweep_reversal"
-    assert pos["time_stop_min"] == 25.0
-    assert pos["invalidation"] == 25515.0
-    assert pos["paid_premium"] == 108.5
-    # the code stop: bid falls through 93.5 → closed at the bid, no model involved
-    rt.view = view(NOW + dt.timedelta(seconds=30), bid=79.0, ask=80.0)
+    assert pos["mgmt"]["stop_fut"] == 25515.0
+    assert pos["approval_id"] and rt.broker.position(SYM) == 7 * 65
+    # a premium dip without the index reaching its stop: HOLD (2026-12-07 noise stops)
+    rt.view = view(NOW + dt.timedelta(seconds=30), bid=90.0, ask=91.0)  # below the old 5 % / 92.5 premium stops
     rt.tick(NOW + dt.timedelta(seconds=30))
+    assert rt.book.position is not None
+    # the index through its stop: closed at the bid, no model involved
+    v = view(NOW + dt.timedelta(seconds=40), bid=88.0, ask=89.0)
+    v["orderbook"]["last_price"] = 25514.0
+    rt.view = v
+    rt.tick(NOW + dt.timedelta(seconds=40))
     assert rt.book.position is None
     t = rt.book.st["trades_today"][-1]
     assert t["reason"] == "STOP"
-    assert t["exit"] == 79.0
-    assert t["pnl"] < 0
+    assert t["exit"] == 88.0
+    assert rt.broker.positions() == {}
     rows = [json.loads(x) for x in (tmp_path / "journal.jsonl").read_text().splitlines()]
     assert [r["event"] for r in rows if r["event"].startswith("FILL")] == ["FILL_BUY", "FILL_SELL"]
 
@@ -198,18 +214,23 @@ def test_trade_plan_from_registry() -> None:
     assert p["strike"] == 25500  # delta 0.50 inside the 0.48-0.62 band, tightest spread
     assert p["invalidation"] == 25515.0  # level 25520 − 5
     assert p["points_to_invalidation"] == 15.0
-    assert p["stop_premium"] == 93.5  # 101 − 0.5 × 15
+    assert p["stop_premium"] == 92.5  # 101 − (0.5 × 15 + the 1.0 spread): the premium at the INDEX stop
     assert p["target_premium"] == 116.0  # 101 + 0.5 × max(15, 25560 − 25530)
     assert p["time_stop_min"] == 25.0
-    assert p["reward_risk"] == 2.0
+    assert p["reward_risk"] == 1.76
+    m = p["management"]
+    assert m["stop_fut"] == 25515.0 and m["t1_pts"] == 30.0 and m["t2_pts"] == 60.0
+    assert m["backstop_premium"] == 65.65  # 101 × (1 − PREMIUM_STOP_PCT 0.35)
     assert trade_plans(view(), reg, CFG, NOW + dt.timedelta(minutes=11)) == []  # the signal is too old
 
 
 def test_entry_must_follow_a_strategy_plan(tmp_path: Path) -> None:
+    from agents.plans import trade_plans
+
     rt = runtime(tmp_path)
     v = rt.view or {}
     q = quote_for(v, "CE", 25500, NOW)
-    plan = rt.exec_context(NOW)["trade_plans"][0]
+    plan = trade_plans(v, rt.reg, CFG, NOW)[0]
     g, book = rt.guard, rt.book
     d = {"strategy": "sweep_reversal", "side": "CE", "strike": 25500, "stop_premium": 93.5,
          "target_premium": 116.0, "confidence": 0.7, "lots": None}  # fmt: skip
@@ -232,10 +253,10 @@ def test_code_exits_on_invalidation_and_time_stop(tmp_path: Path) -> None:
     assert rt.book.position is not None
     t = NOW + dt.timedelta(seconds=20)
     v = view(t, bid=97.0, ask=98.0)
-    v["orderbook"]["last_price"] = 25514.0  # futures through the plan's invalidation 25515
+    v["orderbook"]["last_price"] = 25514.0  # futures through the plan's index stop 25515
     rt.view = v
     rt.tick(t)
-    assert rt.book.st["trades_today"][-1]["reason"] == "INVALIDATED"
+    assert rt.book.st["trades_today"][-1]["reason"] == "STOP"
     (tmp_path / "b").mkdir()
     rt2 = runtime(tmp_path / "b")
     rt2.think(NOW)
@@ -417,8 +438,9 @@ def test_desk_with_failed_data_says_so_and_calls_no_model(tmp_path: Path) -> Non
     assert b is not None
     assert not b["valid"]
     assert b["warnings"] == ["DATA UPDATE FAILED: option chain 18000 s old"]
-    assert rt.exe.decision is None  # no entry while the Options desk's data failed
-    assert len(names) == 4  # the other four desks briefed
+    assert rt.orch.decision is None  # no entry cycle while the Options desk's data failed
+    assert rt.book.position is None
+    assert len(names) == 2  # the other two specialists briefed on their timers
     v["live"]["desks"] = {}
     rt.think(NOW + dt.timedelta(seconds=5))
     assert rt.desks["options"].brief is not None
@@ -437,7 +459,8 @@ def test_no_view_in_session_fails_every_desk(tmp_path: Path) -> None:
 
 
 def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) -> None:
-    """runner_exit in the agents' PAPER book: half at the first target, the runner closes on its trail."""
+    """Position rules in the agents' PAPER book: half at T1 (stop to breakeven + costs), the rest trails and
+    closes on its trail."""
     rt = runtime(tmp_path)
     rt.think(NOW)
     rt.tick(NOW)
@@ -446,16 +469,18 @@ def test_trap_reversal_scales_out_then_trails_in_the_paper_book(tmp_path: Path) 
     lots = int(pos["lots"])
     t = NOW + dt.timedelta(minutes=3)
     v = view(t, bid=float(pos["target"]) + 1.0, ask=float(pos["target"]) + 2.0)
-    v["orderbook"]["last_price"] = float(pos["entry_fut"]) + 30.0
+    v["orderbook"]["last_price"] = float(pos["mgmt"]["t1_fut"]) + 1.0
     rt.view = v
     rt.tick(t)
     pos = rt.book.position
     assert pos is not None
-    assert pos["runner"]["stop_fut"] == float(pos["entry_fut"])  # breakeven on the futures
+    m = pos["mgmt"]
+    assert m["t1_done"] and m["be_done"]
+    assert m["stop_fut"] == round(float(m["entry_fut"]) + float(m["be_pts"]), 2)  # breakeven + costs
     assert int(pos["lots"]) == lots - lots // 2
     t2 = t + dt.timedelta(minutes=2)
     v2 = view(t2, bid=101.0, ask=102.0)
-    v2["orderbook"]["last_price"] = float(pos["entry_fut"]) - 1.0
+    v2["orderbook"]["last_price"] = float(m["entry_fut"]) - 1.0
     rt.view = v2
     rt.tick(t2)
     assert rt.book.position is None
@@ -653,7 +678,7 @@ def test_target_floors_at_min_rr_times_the_premium_risk() -> None:
     reg = load_registry(float(CFG.exe.MIN_TIME_STOP_MIN), float(CFG.exe.MIN_TARGET_PTS))
     v = view()
     c = v["strategies"]["candidates"][0]
-    c.update(level_price=25526.0, target=None)  # invalidation 25521: 9 pts, 4.5 premium < the 5 % floor
+    c.update(level_price=25528.0, target=None)  # invalidation 25523: 7 pts, 3.5 + 1.0 spread < the 5 % floor
     (p,) = trade_plans(v, reg, CFG, NOW)
     assert p["stop_premium"] == 95.95  # 101 × 0.95
     assert p["target_floor"] == "MIN_RR x premium risk"

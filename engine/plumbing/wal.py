@@ -36,8 +36,16 @@ WAL_TABLES = frozenset(
         "preparation_report",
         "telegram_outbox",
         "trade_log_close",  # not a table: the one UPDATE the writer performs (closes an open trade_log row)
+        # the coordinated trading system (migration 0020)
+        "market_snapshots",
+        "agent_analysis",
+        "trade_proposals",
+        "trading_memory",
+        "agent_performance",
+        "active_positions",  # upserted on trade_id (the supervisor's current state of a position)
     }
 )
+UPSERT_KEYS = {"active_positions": ("trade_id",)}
 # trade_log_close may set only these columns, and only on a row that is still open (exit_ts IS NULL);
 # the trade_log_guard trigger then freezes it (Memory §4.6).
 CLOSE_COLUMNS = frozenset(
@@ -102,50 +110,75 @@ class WalWriter:
 
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
+        self.failed: dict[str, str] = {}  # wal_id -> error (skip_errors mode): logged once, never retried in-process
 
-    def flush(self, path: Path) -> int:
-        """Apply every record of ``path`` not yet applied. Returns how many were written now."""
+    def flush(self, path: Path, skip_errors: bool = False) -> int:
+        """Apply every record of ``path`` not yet applied. Returns how many were written now. With
+        ``skip_errors`` a record the database refuses is remembered in ``failed`` and skipped, so one bad row
+        never holds back the rest (the agents' journal); without it the first error raises."""
         import psycopg  # noqa: PLC0415 - the writer process needs it; the engine path does not
         from psycopg import sql  # noqa: PLC0415
 
         written = 0
         with psycopg.connect(self.dsn) as conn:
             for rec in read_wal(path):
-                if rec.table not in WAL_TABLES:
-                    raise ValueError(f"WAL {rec.wal_id}: table {rec.table!r} refused")
-                cols = list(rec.row)
-                if not cols or not all(_IDENT.match(c) for c in cols):
-                    raise ValueError(f"WAL {rec.wal_id}: bad column names")
-                with conn.transaction():
-                    claimed = conn.execute(
-                        "INSERT INTO galadriel.wal_applied (wal_id, table_name) VALUES (%s, %s) "
-                        "ON CONFLICT (wal_id) DO NOTHING RETURNING wal_id",
-                        (rec.wal_id, rec.table),
-                    ).fetchone()
-                    if claimed is None:
-                        continue
-                    if rec.table == "trade_log_close":
-                        sets = [c for c in cols if c in CLOSE_COLUMNS]
-                        if set(cols) - CLOSE_COLUMNS - {"trade_id", "mode"} or not sets:
-                            raise ValueError(f"WAL {rec.wal_id}: trade_log_close may set only {sorted(CLOSE_COLUMNS)}")
-                        upd = sql.SQL(
-                            "UPDATE galadriel.trade_log SET {} WHERE trade_id = %s AND mode = %s AND exit_ts IS NULL"
-                        ).format(sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in sets))
-                        cur = conn.execute(
-                            upd, [*[_adapt(rec.row[c]) for c in sets], rec.row["trade_id"], rec.row["mode"]]
-                        )
-                        if cur.rowcount != 1:
-                            raise ValueError(f"WAL {rec.wal_id}: no open trade {rec.row['trade_id']} to close")
-                        written += 1
-                        continue
-                    stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({})").format(
-                        sql.Identifier(rec.table),
-                        sql.SQL(", ").join(sql.Identifier(c) for c in cols),
-                        sql.SQL(", ").join(sql.Placeholder() for _ in cols),
-                    )
-                    conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
-                written += 1
+                if rec.wal_id in self.failed:
+                    continue
+                if skip_errors:
+                    try:
+                        written += self._one(conn, rec, sql)
+                    except Exception as exc:
+                        self.failed[rec.wal_id] = repr(exc)[:300]
+                    continue
+                written += self._one(conn, rec, sql)
         return written
+
+    def _one(self, conn: Any, rec: WalRecord, sql: Any) -> int:
+        if rec.table not in WAL_TABLES:
+            raise ValueError(f"WAL {rec.wal_id}: table {rec.table!r} refused")
+        cols = list(rec.row)
+        if not cols or not all(_IDENT.match(c) for c in cols):
+            raise ValueError(f"WAL {rec.wal_id}: bad column names")
+        with conn.transaction():
+            claimed = conn.execute(
+                "INSERT INTO galadriel.wal_applied (wal_id, table_name) VALUES (%s, %s) "
+                "ON CONFLICT (wal_id) DO NOTHING RETURNING wal_id",
+                (rec.wal_id, rec.table),
+            ).fetchone()
+            if claimed is None:
+                return 0
+            if rec.table == "trade_log_close":
+                sets = [c for c in cols if c in CLOSE_COLUMNS]
+                if set(cols) - CLOSE_COLUMNS - {"trade_id", "mode"} or not sets:
+                    raise ValueError(f"WAL {rec.wal_id}: trade_log_close may set only {sorted(CLOSE_COLUMNS)}")
+                upd = sql.SQL(
+                    "UPDATE galadriel.trade_log SET {} WHERE trade_id = %s AND mode = %s AND exit_ts IS NULL"
+                ).format(sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(c)) for c in sets))
+                cur = conn.execute(upd, [*[_adapt(rec.row[c]) for c in sets], rec.row["trade_id"], rec.row["mode"]])
+                if cur.rowcount != 1:
+                    raise ValueError(f"WAL {rec.wal_id}: no open trade {rec.row['trade_id']} to close")
+                return 1
+            if rec.table in UPSERT_KEYS:
+                keys = UPSERT_KEYS[rec.table]
+                upd = [c for c in cols if c not in keys]
+                stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}").format(
+                    sql.Identifier(rec.table),
+                    sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                    sql.SQL(", ").join(sql.Identifier(k) for k in keys),
+                    sql.SQL(", ").join(
+                        sql.SQL("{} = EXCLUDED.{}").format(sql.Identifier(c), sql.Identifier(c)) for c in upd
+                    ),
+                )
+                conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
+                return 1
+            stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({})").format(
+                sql.Identifier(rec.table),
+                sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+            )
+            conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
+        return 1
 
 
 def _adapt(v: Any) -> Any:
