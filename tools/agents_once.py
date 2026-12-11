@@ -14,7 +14,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from agents.decision import decide, specialist_score
 from agents.llm import CostMeter, LlmGate, client_from_env
+from agents.plans import trade_plans
+from agents.protocol import make_snapshot
 from agents.risk import PaperBook
 from agents.runner import AgentRuntime
 from agents.settings import Settings
@@ -35,14 +38,26 @@ def main() -> int:
     rt = AgentRuntime(cfg, s, gate, PaperBook(tmp / "book.json", tmp / "j.jsonl", float(cfg.risk.PAPER_CAPITAL)))
     view.setdefault("live", {})["data_ts"] = now.isoformat()  # the saved view is "fresh" for the dry run
     rt.view, rt.armed = view, True
-    rt.orch.last_cycle = None
-    rt.think(now.replace(hour=11) if now.time() < dt.time(9, 25) else now)
-    ov = rt.orch.view()
-    for k in ("reports", "memory", "strategies", "decision", "market_bias", "decision_status"):
+    o = rt.orch
+    # one full analysis cycle on one snapshot, forced (a saved view's signals are usually older than 10 min, so
+    # the plans may all be blocked: the models still answer and the decision engine still decides)
+
+    snap = make_snapshot(view, now)
+    plans = trade_plans(view, rt.reg, cfg, now)
+    rt.memory.preload(now.date())
+    mem = rt.memory.context_for(plans, {})
+    o.memory_agent.run(now, ("dry",), mem, plans)
+    o._specialists(now, view, snap, mem, set(), force=True)
+    o.bias.update(specialist_score(o.reports))
+    rules = [r["text"] for r in mem["rules"]]
+    payload = {"reports": o.reports, "memory": {"curated": o.memory_agent.out, "rules": rules},
+               "trade_plans": plans, "sr_zones": view.get("sr_zones"), "market_bias": o.bias.state}  # fmt: skip
+    o.setup = o.strategies.run(now, snap, payload, plans)
+    o.decision = decide(snap, o.reports, o.setup, plans, o.bias, now)
+    ov = o.view()
+    print(f"plans: {len(plans)} ({sum(1 for p in plans if not p.get('blocked'))} unblocked)")
+    for k in ("reports", "memory", "strategies", "decision", "market_bias"):
         print(f"\n== {k}\n" + json.dumps(ov.get(k), indent=1, default=str))
-    rt.tick(now)
-    print("\n== risk\n" + json.dumps(rt.orch.risk, indent=1, default=str))
-    print("\n== execution\n" + json.dumps(rt.orch.execution, indent=1, default=str))
     print("\n== spend", json.dumps(gate.meter.view()))
     for line in (tmp / "calls.jsonl").read_text().splitlines():
         c = json.loads(line)
