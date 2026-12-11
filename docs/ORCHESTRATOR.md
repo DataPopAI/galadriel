@@ -113,3 +113,57 @@ Options and Strategies agents.
   the book — not built.
 * Agent-performance weights calibration: rows are recorded; weights are NOT refitted automatically (brief:
   only with enough out-of-sample evidence).
+
+## 7. Built (code + tests + deployed 2026-12-12, commits d186905 … )
+
+| Deliverable | Where | State |
+|---|---|---|
+| Shared snapshot + common envelope, strict validation | agents/protocol.py, agents/briefs.py, agents/desks.py | built |
+| Backend orchestrator (entry workflow / position workflow separate) | agents/orchestrator.py, agents/runner.py | built |
+| Specialist prompts (observed vs interpreted, invalidation, data quality, S/R zones, buildup, AMT) | agents/prompts.py | built |
+| Strategies agent (selects a code plan or none; mandatory conditions; contradictions) | agents/strategist.py | built |
+| Memory: retrieval (rules, lessons, strategy record, DB rows) + Memory agent curation, no vote | agents/memory_ctx.py, agents/strategist.py | built |
+| Central decision engine, 7 stages, weighted evidence, hysteresis | agents/decision.py | built |
+| Independent risk approval (APPROVE / REJECT / REQUEST_MODIFICATION, expiry) | agents/approval.py | built |
+| Execution: idempotent orders, fill verification, partial fills | agents/broker.py (PaperBroker) | built (PAPER) |
+| Position supervisor HOLD / PROTECT / PARTIAL_EXIT / CLOSE, reconciliation | agents/supervisor.py, engine/strat/position_rules.py | built |
+| Same rules in the SIM tracker / replays | engine/plumbing/opportunities.py | built |
+| Supabase: market_snapshots, agent_analysis, trade_proposals, active_positions, trading_rules, trading_memory, agent_performance (+ reuse of trade_log / trade_events / decision_log) | migrations/0020_orchestrator.sql, agents/store.py, engine/plumbing/wal.py | built, applied |
+| S/R confluence zones 3 + 3 with order-flow confirmation (absorption, replenishment, fakeout, exhaustion) | engine/ind/sr_zones.py, live view, chart, dashboard | built |
+| Futures + option-chain price × OI buildup | engine/opt/buildup.py, candle poll oi_flag, Options agent facts | built |
+| Dashboard: market bias, decision status, each desk, setup, memory, risk, execution, position management, journal | web/src/components/AgentsPanel.tsx, Dashboard.tsx | built |
+| Tests: protocol, consensus, contradictions, hysteresis, risk verdicts, duplicate orders, partial fills, stop handling, lifecycle, premature-exit prevention, reconciliation, journal to a real Postgres | tests/unit/test_orchestrator.py, tests/unit/test_agents.py, tests/unit/test_opportunities.py, tests/db/test_migrations.py | 973 unit + 44 DB passing |
+
+## 8. How the agents communicate now
+
+Specialists never talk to each other and never to Execution. The orchestrator gives the three specialists the
+same snapshot and the same memory context; their envelopes go to the Strategies agent (with the code's plans);
+its setup and the envelopes go to the decision engine (code); a LONG / SHORT goes to risk approval (code) and then
+to execution (code). Every step writes a row: snapshot → agent_analysis → decision_log → trade_proposals →
+trade_log / trade_events → active_positions → trading_memory / agent_performance.
+
+## 9. Why a position is no longer closed prematurely
+
+No model output reaches the supervisor. Exits are only the approved plan's: the index stop (the strategy's level
+plus a volatility buffer — not the option bid, whose spread and IV flicker caused the 20-second stop-outs), T1 /
+T2, the trail after T1, the unpaid time stop, the hard flat, the daily loss limit, the premium backstop and the
+owner's STOP. A specialist flipping (tests/unit/test_orchestrator.py ``test_an_agent_flipping_never_closes_the_
+position``) changes the dashboard's bias and the next ENTRY, never the open position.
+
+## 10. Remaining limitations
+
+* LIVE trading is not built (broker-side stop orders, Fyers order / position reconciliation); PAPER only.
+* Options-buying hedge structures are not built.
+* All weights and thresholds (decision, S/R, buildup, stops) are initial research values; they are recorded with
+  every decision and must be calibrated out of sample — nothing is refit automatically.
+* Futures OI history exists only from the first session after this deploy (older futures candles were
+  backfilled without OI); the futures buildup reads NO_OI until the first minutes of 14 Dec 2026.
+* The Memory agent's "historical market patterns" use the recorded SIM / replay / PAPER outcomes and weekend
+  lessons; the 8-year price history feeds IV / VRP / levels, not yet a pattern library.
+
+## 11. Deploy and operate
+
+`cd /home/galadriel/galadriel && bash ops/deploy.sh` as root (refused 09:00–15:45 IST on trading days). It
+pulls main, applies migrations (0020) and restarts services. Check afterwards (read-only):
+`sudo -u galadriel bash -lc 'cd ~/galadriel && set -a && . /etc/galadriel/env && set +a && .venv/bin/python -m tools.orch_check'`.
+A dry run of one entry cycle with the real models on a saved view: `python -m tools.agents_once <view.json>`.

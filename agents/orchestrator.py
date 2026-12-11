@@ -194,7 +194,7 @@ class Orchestrator:
             block is None
             and bool(live)
             and not snap.get("stale")
-            and not failed & set(SPECIALISTS)
+            and not failed & {*SPECIALISTS, "strategies"}
             and (gap is None or gap >= self.s.entry_cycle_min_gap_sec)
             and (bool(new) or gap is None or gap >= FLAT_REVIEW_SEC)
         )
