@@ -81,7 +81,7 @@ const ACKS: [string, string][] = [
   ],
   ["LIVE_UNCALIBRATED_ACK", "Allow LIVE before the ECS is calibrated"],
   ["RISK_OVERRIDE_ACK", "Accept loss limits above the spec defaults"],
-  ["AGENT_VETO_MODE", "Agent veto: SHADOW / ACTIVE / OFF"],
+  ["AGENT_VETO_MODE", "Legacy agent veto (retired: the trade-quality evaluator decides)"],
 ];
 
 function inr(v: number | null | undefined): string {
@@ -151,7 +151,7 @@ export function SettingsPage(): React.JSX.Element {
     target: "",
     label: "",
   });
-  const [veto, setVeto] = useState("SHADOW");
+  const [veto, setVeto] = useState("OFF");
   const [q, setQ] = useState("");
   const load = useCallback(() => {
     void fetch("/api/proposals", {

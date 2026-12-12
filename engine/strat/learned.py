@@ -13,8 +13,9 @@ E. Per-strategy, per-regime weights: each (strategy, regime) cell's mean R multi
    Active: a cell with ≥ ``MIN_CELL_TRADES`` trades and a negative shrunk mean is blocked
    (STRATEGY_NEGATIVE_IN_REGIME); among candidates the higher weight leads.
 
-Both switch on only from ``ACTIVE_FROM`` (the end of the PAPER month) AND with enough labelled trades
-(``MIN_TRADES_META``); before that every value is computed and logged as shadow only — it never blocks or ranks.
+Both gate as soon as there are enough labelled trades (``MIN_TRADES_META``) — owner 2026-12-12 21:05: nothing in
+shadow mode; the calendar gate ``ACTIVE_FROM`` is kept only as a record. With fewer trades there is no fitted model
+to gate with, so the values are computed and logged.
 Training data: every closed opportunity the live view simulated (LIVE_SIM), every replay (REPLAY), and the AI
 agent's actual PAPER trades (TAKEN), from ``state_dir()/signals``. Refitted after each session.
 """
@@ -203,7 +204,9 @@ class Learned:
 
     def active(self, day: dt.date) -> bool:
         self._load()
-        return day >= ACTIVE_FROM and int(self.doc.get("trades") or 0) >= MIN_TRADES_META
+        # owner 2026-12-12 21:05: nothing in shadow mode — the calendar gate is gone; the data gate stays (a model
+        # fitted on fewer than MIN_TRADES_META labelled trades does not exist yet, so it cannot gate anything)
+        return int(self.doc.get("trades") or 0) >= MIN_TRADES_META
 
     def score(self, plan: Mapping[str, Any], day: dt.date) -> tuple[float | None, float | None, str | None]:
         """(p_win, strategy weight, block reason when active)."""

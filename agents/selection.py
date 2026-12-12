@@ -87,7 +87,7 @@ SOFT = {
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "mode": "SHADOW",
+    "mode": "ACTIVE",  # owner 2026-12-12 21:05: nothing in shadow mode — paper trading (migration 0025)
     "weights": {
         "compat": 0.25,
         "signal": 0.20,

@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from agents.llm import LlmGate
+from agents.quality import normalize_code
 from agents.settings import Settings
-from agents.veto import normalize_code
 
 __all__ = ["MEMORY_SYSTEM", "STRATEGIES_SYSTEM", "MemoryAgent", "StrategiesAgent", "validate_memory", "validate_setup"]
 
@@ -64,20 +65,26 @@ STRATEGIES_SYSTEM = (
     "EXHAUSTED / REVERSING / CONSOLIDATING), immediate 1-minute pressure and its relation to the day, conflicts and "
     "the explanation. Reason from it: an immediate move against the day trend is a PULLBACK unless the report says "
     "COUNTER_TREND_THREAT with a FADING / REVERSING / EXHAUSTED health.\n"
-    "9. When you refuse (setup_valid false) while unblocked plans exist, name the plan you judged best in strategy "
-    "and give ONE veto_reason_code for the refusal: ABSORPTION_AGAINST (passive size absorbing the move at the "
-    "level), FLOW_AGAINST (order flow / OFI / delta pushing the other way), OI_WALL_AHEAD (heavy open interest "
-    "writing just ahead of the target), NO_ROOM (the next level is too close for T1), LATE_CHASE (the move already "
-    "ran; entry would chase), CONDITIONS_NOT_MET (a mandatory condition fails), LOW_CONFIDENCE (evidence thin or "
-    "mixed), DATA_DOUBT (a report's data is stale or doubtful), OTHER. Keep confidence as your honest setup-quality "
-    "score even when refusing; each refusal is later scored against what the plan would have made.\n"
+    "9. You are a trade-quality evaluator, not a veto authority. Code-generated plans that pass the code's checks go "
+    "on to a statistical expected-value test, the desks and Risk even when you refuse; your refusal is an ADVISORY "
+    "opinion "
+    "that is scored against what the plan would have made. So: give p_win, your honest probability (0-1) that the "
+    "plan you judged (strategy) ends with a net profit after costs — a calibrated probability, scored by Brier and "
+    "log loss, not a mood. When you refuse while unblocked plans exist, name that plan in strategy and give ONE "
+    "veto_reason_code: ABSORPTION_AGAINST, FLOW_AGAINST, OI_WALL_AHEAD, NO_ROOM, LATE_CHASE, CONDITIONS_NOT_MET, "
+    "LOW_CONFIDENCE, DATA_DOUBT, OTHER; veto_evidence = the measurable facts behind it, each with the report or plan "
+    'field and its value (e.g. {"source": "orderbook", "field": "absorption ASK 26100", "value": '
+    '"441 vs 28 lots"}); expected_impact_r = how many R you expect the plan to make (negative = a loss). A '
+    "refusal without measurable evidence carries no weight.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '
     '"mandatory_conditions": [{"condition": "<=12 words", "met": true|false}] (at most 5), '
     '"supporting_evidence": ["<=15 words"] (at most 5), "contradictory_evidence": ["<=15 words"] (at most 5), '
     '"contradiction_explanation": "<=30 words"|null, "maintain_conditions": ["<=12 words"] (at most 3), '
-    '"thesis": "<=30 words", "veto_reason_code": "<code>"|null}.'
+    '"thesis": "<=30 words", "p_win": 0-1, "veto_reason_code": "<code>"|null, '
+    '"veto_evidence": [{"source": "orderbook|options|indicators|plan|market_state", "field": "<=8 words", '
+    '"value": "<=8 words"}] (at most 4), "expected_impact_r": number|null}.'
 )
 
 MEMORY_SYSTEM = (
@@ -96,6 +103,22 @@ def _strs(x: Any, n: int, k: int = 140) -> list[str]:
     if not isinstance(x, (list, tuple)):
         return []
     return [" ".join(str(i).split())[:k] for i in list(x)[:n] if str(i).strip()]
+
+
+def _prob(x: Any) -> float | None:
+    try:
+        p = float(x)
+    except (TypeError, ValueError):
+        return None
+    return p if 0.0 <= p <= 1.0 else None
+
+
+def _num(x: Any) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 def validate_setup(reply: Mapping[str, Any] | None, plans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -146,6 +169,13 @@ def validate_setup(reply: Mapping[str, Any] | None, plans: Sequence[Mapping[str,
         # the setup is invalid (confidence above is zeroed then)
         "veto_reason_code": None if valid else normalize_code(r.get("veto_reason_code")),
         "raw_confidence": max(0.0, min(100.0, conf)),
+        "p_win": _prob(r.get("p_win")),
+        "veto_evidence": [
+            {k: " ".join(str(e.get(k) or "").split())[:60] for k in ("source", "field", "value")}
+            for e in list(r.get("veto_evidence") or [])[:4]
+            if isinstance(e, Mapping) and e.get("field") and e.get("value") not in (None, "")
+        ],
+        "expected_impact_r": _num(r.get("expected_impact_r")),
         "errors": errors,
     }
 

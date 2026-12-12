@@ -154,6 +154,26 @@ def veto_scorecard(items: list[dict[str, Any]], trace: Path) -> tuple[list[dict[
     return out, card
 
 
+def _quality_summary(o: Any) -> dict[str, Any]:
+    """The trade-quality evaluator on the replayed day: the model it used (walk-forward), each candidate's pipeline
+    verdict and simulated outcome, VOC of the actual vetoes and of the Strategies agent's (advisory) refusals."""
+    from agents.quality import voc  # noqa: PLC0415
+
+    rows = o.ledger.rows
+    res = o.ledger.outcomes()
+    return {
+        "model_outcomes": len(o.quality.rows), "model_sessions": len({r["day"] for r in o.quality.rows}),
+        "agent_calibration_weight": o.calib.get("weight"),
+        "candidates": [{k: r.get(k) for k in ("ts", "strategy", "side", "regime", "pipeline_verdict", "vetoed_by",
+                                               "traded", "reason", "agent_verdict", "agent_p_win", "quality",
+                                               "entry_premium", "exit_premium", "status", "pnl", "mfe", "mae",
+                                               "mfe_pts", "mae_pts", "veto_effect", "evidence")} for r in rows],
+        "voc_actual": voc(res),
+        "voc_agent_refusals": voc([{**r, "vetoed_by": "STRATEGIES_AGENT (advisory)"} for r in res if r["refused"]]),
+        "open_at_end": sum(1 for r in rows if r.get("status") == "OPEN"),
+    }  # fmt: skip
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
     day = dt.date.fromisoformat(sys.argv[1])
@@ -179,11 +199,25 @@ def main() -> int:
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     rt = AgentRuntime(cfg, s, gate, book)
     rt.orch.tracer.directory = out_dir / f"{day}.trace"  # the decision trace of the replayed day (agents/trace.py)
-    # the scored-veto ledger of the replayed day (agents/veto.py): never the live ledger
-    from agents.veto import VetoLedger  # noqa: PLC0415
+    # trade-quality evaluator, walk-forward: the counterfactual ledger of the replayed day in the output folder (never
+    # the live ledger, no database), and the EV model fitted only on the recorded sessions BEFORE the day — the live
+    # history's signals files (code simulation), read-only
+    from agents.counterfactual import CounterfactualLedger  # noqa: PLC0415
 
-    (out_dir / f"{day}.veto.json").unlink(missing_ok=True)
-    rt.orch.veto = VetoLedger(out_dir / f"{day}.veto.json")
+    hist = Path(os.environ.get("GALADRIEL_HISTORY_SIGNALS_DIR", "/var/lib/galadriel/signals"))
+
+    def history(d_: str) -> list[dict[str, Any]]:
+        if d_ >= day.isoformat():
+            return []
+        try:
+            return [o for o in json.loads((hist / f"{d_}.json").read_text()) if isinstance(o, dict)]
+        except (OSError, ValueError):
+            return []
+
+    (out_dir / f"{day}.ledger.json").unlink(missing_ok=True)
+    rt.orch.ledger = CounterfactualLedger(cfg, out_dir / f"{day}.ledger.json", rt.orch.lot)
+    rt.orch.signals_reader = history
+    rt.orch.quality_day = None
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
@@ -308,7 +342,7 @@ def main() -> int:
                          "exit_reason", "agents_verdict", "agents_reason")} for o in sim_items]},
         # every code-simulated setup against what the agents decided in the cycles that saw it (audit 2026-12-12)
         "veto_scorecard": scorecard,
-        "scored_veto": (rt.orch.veto.resolve(list(lv.opps.items)), rt.orch.veto.scores())[1],
+        "trade_quality": _quality_summary(rt.orch),
         "model_calls": len([c for c in calls if c.get("in") is not None]),
         "model_errors": len([c for c in calls if c.get("error")]),
         "cost_usd": round(sum(float(c.get("usd") or 0) for c in calls), 3),

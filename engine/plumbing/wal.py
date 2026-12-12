@@ -49,6 +49,7 @@ WAL_TABLES = frozenset(
         "strategy_selection_execution",
         "strategy_performance",
         "decision_trace",
+        "counterfactual_ledger",  # migration 0025: every candidate's decision-time record and simulated outcome
     }
 )
 UPSERT_KEYS = {"active_positions": ("trade_id",)}

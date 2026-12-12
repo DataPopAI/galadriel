@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,11 @@ def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0) -
     rt = AgentRuntime(CFG, s, gate, book)
     rt.armed = True
     rt.view = view()
+    # the mechanics tests size on the full AFFORD limit; the trade-quality and selection multipliers (≤ 1) have
+    # their own tests (tests/unit/test_quality.py)
+    rt.orch._allocation = lambda _dec: 1.0  # type: ignore[method-assign]
+    rt.orch.qcfg = replace(rt.orch.qcfg, uncertain_size=1.0)
+    rt.orch.quality.cfg = rt.orch.qcfg
     return rt
 
 

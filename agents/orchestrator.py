@@ -39,6 +39,7 @@ from typing import Any
 from agents.approval import RiskApprover, review_structure
 from agents.broker import Broker
 from agents.compat import load_matrix
+from agents.counterfactual import CounterfactualLedger
 from agents.daytype import ROUTER_RULES, bars5, context_from_db, day_type, direction_5m, route, session_vwap
 from agents.decision import SPECIALISTS, MarketBias, decide, specialist_score
 from agents.desks import DeskAgent
@@ -50,6 +51,7 @@ from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.plans import trade_plans
 from agents.protocol import make_snapshot
+from agents.quality import QualityConfig, QualityModel, calibration, outcome_from_signal, session_phase, voc
 from agents.regime import RegimeClassifier
 from agents.risk import PaperBook, RiskGuard, quote_for
 from agents.selection import DEFAULT_CONFIG, select
@@ -63,8 +65,8 @@ from agents.trace import Tracer, report_status
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
-from agents.veto import NEVER_OVERRULED, VetoLedger
 from engine.opt.buildup import chain_buildup
+from engine.plumbing.opportunities import read_signals
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
@@ -143,9 +145,18 @@ class Orchestrator:
             state_dir() / "agents" / "trace" if store is not None else None,
             sink=self._trace_sink,
         )
-        # the scored veto: every refusal of a live plan, joined to the code simulation's outcome (agents/veto.py)
-        self.veto = VetoLedger(state_dir() / "agents" / "veto_ledger.json" if store is not None else None)
-        self.veto_last: dict[str, Any] = {}
+        # trade-quality evaluator (owner 2026-12-12 21:05): the counterfactual ledger of every candidate, the
+        # expected-value model refitted daily on sessions before today, the Strategies agent's calibration
+        self.ledger = CounterfactualLedger(
+            cfg, state_dir() / "agents" / "counterfactual_ledger.json" if store is not None else None, lot,
+            sink=self._trace_sink)  # fmt: skip
+        self.qcfg = QualityConfig.from_settings(s)
+        self.quality = QualityModel([], self.qcfg)
+        self.calib: dict[str, Any] = calibration([])
+        self.quality_day: dt.date | None = None
+        self.signals_reader: Callable[[str], list[dict[str, Any]]] = read_signals  # replays read the live history
+        self.quality_last: dict[str, Any] = {}
+        self.confirm_tries: dict[tuple[str, str, str], int] = {}
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -322,8 +333,8 @@ class Orchestrator:
             self.status = "STOPPED"
             return
         live = [p for p in plans if not p.get("blocked")]
-        if self.veto.rows:
-            self.veto.resolve(view.get("signals") or [])
+        if self.quality_day != now.date():
+            self._refit_quality(now)
         mem_ctx = self.memory.context_for(
             live or plans,
             {
@@ -422,16 +433,11 @@ class Orchestrator:
                 self.s.strategies_model,
                 now,
             )
-        chosen = None
-        if str(self.sel_cfg.get("mode")).upper() == "ACTIVE" and (self.selection.get("selected") or {}).get(
-                "strategy") and not self.selection["selected"].get("shadow_only"):  # fmt: skip
-            chosen = next((p for p in plans if p.get("strategy") == self.selection["selected"]["strategy"]), None)
-        sv = self._score_veto(now, setup, live)
-        if chosen is None and sv.get("overrule") and str(self.s.veto_mode).upper() == "SCORED":
-            chosen = next((p for p in live if p.get("strategy") == sv["strategy"]), None)
-            sv["applied"] = chosen is not None
+        # statistical expected-value evaluation of every live candidate (the agent's refusal is one conditioning input)
+        quality = self._evaluate_candidates(now, setup, live)
+        chosen = self._choose(plans, quality)
         with tr.span("decision", timing):
-            dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
+            dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen, quality=quality)
         took = time.perf_counter() - t_cycle
         if took > float(self.s.decision_max_cycle_sec) and dec.get("decision") in ("LONG", "SHORT", "STRADDLE"):
             tr.count("decisions_rejected_slow_cycle")
@@ -443,8 +449,8 @@ class Orchestrator:
             "selected": (self.selection.get("selected") or {}).get("strategy"),
             "mode": self.sel_cfg.get("mode"),
         }
-        dec["scored_veto"] = sv
         dec["decision_id"] = f"D{now:%Y%m%d-%H%M%S}-{snap['id'][-6:]}"
+        self._ledger_cycle(now, view, setup, live, quality, dec)
         self.decision = dec
         self.recent = [
             *self.recent,
@@ -464,7 +470,8 @@ class Orchestrator:
                         "score": ms.get("score")},
                  selection={k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")},
                  live_plans=[str(p.get("strategy")) for p in live],
-                 veto={k: sv.get(k) for k in ("code", "verdict", "overrule", "applied", "strategy")})  # fmt: skip
+                 quality={k: (v or {}).get("verdict") for k, v in quality.items()},
+                 advisory_refusal=setup.get("veto_reason_code"))  # fmt: skip
         tr.event(now, "DECISION", snap["id"], decision_id=dec["decision_id"], decision=dec["decision"],
                  strategy=dec.get("strategy"), side=dec.get("side"), consensus=dec.get("consensus_score"),
                  stage=dec.get("stage"), why=(dec.get("reasoning") or [])[-1:])  # fmt: skip
@@ -477,30 +484,131 @@ class Orchestrator:
             self.status = "NO_TRADE"
             self._proposal(dec, setup, snap, None, None, None, now)
 
-    def _score_veto(self, now: dt.datetime, setup: Mapping[str, Any], live: list[dict[str, Any]]) -> dict[str, Any]:
-        """Record this cycle's refusal (or entry) in the veto ledger and say whether the refusal's reason code is
-        proven HARMFUL — then, and only in veto_mode SCORED, the refused plan goes on to the specialist checks."""
-        if not live:
-            return {}
-        conf = setup.get("raw_confidence")
-        if setup.get("setup_valid"):
-            p = next((x for x in live if x.get("strategy") == setup.get("strategy")), None)
-            if p is not None:
-                self.veto.record(now, "ENTRY", str(p["strategy"]), p.get("side"), "|".join(_opportunity_key(p)),
-                                 None, conf)  # fmt: skip
-            self.veto_last = {}
-            return {}
-        code = str(setup.get("veto_reason_code") or "OTHER")
-        named = next((x for x in live if x.get("strategy") == setup.get("strategy")), None)
-        for p in [named] if named is not None else live:  # an unnamed refusal refuses every live plan
-            self.veto.record(now, "VETO", str(p["strategy"]), p.get("side"), "|".join(_opportunity_key(p)), code, conf)
-        verdict = self.veto.verdict(code)
-        overrule = (verdict == "HARMFUL" and code not in NEVER_OVERRULED and named is not None
-                    and setup.get("status") == "SUCCESS")  # fmt: skip
-        self.veto_last = {"ts": now.isoformat(timespec="seconds"), "code": code, "verdict": verdict,
-                          "overrule": overrule, "applied": False, "mode": str(self.s.veto_mode).upper(),
-                          "strategy": None if named is None else named["strategy"]}  # fmt: skip
-        return dict(self.veto_last)
+    # == trade-quality evaluator (owner 2026-12-12 21:05) =======================================================
+    def _refit_quality(self, now: dt.datetime) -> None:
+        """Once a day: the EV model on every closed simulated candidate of the sessions BEFORE today (signals files —
+        the live view's code simulation — and the counterfactual ledger), one outcome per plan, per lot, net of
+        costs; and the Strategies agent's calibration on its resolved forecasts."""
+        today = now.date()
+        rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for k in range(1, int(self.qcfg.lookback_days) * 7 // 5 + 1):
+            d = today - dt.timedelta(days=k)
+            if d.weekday() >= 5:
+                continue
+            for o in self.signals_reader(d.isoformat()):
+                if o.get("kind") != "SIGNAL":
+                    continue
+                r = outcome_from_signal(o)
+                if r is not None:
+                    rows[(r["strategy"], r["side"], r["ts"][:16])] = r
+        led = self.ledger.outcomes(before_day=today.isoformat())
+        for r in led:  # the ledger's own simulation of the same plan replaces the tracker's (no double count)
+            rows[(r["strategy"], r["side"], str(r["ts"])[:16])] = r
+        self.quality = QualityModel(rows.values(), self.qcfg)
+        self.calib = calibration([r for r in led if r.get("p_win") is not None], self.qcfg.oos_frac,
+                                 self.qcfg.calib_min_n, self.qcfg.agent_w_max)  # fmt: skip
+        self.quality_day = today
+        self.confirm_tries = {}
+        log.info(
+            "trade-quality model: %d outcomes, %d sessions; agent calibration n=%s weight=%s",
+            len(rows),
+            len({r["day"] for r in rows.values()}),
+            self.calib.get("n"),
+            self.calib.get("weight"),
+        )
+
+    def _evaluate_candidates(self, now: dt.datetime, setup: Mapping[str, Any], live: list[dict[str, Any]],
+                             ) -> dict[str, dict[str, Any]]:  # fmt: skip
+        """The EV verdict of every live code plan. The Strategies agent's refusal enters as a conditioning variable
+        (its reason code's own track record) and its probability only with an out-of-sample-earned weight."""
+        refused = not setup.get("setup_valid")
+        named = setup.get("strategy")
+        out: dict[str, dict[str, Any]] = {}
+        for p in live:
+            sid = str(p.get("strategy"))
+            mine = named == sid
+            reason = setup.get("veto_reason_code") if refused and (mine or not named) else None
+            cand = {"strategy": sid, "side": p.get("side"), "regime": self.regime.get("regime") or "UNKNOWN",
+                    "session": session_phase(now.isoformat())}  # fmt: skip
+            out[sid] = self.quality.evaluate(cand, reason, setup.get("p_win") if mine else None,
+                                             float(self.calib.get("weight") or 0.0))  # fmt: skip
+        self.quality_last = {"ts": now.isoformat(timespec="seconds"), "candidates": out}
+        return out
+
+    def _choose(self, plans: list[dict[str, Any]], quality: Mapping[str, Mapping[str, Any]],
+                ) -> dict[str, Any] | None:  # fmt: skip
+        """Strategy evaluation → the plan that goes on: the selection engine's pick, or its next queued
+        alternative when the pick is statistically vetoed (positive-expectancy candidates are prioritised)."""
+        if str(self.sel_cfg.get("mode")).upper() != "ACTIVE" or self.selection.get("result") != "SELECTED":
+            return None
+        sel = self.selection.get("selected") or {}
+        order = [(sel.get("strategy"), sel.get("score")),
+                 *[(a.get("strategy"), a.get("final")) for a in self.selection.get("alternatives") or []]]  # fmt: skip
+        reg = self.selection.get("regime")
+        for sid, score in order:
+            if sid and (quality.get(sid) or {}).get("verdict") != "STATISTICAL_VETO":
+                p = next((x for x in plans if x.get("strategy") == sid and not x.get("blocked")), None)
+                if p is not None:
+                    return {**p, "selection_score": score, "selection_regime": reg}
+        top = order[0][0] if order else None
+        p0 = next((x for x in plans if x.get("strategy") == top), None) if top else None
+        return None if p0 is None else {**p0, "selection_score": order[0][1], "selection_regime": reg}
+
+    def _ledger_cycle(  # noqa: PLR0917
+        self, now: dt.datetime, view: Mapping[str, Any], setup: Mapping[str, Any], live: list[dict[str, Any]],
+        quality: Mapping[str, Mapping[str, Any]], dec: dict[str, Any],
+    ) -> None:  # fmt: skip
+        """Every live candidate of this cycle into the counterfactual ledger with what was known now; a desk
+        conflict re-opens the opportunity for the next cycle (≤ 3 times a day)."""
+        ms = self.market_state.get("day") or {}
+        for p in live:
+            sid = str(p.get("strategy"))
+            key = _opportunity_key(p)
+            mine = setup.get("strategy") == sid or not setup.get("strategy")
+            refused = not setup.get("setup_valid") and mine
+            q = quality.get(sid) or {}
+            if dec.get("strategy") == sid and dec.get("decision") in ("LONG", "SHORT", "STRADDLE"):
+                verdict, vetoed = "TO_RISK", None
+            elif dec.get("strategy") == sid and dec.get("vetoed_by") == "STATISTICAL":
+                verdict, vetoed = "STATISTICAL_VETO", "STATISTICAL"
+            elif dec.get("strategy") == sid and dec.get("confirmation_requested"):
+                verdict, vetoed = "CONFIRMATION_REQUESTED", "DESK_CONFLICT"
+            elif dec.get("strategy") == sid:
+                verdict, vetoed = "NO_TRADE", "DECISION"
+            else:
+                verdict, vetoed = "NOT_SELECTED", "SELECTION"
+            self.ledger.record(now, "|".join(key), p, quote_for(view, str(p.get("side")), float(p.get("strike") or 0),
+                                                                 now), {
+                "pipeline_verdict": verdict, "vetoed_by": vetoed, "traded": False,
+                "reason": setup.get("veto_reason_code") if refused else None,
+                "evidence": setup.get("veto_evidence") if refused else None,
+                "agent_p_win": setup.get("p_win") if mine else None,
+                "agent_verdict": "REFUSED" if refused else "CHOSEN" if setup.get("strategy") == sid else "OTHER",
+                "agent_confidence": setup.get("raw_confidence"), "quality": {k: q.get(k) for k in (
+                    "verdict", "ev", "ev_sd", "p_ev_negative", "n_equivalent", "sufficient")},
+                "agents": {a: {k: (self.reports.get(a) or {}).get(k) for k in ("direction", "confidence",
+                                                                               "data_quality", "status")}
+                           for a in SPECIALISTS},
+                "market_state": {k: ms.get(k) for k in ("direction", "strength", "health", "score")},
+                "regime": self.regime.get("regime"), "session": session_phase(now.isoformat()),
+                "decision_id": dec.get("decision_id"),
+            })  # fmt: skip
+            if verdict == "CONFIRMATION_REQUESTED":
+                n = self.confirm_tries.get(key, 0)
+                if n < 3:
+                    self.confirm_tries[key] = n + 1
+                    self.seen_plans.discard(key)  # re-checked at the next cycle (≥ entry_cycle_min_gap_sec)
+
+    def _ledger_bid(
+        self, view: Mapping[str, Any] | None, now: dt.datetime
+    ) -> Callable[[Mapping[str, Any]], float | None]:
+        def bid(r: Mapping[str, Any]) -> float | None:
+            if view is None:
+                return None
+            q = quote_for(view, str(r.get("side")), float(r.get("strike") or 0), now)
+            return None if q is None or q.bid is None else float(q.bid)
+
+        return bid
 
     def _plans(self, view: Mapping[str, Any], now: dt.datetime, recheck: bool = False) -> list[dict[str, Any]]:
         """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment.
@@ -524,10 +632,13 @@ class Orchestrator:
             tp = {**tp, "router": why} if ok else {**tp, "blocked": f"ROUTER: {why}", "router": why}
         if tp is not None and str(self.s.trend_mode).upper() != "ACTIVE" and not tp.get("blocked"):
             tp = {**tp, "blocked": "SHADOW_MODE", "shadow_signal": True}  # shown and logged, never decided
-        for p in plans:  # level / reversal strategies: the router's verdict is logged, not enforced (untested)
-            if p.get("side") in ("CE", "PE"):
+        for p in plans:  # level / reversal strategies: the day-type router is ENFORCED (owner 2026-12-12 21:05: nothing
+            # in shadow mode; untested on history — its effect is measured in the counterfactual ledger)
+            if p.get("side") in ("CE", "PE") and p.get("strategy") not in (TREND_ID, ORB_ID):
                 ok, why = route("LEVEL", str(p["side"]), dtype, dir5)
-                p["router_shadow"] = "allowed" if ok else f"would block: {why}"
+                p["router"] = "allowed" if ok else why
+                if not ok and not p.get("blocked"):
+                    p["blocked"] = f"ROUTER: {why}"
         ost = copy.deepcopy(self.orb_state) if recheck else self.orb_state
         op = orb_plan(view, self.cfg, now, self.orb_ctx, ost) if self.orb_ctx.get("atr_d") else None
         if op is not None and str(self.s.orb_mode).upper() != "ACTIVE" and not op.get("blocked"):
@@ -567,7 +678,7 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view) * self._allocation(dec),
+            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec),
         )
         self.risk = risk
         if risk["verdict"] != "APPROVE" or qce is None or qpe is None:
@@ -633,6 +744,7 @@ class Orchestrator:
         t_close: dt.time,
     ) -> None:
         self.supervisor.tick(now, view, fut, atr)
+        self.ledger.update(now, fut, self._ledger_bid(view, now), atr)
         while True:
             try:
                 item = self.queue.get_nowait()
@@ -676,13 +788,16 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view) * self._allocation(dec),
+            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec),
         )
         tr.sample("risk_review", (time.perf_counter() - t_risk) * 1000)
         tr.event(now, "RISK", snap.get("id"), decision_id=dec.get("decision_id"), approval_id=risk.get("approval_id"),
                  verdict=risk.get("verdict"), reason=risk.get("reason"), lots=risk.get("lots"),
                  quote_age_sec=None if q is None else getattr(q, "age_sec", None))  # fmt: skip
         self.risk = risk
+        self.ledger.mark(now, "|".join(_opportunity_key(p)), traded=risk["verdict"] == "APPROVE" and q is not None,
+                         vetoed_by=None if risk["verdict"] == "APPROVE" else "RISK",
+                         pipeline_verdict="RISK_" + str(risk["verdict"]))  # fmt: skip
         if risk["verdict"] != "APPROVE" or q is None:
             self.status = "RISK_" + str(risk["verdict"])
             self.execution = {"status": "NOT_SENT", "reason": risk.get("reason")}
@@ -991,11 +1106,35 @@ class Orchestrator:
             "trend_lifecycle": self.lifecycle or None,
             "market_state": self.market_state or None,
             "trace": self.tracer.summary(),
-            "veto": {**self.veto.scores(), "mode": str(self.s.veto_mode).upper(), "last": self.veto_last},
+            "trade_quality": {
+                "last": self.quality_last,
+                "outcomes": len(self.quality.rows),
+                "sessions": len({r["day"] for r in self.quality.rows}),
+                "agent_calibration": self.calib,
+                "voc": voc(
+                    [
+                        *self.ledger.outcomes(),
+                        *[
+                            {**r, "vetoed_by": "STRATEGIES_AGENT (advisory)"}
+                            for r in self.ledger.outcomes()
+                            if r.get("refused")
+                        ],
+                    ]
+                ),
+                "thresholds": {
+                    k: getattr(self.qcfg, k)
+                    for k in ("veto_p", "positive_p", "n_floor", "min_sessions", "oos_p", "uncertain_size")
+                },
+            },
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
         }
+
+
+def _size_factor(dec: Mapping[str, Any]) -> float:
+    """The trade-quality verdict's multiplier on the existing risk limit (≤ 1): POSITIVE 1, UNCERTAIN 0.5."""
+    return max(0.0, min(1.0, float(dec.get("size_factor") or 1.0)))
 
 
 def _opportunity_key(p: Mapping[str, Any]) -> tuple[str, str, str]:

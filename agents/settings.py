@@ -43,10 +43,15 @@ class Settings:
     # evidence describes a market that has moved on (audit 2026-12-12, finding H1; brief: "excessive latency or stale
     # information results in a safe NO-TRADE decision"). Starting value: ~4× a normal cycle (15–25 s)
     decision_max_cycle_sec: float = 90.0
-    # the Strategies agent's refusals (agents/veto.py): ABSOLUTE = every refusal stands, the score is recorded
-    # (default); SCORED = owner switch, a refusal whose reason code is proven HARMFUL (n >= 20, P >= 0.8) is overruled
-    # and the plan decided with the specialist checks and the unchanged risk approval
-    veto_mode: str = "ABSOLUTE"
+    # trade-quality evaluator (agents/quality.py; owner 2026-12-12 21:05 + spec §4): configurable thresholds
+    quality_veto_p: float = 0.95  # posterior P(EV < 0) for a statistical veto
+    quality_positive_p: float = 0.80  # posterior P(EV > 0) for POSITIVE
+    quality_n_floor: float = 30.0  # minimum equivalent independent observations (20 is never enough)
+    quality_min_sessions: int = 10  # distinct sessions of the strategy
+    quality_rho: float = 0.2  # intraday correlation of outcomes (design effect)
+    quality_oos_p: float = 0.80  # the train-only model must agree at this probability
+    quality_uncertain_size: float = 0.5  # risk multiplier (≤ 1) for an UNCERTAIN candidate
+    quality_lookback_days: int = 90
     # 2026-12-04 live: grok-4.7 desk answers p50 10.5 s, p90 16.7 s, max 19.8 s; 6/122 hit the old 20 s
     # read timeout. 60 s + one retry on a timeout; a slow answer never delays a stop (agent thread).
     timeout_sec: float = 60.0
@@ -77,7 +82,7 @@ class Settings:
     # trend-day engine (agents/trend.py): SHADOW = its regime and plans are computed and shown, never traded;
     # ACTIVE = trend entries are decided. SHADOW until a variant has positive out-of-sample expectancy
     # (tools/trend_backtest.py, 2026-12-12: baseline test PF 0.86, −0.11 R a trade)
-    trend_mode: str = "SHADOW"
+    trend_mode: str = "ACTIVE"  # owner 2026-12-12 21:05: nothing in shadow mode (paper); test PF was 0.86 — §23
     # confirmed 5-minute ORB (agents/orb.py): ACTIVE (paper) — tools/router_backtest.py's chosen variant R1 passed the
     # out-of-sample bar on 2026-12-12 (test 2023-01-01 … 2026-12-08: 348 trades, PF 1.23, +0.11 R, t 1.47); the
     # live-only desk checks (option writers, real delta, absorption) are on top of it and measured in paper

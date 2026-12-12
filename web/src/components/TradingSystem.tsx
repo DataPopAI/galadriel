@@ -136,6 +136,7 @@ interface Orch {
   selection?: Obj | null;
   trend_lifecycle?: Obj | null;
   market_state?: Obj | null;
+  trade_quality?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -536,6 +537,7 @@ export function TradingSystemPanel({
             dir={o.direction ?? null}
           />
         ) : null}
+        {o?.trade_quality ? <TradeQuality q={o.trade_quality} /> : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
           in; START arms trading, STOP halts it and closes every open position
@@ -1179,6 +1181,44 @@ const HEALTHS = [
 ];
 const nice = (x: string) =>
   x.charAt(0) + x.slice(1).toLowerCase().replace(/_/g, " ");
+
+// Trade-quality evaluator (owner 2026-12-12 21:05): the EV verdict of each live candidate, the Strategies agent's
+// calibration and the Veto Opportunity Cost (+ = vetoes missed net profit, − = they avoided net losses)
+const show = (x: unknown): string =>
+  typeof x === "number" || typeof x === "string" || typeof x === "boolean"
+    ? String(x)
+    : "—";
+
+function TradeQuality({ q }: { q: Obj }) {
+  const last = (q["last"] as Obj | undefined) ?? {};
+  const cands = Object.entries(
+    (last["candidates"] as Record<string, Obj> | undefined) ?? {},
+  );
+  const cal = (q["agent_calibration"] as Obj | undefined) ?? {};
+  const voc = (q["voc"] as Obj | undefined) ?? {};
+  const rupee = (x: unknown) =>
+    typeof x === "number" ? `₹${Math.round(x).toLocaleString("en-IN")}` : "—";
+  return (
+    <div className="muted">
+      <div>
+        <b>Trade quality</b> · model {show(q["outcomes"] ?? 0)} outcomes /{" "}
+        {show(q["sessions"] ?? 0)} sessions · agent calibration n{" "}
+        {show(cal["n"] ?? 0)}, Brier {show(cal["brier"] ?? "—")}, weight{" "}
+        {show(cal["weight"] ?? 0)} · VOC {rupee(voc["total"])} (
+        {show(voc["n"] ?? 0)})
+      </div>
+      {cands.map(([sid, v]) => (
+        <div key={sid} className="muted">
+          {sid}: <b>{show(v.verdict)}</b> · EV {rupee(v["ev"])}/lot ±{" "}
+          {rupee(v["ev_sd"])} · P(EV&lt;0) {show(v["p_ev_negative"])} · n_eq{" "}
+          {show(v["n_equivalent"])}
+          {v.reason ? ` · agent's advisory reason ${show(v.reason)}` : ""} ·
+          size ×{show(v["size_factor"])}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function TrendDimensions({ t }: { t: Obj }) {
   const v = t as unknown as LifeView;

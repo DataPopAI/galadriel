@@ -144,11 +144,14 @@ def decide(  # noqa: PLR0917
     bias: MarketBias,
     now: dt.datetime,
     selected: Mapping[str, Any] | None = None,
+    quality: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One centralized decision. ``setup`` is the Strategies agent's validated output; ``plans`` the code's
-    trade plans of this snapshot. ``selected``: the strategy selection engine's choice when it runs ACTIVE
-    (agents/selection.py) — then it is decided like a code-primary plan (specialist checks; the Strategies agent's
-    view recorded, not a veto)."""
+    trade plans of this snapshot. ``selected``: the strategy selection engine's choice (agents/selection.py, ACTIVE)
+    — decided like a code-primary plan (desk checks; the Strategies agent's view is advisory, never a veto).
+    ``quality``: the trade-quality model's verdict per strategy (agents/quality.py) — a STATISTICAL_VETO (posterior
+    P(EV < 0) ≥ 95 %, sufficient sample, confirmed out of sample) is the only veto beyond the objective checks; an
+    UNCERTAIN verdict travels with the decision as an advisory warning and a size factor."""
     sid = snapshot.get("id")
     reasons: list[str] = []
     stages: dict[str, Any] = {}
@@ -192,10 +195,28 @@ def decide(  # noqa: PLR0917
     # event inside its own window), then the trend-day plan — each already passed the router and its own checks
     code = next((p for cid in (ORB_ID, TREND_ID) for p in plans if p.get("strategy") == cid and not p.get("blocked")),
                 None)  # fmt: skip
+    qmap = quality or {}
+
+    def stat_veto(p: Mapping[str, Any]) -> bool:
+        v = qmap.get(str(p.get("strategy"))) or {}
+        out["quality"] = v or None
+        out["size_factor"] = float(v.get("size_factor") or 1.0) if v else 1.0
+        if v.get("verdict") == "STATISTICAL_VETO":
+            stages["5_quality"] = "STATISTICAL_VETO"
+            out.update(strategy=p.get("strategy"), side=p.get("side"), vetoed_by="STATISTICAL")
+            reasons.append(f"stage 5: statistical veto of {p.get('strategy')} — EV {v.get('ev')} ₹/lot, "
+                           f"P(EV<0) {v.get('p_ev_negative')}, n_eq {v.get('n_equivalent')}, out-of-sample "
+                           f"{(v.get('oos') or {}).get('holdout_mean')}")  # fmt: skip
+            return True
+        if v:
+            stages["5_quality"] = {"verdict": v.get("verdict"), "ev": v.get("ev"), "p_ev_negative":
+                                   v.get("p_ev_negative"), "size_factor": out["size_factor"]}  # fmt: skip
+        return False
+
     if selected is not None and selected.get("side") in ("CE", "PE"):
-        return _decide_trend(out, reports, s, selected, reasons, stages)
+        return out if stat_veto(selected) else _decide_trend(out, reports, s, selected, reasons, stages)
     if code is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, *CODE_PRIMARY)):
-        return _decide_trend(out, reports, s, code, reasons, stages)
+        return out if stat_veto(code) else _decide_trend(out, reports, s, code, reasons, stages)
     plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)
     side = None if plan is None else str(plan.get("side"))
     mand: list[str] = []
@@ -221,6 +242,8 @@ def decide(  # noqa: PLR0917
         reasons.append("stage 5: " + "; ".join(mand))
         return out
     out.update(strategy=plan["strategy"], side=side)
+    if stat_veto(plan):
+        return out
     if side == "BOTH":
         return _decide_structure(out, reports, s, plan, reasons, stages)
     # stages 2-4: alignment and weighted evidence
@@ -304,6 +327,7 @@ def decide(  # noqa: PLR0917
                 "signal_ts",
                 "legs",
                 "structure",
+                "level_price",
             )
         },
     )
@@ -325,7 +349,7 @@ SOURCE = {True: "code ORB (agents/orb.py)", False: "code trend engine (agents/tr
 ORB_STRENGTH = 0.75  # confidence 75 once every check passed; to be replaced by a calibrated P(win) (meta-label)
 PLAN_KEYS = ("strategy", "side", "strike", "symbol", "expiry", "entry_premium", "stop_premium", "target_premium",
              "paid_premium", "reward_risk", "invalidation", "nifty_fut", "time_stop_min", "delta", "management",
-             "archetype", "at_level", "signal_ts", "legs", "structure")  # fmt: skip
+             "archetype", "at_level", "signal_ts", "legs", "structure", "level_price")  # fmt: skip
 
 
 def _decide_trend(  # noqa: PLR0917
@@ -347,6 +371,10 @@ def _decide_trend(  # noqa: PLR0917
     if orb:  # every fakeout and desk check passed (else the plan is blocked): a fixed strength until outcomes exist
         st = {"regime": ((plan.get("orb") or {}).get("day_type") or {}).get("type"), "score": ORB_STRENGTH,
               "parts": {}}  # fmt: skip
+    elif sid != TREND_ID and plan.get("selection_score") is not None:
+        # a level plan chosen by the strategy selection engine: its strength is the engine's ranking score (≥ S_MIN)
+        st = {"regime": plan.get("selection_regime"), "score": round(float(plan["selection_score"]) / 100, 3),
+              "parts": {"selection_score": plan["selection_score"]}}  # fmt: skip
     smin = ORB_SPECIALIST_MIN if orb else TREND_SPECIALIST_MIN
     out.update(strategy=sid, side=side, setup_valid=True)
     num = den = 0.0
@@ -362,7 +390,9 @@ def _decide_trend(  # noqa: PLR0917
     out["consensus_score"] = round(0.5 * strength + 0.5 * max(spec, 0.0), 3)
     agrees = bool(s.get("setup_valid")) and s.get("strategy") == sid
     thesis = str(s.get("thesis") or "no setup")[:120]
-    advisory = "agrees" if agrees else f"did not choose it ({thesis})"
+    code_r = s.get("veto_reason_code")
+    advisory = "agrees" if agrees else (f"advisory refusal {code_r}: {thesis}" if code_r else
+                                        f"did not choose it ({thesis})")  # fmt: skip
     stages["5_trend"] = {"regime": st.get("regime"), "score": st.get("score"), "parts": st.get("parts"),
                          "trigger": plan.get("trigger"), "strategies_agent": advisory}  # fmt: skip
     stages["2_4_alignment"] = {
@@ -376,12 +406,15 @@ def _decide_trend(  # noqa: PLR0917
         if (_sign(r.get("direction"), side) < 0 and float(r.get("confidence") or 0) >= CRITICAL_CONF
                 and r.get("data_quality") in ("HIGH", "MEDIUM")):  # fmt: skip
             stages["6_critical"] = f"{a} {r.get('direction')} {r.get('confidence')}"
+            out["confirmation_requested"] = True  # desk conflict: re-checked next cycle, not a permanent rejection
             reasons.append(f"stage 6: the {a.capitalize()} agent reads against it ({r.get('direction')} "
-                           f"{r.get('confidence')}) — no {sid} entry")  # fmt: skip
+                           f"{r.get('confidence')}) — confirmation requested, re-checked next cycle")  # fmt: skip
             return out
     if spec < smin:
         stages["6_critical"] = f"specialists {spec:+.2f}"
-        reasons.append(f"stage 6: the specialists together are not with it ({spec:+.2f} < {smin})")
+        out["confirmation_requested"] = True
+        reasons.append(f"stage 6: the specialists together are not with it ({spec:+.2f} < {smin}) — confirmation "
+                       "requested, re-checked next cycle")  # fmt: skip
         return out
     stages["6_critical"] = "NONE"
     out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
@@ -391,7 +424,8 @@ def _decide_trend(  # noqa: PLR0917
     out["code_setup"] = {
         "setup_valid": True, "strategy": sid, "direction": out["decision"],
         "confidence": round(100 * strength), "quality": "A" if strength >= 0.7 else "B",
-        "thesis": str(plan.get("at_level") or "")[:200], "source": SOURCE[orb],
+        "thesis": str(plan.get("at_level") or "")[:200],
+        "source": SOURCE[orb] if orb or sid == TREND_ID else "strategy selection engine (agents/selection.py)",
         "mandatory_conditions": [
             {"condition": f"day type {st.get('regime')}" if orb else
              f"{st.get('regime')} score ≥ 0.55 (now {st.get('score')})", "met": True},

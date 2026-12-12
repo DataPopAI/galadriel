@@ -54,7 +54,8 @@ def test_shadow_until_the_paper_month_ends(tmp_path: Path) -> None:
     bad = trade(0, False, "IMBALANCE_UP")
     before = lr.score(bad, dt.date(2026, 12, 7))
     assert before[0] is not None
-    assert before[2] is None  # computed, never blocks before ACTIVE_FROM
+    # owner 2026-12-12 21:05: nothing in shadow — with enough labelled trades it gates on any date
+    assert before[2] == "STRATEGY_NEGATIVE_IN_REGIME"
     after = lr.score(bad, ln.ACTIVE_FROM)
     assert after[2] == "STRATEGY_NEGATIVE_IN_REGIME"
     assert lr.score(trade(0, False), ln.ACTIVE_FROM)[2] == "META_P_BELOW_MIN"

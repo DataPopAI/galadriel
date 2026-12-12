@@ -468,11 +468,14 @@ def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_
     from agents.compat import COLUMNS, DEFAULTS
 
     assert q("SELECT count(*) FROM galadriel.strategy_selection") >= 1
-    assert q("SELECT mode FROM galadriel.strategy_selection LIMIT 1") == "SHADOW"
+    assert q("SELECT mode FROM galadriel.strategy_selection LIMIT 1") == "ACTIVE"  # migration 0025
     assert q("SELECT count(*) FROM galadriel.strategy_selection_execution") >= 1
     assert q("SELECT count(*) FROM galadriel.strategy_selection_outcomes") >= 1
     assert q("SELECT count(*) FROM galadriel.strategy_regime_compat") == len(DEFAULTS) * len(COLUMNS)
-    assert q("SELECT value #>> '{}' FROM galadriel.selection_config WHERE key = 'mode'") == "SHADOW"
+    assert q("SELECT value #>> '{}' FROM galadriel.selection_config WHERE key = 'mode'") == "ACTIVE"
+    # the counterfactual ledger (migration 0025): every candidate of the cycle, recorded at the decision time
+    assert q("SELECT count(*) FROM galadriel.counterfactual_ledger WHERE kind = 'DECISION'") >= 1
+    assert q("SELECT detail->>'pipeline_verdict' FROM galadriel.counterfactual_ledger LIMIT 1") is not None
     # the decision trace (migration 0024): the chain snapshot → decision → approval → order lands in Supabase
     assert q("SELECT count(*) FROM galadriel.decision_trace WHERE kind = 'ORDER'") >= 1
     assert q("SELECT count(DISTINCT decision_id) FROM galadriel.decision_trace WHERE kind IN ('DECISION', 'RISK', "

@@ -31,8 +31,9 @@ Formulas
 Routing (``route``): which strategy families may trade in each day type.
 * ORB (agents/orb.py): EARLY or TREND in its own direction; never RANGE / WIDE_OPEN; side = the 5-minute direction.
 * TREND_DAY (agents/trend.py): only TREND in its own direction with the 5-minute direction agreeing.
-* Level / reversal strategies (agents/plans.py): untested against the router — the router's verdict is attached and
-  logged (``router_shadow``), nothing is blocked, until their history is measured.
+* Level / reversal strategies (agents/plans.py): ENFORCED since 2026-12-12 21:05 (owner: nothing in shadow mode, paper)
+  — a plan against a TREND day or the 5-minute direction is blocked ``ROUTER: …``; untested on history, its effect is
+  measured in the counterfactual ledger.
 """
 
 from __future__ import annotations
