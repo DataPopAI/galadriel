@@ -84,6 +84,7 @@ class Orchestrator:
         self.approver = RiskApprover(guard)
         self.supervisor = Supervisor(cfg, s, guard, book, broker, store, lot, alert)
         self.supervisor.reports = lambda: self.reports  # evidence for the trade-management engine, never orders
+        self.gate: dict[str, Any] = {}
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -236,6 +237,12 @@ class Orchestrator:
             and (gap is None or gap >= self.s.entry_cycle_min_gap_sec)
             and (bool(new) or gap is None or gap >= FLAT_REVIEW_SEC)
         )
+        # why an entry cycle did or did not run, step by step (dashboard + replays: "no trade" must be explainable)
+        self.gate = {
+            "block": block, "live_plans": len(live), "new_plans": len(new),
+            "gap_sec": None if gap is None else round(gap), "stale_snapshot": bool(snap.get("stale")),
+            "failed_desks": sorted(failed & {*SPECIALISTS, "strategies"}), "entry_due": entry_due,
+        }  # fmt: skip
         if not entry_due:
             # periodic analysis on the desks' own timers (market bias, the open position's thesis view)
             self._specialists(now, view, snap, mem_ctx, failed, force=False)
@@ -587,6 +594,7 @@ class Orchestrator:
             "buildup": self.last_buildup,
             "recent_decisions": self.recent[-12:],
             "rules": [r["text"] for r in self.memory.rules] or None,
+            "entry_gate": self.gate or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

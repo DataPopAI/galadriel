@@ -137,7 +137,7 @@ def main() -> int:
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
-                             "status": collections.Counter()}  # fmt: skip
+                             "status": collections.Counter(), "held": collections.Counter()}  # fmt: skip
     feed = lv._feed
     t_wall = time.monotonic()
 
@@ -149,6 +149,12 @@ def main() -> int:
         rt.view = lv.payload(now, 0.0, lv.health(now, rec_ns=ns))
         rt.think(now)
         state["status"][rt.orch.status] += 1
+        g = rt.orch.gate
+        if g and g.get("live_plans") and not g.get("entry_due"):
+            why = g.get("block") or ("STALE_SNAPSHOT" if g.get("stale_snapshot") else
+                  f"DESK_DATA_FAILED:{','.join(g['failed_desks'])}" if g.get("failed_desks") else
+                  "NO_NEW_PLAN_AND_REVIEW_NOT_DUE")  # fmt: skip
+            state["held"][why] += 1
         rt.tick(now)
         dec = rt.orch.decision
         if dec is not None and dec.get("decision_id") not in state["seen"]:
@@ -199,6 +205,7 @@ def main() -> int:
             "capital_end": round(float(book.st["capital"]), 2),
             "decisions": dict(state["decisions"]), "status_steps": dict(state["status"].most_common(10)),
             "no_trade_reasons": dict(state["reasons"].most_common(8)),
+            "live_plan_but_no_cycle": dict(state["held"].most_common(8)),
             "list": [{**{k: t.get(k) for k in ("ts", "side", "strike", "strategy", "lots", "entry_premium",
                                                 "exit_premium", "status", "exit_ts", "pnl")},
                       "legacy_pnl": (t.get("legacy_arm") or {}).get("pnl_net"),
