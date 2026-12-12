@@ -392,3 +392,13 @@ points), 5-minute bars for the regime (owner rule: 1 and 5 minute bars only), fi
 intraday momentum (Gao, Han, Li & Zhou 2018), volatility-breakout from the opening range scaled by the prior day's
 range, and letting the code's level plans through with the Strategies agent advisory (needs many more sessions of
 the live simulation to judge — 7 + 8 Dec: −₹3,402 / +₹5,999).
+
+**Why no entry cycle ran after 10:06 on 8 Dec — a real bug, fixed (18d79d8).** The instrumented replay
+(`live_plan_but_no_cycle`) showed live plans held for 2,105 steps by `DESK_DATA_FAILED:options` (217 by the close
+blackout, 196 waiting for a new plan, 15 the open blackout). The recording had a chain snapshot every ~4.4 s all day.
+Cause: with more than PENDING_MAX (20,000) records queued, the live view read the option chain ONE frame per poll
+while the futures streams kept advancing, so the chain fell minutes behind the market clock and the Options desk read
+DATA UPDATE FAILED — and no entry cycle runs while a specialist's data has failed. It hits replays and every catch-up
+after a restart (e.g. 7 Dec 10:21–10:41 live); steady live running keeps the queue short. Fix: the sparse chain stream is
+read in full every poll (tests/unit/test_live_view_chain.py fails before, passes after). 7 / 8 Dec re-run on the fixed
+code: results below when they finish.
