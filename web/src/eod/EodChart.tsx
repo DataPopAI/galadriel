@@ -195,6 +195,53 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
   TRAIL: "runner closed on its trail (half sold at the first target)",
 };
 
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+const ordinal = (d: number): string =>
+  `${String(d)}${d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th"}`;
+
+/** The full option contract, e.g. "Nifty 15th Dec 26 26200 CE" (owner 2026-12-12 23:59): the expiry from the trade
+ * (YYYY-MM-DD) or, failing that, from the Fyers symbol — weekly NSE:NIFTY{YY}{M}{DD}{strike}{CE|PE} (M = 1–9, O, N, D)
+ * or monthly NSE:NIFTY{YY}{MMM}{strike}{CE|PE} (shown as "Dec 26 monthly" when the date is not carried). */
+export function contractLabel(
+  symbol: string | null | undefined,
+  expiry: string | null | undefined,
+  strike: number | null | undefined,
+  side: string | null | undefined,
+): string {
+  const k = strike === null || strike === undefined ? "—" : String(strike);
+  const sd = side ?? "";
+  const ex = /^(\d{4})-(\d{2})-(\d{2})/.exec(expiry ?? "");
+  if (ex) {
+    const [, y = "", m = "1", d = "1"] = ex;
+    return `Nifty ${ordinal(Number(d))} ${MONTHS[Number(m) - 1] ?? ""} ${y.slice(2)} ${k} ${sd}`;
+  }
+  const sym = (symbol ?? "").replace(/^NSE:/, "");
+  const wk = /^NIFTY(\d{2})([1-9OND])(\d{2})(\d+)(CE|PE)$/.exec(sym);
+  if (wk) {
+    const [, yy = "", mc = "", dd = "1", st = k, cp = sd] = wk;
+    return `Nifty ${ordinal(Number(dd))} ${MONTHS["123456789OND".indexOf(mc)] ?? ""} ${yy} ${st} ${cp}`;
+  }
+  const mo = /^NIFTY(\d{2})([A-Z]{3})(\d+)(CE|PE)$/.exec(sym);
+  if (mo) {
+    const [, yy = "", mmm = "", st = k, cp = sd] = mo;
+    return `Nifty ${mmm.charAt(0)}${mmm.slice(1).toLowerCase()} ${yy} monthly ${st} ${cp}`;
+  }
+  return `Nifty ${k} ${sd}`;
+}
+
 /** What the system would buy and why (owner 2026-12-06). */
 function SignalCard({
   s,
@@ -221,12 +268,14 @@ function SignalCard({
         {s.kind === "TAKEN"
           ? `TAKEN (AI agent, ${s.mode ?? "PAPER"}) · `
           : "REPLAY TRADE · "}
-        BUY NIFTY {String(s.strike ?? "—")} {s.side} at{" "}
+        BUY {contractLabel(s.symbol, s.expiry, s.strike, s.side)} at{" "}
         {rupees(s.entry_premium)}
         {s.lots ? ` · ${String(s.lots)} lot${s.lots > 1 ? "s" : ""}` : ""}
       </b>
       <div className="muted">
-        {s.ts.slice(11, 19)} IST
+        {s.ts.slice(0, 10)} · entry {(s.entry_ts ?? s.ts).slice(11, 19)} IST
+        {s.exit_ts ? ` · exit ${s.exit_ts.slice(11, 19)} IST` : ""}
+        {s.symbol ? ` · ${s.symbol}` : ""}
         {s.name ? ` · ${s.name}` : s.strategy ? ` · ${s.strategy}` : ""}
         {s.fut ? ` · futures ${s.fut.toFixed(1)}` : ""}
       </div>

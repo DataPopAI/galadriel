@@ -172,6 +172,9 @@ export interface Signal {
   readonly side: string;
   readonly strike?: number | null;
   readonly symbol?: string | null;
+  /** The option's expiry (YYYY-MM-DD) — shown in the trade window as "Nifty 15th Dec 26 26200 CE". */
+  readonly expiry?: string | null;
+  readonly entry_ts?: string | null;
   readonly strategy?: string | null;
   readonly name?: string | null;
   readonly fut?: number;
