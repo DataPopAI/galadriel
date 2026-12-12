@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -163,6 +164,7 @@ def test_end_to_end_the_runtime_enters_the_trend_when_the_strategies_agent_decli
         return brief_reply(m, system, u)
 
     rt = runtime(tmp_path, reply)
+    rt.s = rt.orch.s = replace(rt.s, trend_mode="ACTIVE")
     v = _tview(_pullback_path())
     v["live"]["data_ts"] = NOW.isoformat()
     v["strategies"]["eval_ts"] = NOW.isoformat()
@@ -179,3 +181,15 @@ def test_end_to_end_the_runtime_enters_the_trend_when_the_strategies_agent_decli
     assert pos["mgmt"]["t2_fut"] - pos["mgmt"]["entry_fut"] == pytest.approx(
         4 * (pos["mgmt"]["entry_fut"] - pos["mgmt"]["stop_fut0"]), abs=0.05
     )
+
+
+def test_shadow_mode_shows_the_trend_signal_but_never_trades(tmp_path: Any) -> None:
+    from tests.unit.test_agents import runtime
+
+    rt = runtime(tmp_path)
+    assert rt.orch.s.trend_mode == "SHADOW"  # the default until out-of-sample evidence says otherwise
+    v = _tview(_pullback_path())
+    v["live"]["data_ts"] = NOW.isoformat()
+    tp = next(p for p in rt.orch._plans(v, NOW) if p["strategy"] == STRATEGY_ID)
+    assert tp["blocked"] == "SHADOW_MODE"
+    assert tp["shadow_signal"] is True

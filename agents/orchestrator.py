@@ -324,6 +324,8 @@ class Orchestrator:
             view.get("orderbook"), Mapping) else None)  # fmt: skip
         today = [t for t in self.trend_entries if t.date() == now.date()]
         tp = trend_plan(view, self.cfg, now, self.trend, today)
+        if tp is not None and str(self.s.trend_mode).upper() != "ACTIVE" and not tp.get("blocked"):
+            tp = {**tp, "blocked": "SHADOW_MODE", "shadow_signal": True}  # shown and logged, never decided
         return [*plans, tp] if tp is not None else plans
 
     def _execute_structure(  # noqa: PLR0917

@@ -66,6 +66,10 @@ class Settings:
     max_spread_frac: float = 0.025  # = opt.SPREAD_HARD_MAX (the code uses the smaller of the two)
     min_stop_frac: float = 0.05  # stop at least 5% below the entry premium
     max_stop_frac: float = 0.35  # and no more than opt.PREMIUM_STOP_PCT 35% below it (smaller of the two)
+    # trend-day engine (agents/trend.py): SHADOW = its regime and plans are computed and shown, never traded;
+    # ACTIVE = trend entries are decided. SHADOW until a variant has positive out-of-sample expectancy
+    # (tools/trend_backtest.py, 2026-12-12: baseline test PF 0.86, −0.11 R a trade)
+    trend_mode: str = "SHADOW"
     max_trades_day: int = 6  # owner 2026-12-12 brief: 6 a day or the daily loss limit, whichever first (was 10)
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)
