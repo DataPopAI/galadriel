@@ -617,7 +617,8 @@ flow_ofi_thin_book LONG 32; flow_surge_momentum LONG 32; fp_delta_divergence_rev
 a chop day. 8 Dec NO_TRADE 6,673; flow_ofi_thin_book LONG 457; absorption_breakout LONG 415; sweep_reversal LONG 276;
 vp_value_area_acceptance LONG 254; retest_entry LONG 159; trapped_reversal LONG 95; trend_day_momentum LONG 30;
 vp_ib_extension LONG 6 — every pick LONG on the up day. Code simulation unchanged (−₹3,402 / +₹8,537). The MRTIE re-runs
-(§20) started 17:52 IST on ee4f14d into /var/lib/galadriel/replays/mrtie/.
+started at 17:52 were stopped (superseded); the final replays on the audited code (7c246a6, working models) are in §21 /
+docs/AUDIT_2026-12-12.md §8: agents 0 trades on 7 Dec, 1 trade +₹522 on 8 Dec; selection (shadow) mostly LONG on 8 Dec.
 
 ## 19. Daily trend vs immediate pressure; trend lifecycle (owner 2026-12-12 17:08)
 
