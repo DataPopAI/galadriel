@@ -11,7 +11,8 @@ TBT depth, whole lots); the rest is cancelled → PARTIALLY_FILLED. No depth kno
 before returns the original order (``duplicate``) — the same approved trade can never be ordered twice.
 
 LIVE (Fyers orders, broker-side stop orders, Fyers position / order-book reconciliation) is NOT built: LIVE stays
-locked (OPEN_VALUES "PAPER / LIVE switch"). ``LiveBroker`` refuses every call.
+locked (OPEN_VALUES "PAPER / LIVE switch"). ``LiveBroker`` refuses every call; the gated Fyers broker is
+agents/live_broker.py.
 """
 
 from __future__ import annotations
@@ -139,16 +140,17 @@ class PaperBroker:
 
 
 class LiveBroker:
-    """Not built: every call refuses (LIVE is locked until the owner enables it and the Fyers path exists)."""
+    """The locked placeholder: every call refuses. The real Fyers broker is agents/live_broker.FyersLiveBroker, built
+    by agents/runner.make_broker only when every LIVE gate passes."""
 
     def place(self, *_a: Any, **_k: Any) -> Order:
-        raise RuntimeError("LIVE order path not built; PAPER only")
+        raise RuntimeError("LIVE is locked; PAPER only")
 
     def position(self, _symbol: str) -> int:
-        raise RuntimeError("LIVE order path not built; PAPER only")
+        raise RuntimeError("LIVE is locked; PAPER only")
 
     def positions(self) -> dict[str, int]:
-        raise RuntimeError("LIVE order path not built; PAPER only")
+        raise RuntimeError("LIVE is locked; PAPER only")
 
 
 def reconcile(book_pos: Mapping[str, Any] | None, broker: Broker) -> str | None:

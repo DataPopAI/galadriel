@@ -103,14 +103,23 @@ class AgentRuntime:
     """Everything except the clock and the files: tests drive ``tick`` and ``think`` directly."""
 
     def __init__(  # noqa: PLR0917
-        self, cfg: Any, s: Settings, gate: LlmGate, book: PaperBook, lot: int = 65, store: Store | None = None
+        self,
+        cfg: Any,
+        s: Settings,
+        gate: LlmGate,
+        book: PaperBook,
+        lot: int = 65,
+        store: Store | None = None,
+        broker: Any = None,
     ) -> None:
         self.cfg, self.s, self.gate, self.book, self.lot = cfg, s, gate, book, lot
         self.reg = load_registry(float(cfg.exe.MIN_TIME_STOP_MIN), float(cfg.exe.MIN_TARGET_PTS))
         cards = strategy_cards(self.reg)
         self.desks = {d: DeskAgent(d, gate, s) for d in SPECIALISTS}
         self.guard = RiskGuard(cfg, s, lot)
-        self.broker = PaperBroker(book.path.with_name("paper_broker.json"), s.quote_max_age_sec)
+        # the broker is chosen once at start (make_broker): PAPER unless every LIVE gate passes
+        self.broker = broker or PaperBroker(book.path.with_name("paper_broker.json"), s.quote_max_age_sec)
+        self.mode = "LIVE" if broker is not None and not isinstance(broker, PaperBroker) else "PAPER"
         self.store = store
         self.memory = MemoryStore(cfg, s.max_trades_day)
         self.alerts: list[dict[str, Any]] = []
@@ -262,7 +271,7 @@ class AgentRuntime:
         )
         return {
             "ts": now.isoformat(timespec="seconds"),
-            "mode": "PAPER",
+            "mode": self.mode,
             "armed": self.armed,
             "rung": self.rung(),
             "configured": self.gate.configured,
@@ -289,6 +298,30 @@ class AgentRuntime:
         }
 
 
+def make_broker(cfg: Any, s: Settings, d: Path) -> Any:
+    """PAPER unless EVERY LIVE gate passes (agents/live_broker.live_blockers: the PAPER trial done,
+    LIVE_TRADING_ENABLED, profile PROD, the owner's dated authorisation file). Then the Fyers broker, capped at the
+    owner's lot limit. Decided once per service start; any failure to build the LIVE client falls back to PAPER."""
+    from agents.live_broker import FyersLiveBroker, live_blockers, paper_progress, read_authorization  # noqa: PLC0415
+
+    sessions, _ = paper_progress(d / "agents_journal.jsonl")
+    blockers = live_blockers(cfg, dt.datetime.now(IST).date(), sessions)
+    if blockers:
+        log.info("broker: PAPER (LIVE locked: %s)", "; ".join(blockers))
+        return None
+    try:
+        from engine.plumbing.fyers_orders import order_client  # noqa: PLC0415
+
+        client = order_client()
+        auth = read_authorization() or {}
+        log.warning("broker: LIVE (owner authorisation by %s dated %s, max %s lots)", auth.get("by"), auth.get("date"),
+                    auth.get("max_lots"))  # fmt: skip
+        return FyersLiveBroker(client, d / "live_orders.jsonl", s.quote_max_age_sec, int(auth.get("max_lots") or 1))
+    except Exception:
+        log.exception("broker: LIVE client could not be built — PAPER")
+        return None
+
+
 def _write(obj: Mapping[str, Any], path: Path) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(obj, default=str))
@@ -306,7 +339,15 @@ def run(stop_at: dt.datetime | None = None) -> int:
     gate = LlmGate(client, meter, d / "llm_calls.jsonl")
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     store = Store(d / "wal", cfg.config_hash, os.environ.get("ENGINE_DSN"))
-    rt = AgentRuntime(cfg, s, gate, book, store=store)
+    rt = AgentRuntime(cfg, s, gate, book, store=store, broker=make_broker(cfg, s, d))
+    if rt.mode == "LIVE":  # size on the real balance, never above it
+        cash = getattr(rt.broker, "available_cash", lambda: None)()
+        if cash is None:
+            log.error("LIVE: broker balance unreadable — trading stays disarmed")
+            rt.unread_disarmed = True
+        else:
+            book.st["capital"] = min(float(book.st["capital"]), cash)
+            log.warning("LIVE: capital for sizing ₹%.0f (broker available ₹%.0f)", book.st["capital"], cash)
     today = dt.datetime.now(IST).date()
     stop_at = stop_at or dt.datetime.combine(today, rt.t_close, IST) + dt.timedelta(minutes=CLOSE_GRACE_MIN)
     if not gate.configured:

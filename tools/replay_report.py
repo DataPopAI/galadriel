@@ -67,7 +67,12 @@ def day_report(s: dict[str, Any]) -> tuple[str, list[float], list[dict[str, Any]
     for k, v in sorted(by.items(), key=lambda kv: -sum(kv[1])):
         ver = collections.Counter(t.get("agents_verdict") for t in sim if t.get("strategy") == k)
         out.append(f"| {k} | {len(v)} | {sum(1 for x in v if x > 0)} | {sum(v):,.0f} | {dict(ver)} |")
+    sv = s.get("scored_veto") or {}
     out += ["", f"**Veto scorecard**: {s.get('veto_scorecard')}", "",
+            f"**Scored veto (shadow)**: p_be {sv.get('p_be')}, resolved {sv.get('resolved')} of {sv.get('records')}; "
+            + "; ".join(f"{c} n={v['n']} W/L {v['winners']}/{v['losers']} value ₹{v['veto_value']} "
+                        f"P(pays) {v['p_veto_pays']} → {v['verdict']}" for c, v in (sv.get("by_code") or {}).items())
+            + f"; calibration {sv.get('calibration')}", "",
             f"**Decisions**: {a.get('decisions')}; no-trade reasons {a.get('no_trade_reasons')}; "
             f"live plan but no entry cycle {a.get('live_plan_but_no_cycle')}", "",
             f"**MRTIE states (steps)**: {(s.get('market_state_shadow') or {}).get('steps')}", "",

@@ -63,6 +63,7 @@ from agents.trace import Tracer, report_status
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
+from agents.veto import NEVER_OVERRULED, VetoLedger
 from engine.opt.buildup import chain_buildup
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
@@ -142,6 +143,9 @@ class Orchestrator:
             state_dir() / "agents" / "trace" if store is not None else None,
             sink=self._trace_sink,
         )
+        # the scored veto: every refusal of a live plan, joined to the code simulation's outcome (agents/veto.py)
+        self.veto = VetoLedger(state_dir() / "agents" / "veto_ledger.json" if store is not None else None)
+        self.veto_last: dict[str, Any] = {}
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -318,6 +322,8 @@ class Orchestrator:
             self.status = "STOPPED"
             return
         live = [p for p in plans if not p.get("blocked")]
+        if self.veto.rows:
+            self.veto.resolve(view.get("signals") or [])
         mem_ctx = self.memory.context_for(
             live or plans,
             {
@@ -420,6 +426,10 @@ class Orchestrator:
         if str(self.sel_cfg.get("mode")).upper() == "ACTIVE" and (self.selection.get("selected") or {}).get(
                 "strategy") and not self.selection["selected"].get("shadow_only"):  # fmt: skip
             chosen = next((p for p in plans if p.get("strategy") == self.selection["selected"]["strategy"]), None)
+        sv = self._score_veto(now, setup, live)
+        if chosen is None and sv.get("overrule") and str(self.s.veto_mode).upper() == "SCORED":
+            chosen = next((p for p in live if p.get("strategy") == sv["strategy"]), None)
+            sv["applied"] = chosen is not None
         with tr.span("decision", timing):
             dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
         took = time.perf_counter() - t_cycle
@@ -433,6 +443,7 @@ class Orchestrator:
             "selected": (self.selection.get("selected") or {}).get("strategy"),
             "mode": self.sel_cfg.get("mode"),
         }
+        dec["scored_veto"] = sv
         dec["decision_id"] = f"D{now:%Y%m%d-%H%M%S}-{snap['id'][-6:]}"
         self.decision = dec
         self.recent = [
@@ -452,7 +463,8 @@ class Orchestrator:
                  mrtie={"direction": ms.get("direction"), "strength": ms.get("strength"), "health": ms.get("health"),
                         "score": ms.get("score")},
                  selection={k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")},
-                 live_plans=[str(p.get("strategy")) for p in live])  # fmt: skip
+                 live_plans=[str(p.get("strategy")) for p in live],
+                 veto={k: sv.get(k) for k in ("code", "verdict", "overrule", "applied", "strategy")})  # fmt: skip
         tr.event(now, "DECISION", snap["id"], decision_id=dec["decision_id"], decision=dec["decision"],
                  strategy=dec.get("strategy"), side=dec.get("side"), consensus=dec.get("consensus_score"),
                  stage=dec.get("stage"), why=(dec.get("reasoning") or [])[-1:])  # fmt: skip
@@ -464,6 +476,31 @@ class Orchestrator:
         else:
             self.status = "NO_TRADE"
             self._proposal(dec, setup, snap, None, None, None, now)
+
+    def _score_veto(self, now: dt.datetime, setup: Mapping[str, Any], live: list[dict[str, Any]]) -> dict[str, Any]:
+        """Record this cycle's refusal (or entry) in the veto ledger and say whether the refusal's reason code is
+        proven HARMFUL — then, and only in veto_mode SCORED, the refused plan goes on to the specialist checks."""
+        if not live:
+            return {}
+        conf = setup.get("raw_confidence")
+        if setup.get("setup_valid"):
+            p = next((x for x in live if x.get("strategy") == setup.get("strategy")), None)
+            if p is not None:
+                self.veto.record(now, "ENTRY", str(p["strategy"]), p.get("side"), "|".join(_opportunity_key(p)),
+                                 None, conf)  # fmt: skip
+            self.veto_last = {}
+            return {}
+        code = str(setup.get("veto_reason_code") or "OTHER")
+        named = next((x for x in live if x.get("strategy") == setup.get("strategy")), None)
+        for p in [named] if named is not None else live:  # an unnamed refusal refuses every live plan
+            self.veto.record(now, "VETO", str(p["strategy"]), p.get("side"), "|".join(_opportunity_key(p)), code, conf)
+        verdict = self.veto.verdict(code)
+        overrule = (verdict == "HARMFUL" and code not in NEVER_OVERRULED and named is not None
+                    and setup.get("status") == "SUCCESS")  # fmt: skip
+        self.veto_last = {"ts": now.isoformat(timespec="seconds"), "code": code, "verdict": verdict,
+                          "overrule": overrule, "applied": False, "mode": str(self.s.veto_mode).upper(),
+                          "strategy": None if named is None else named["strategy"]}  # fmt: skip
+        return dict(self.veto_last)
 
     def _plans(self, view: Mapping[str, Any], now: dt.datetime, recheck: bool = False) -> list[dict[str, Any]]:
         """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment.
@@ -954,6 +991,7 @@ class Orchestrator:
             "trend_lifecycle": self.lifecycle or None,
             "market_state": self.market_state or None,
             "trace": self.tracer.summary(),
+            "veto": {**self.veto.scores(), "mode": str(self.s.veto_mode).upper(), "last": self.veto_last},
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

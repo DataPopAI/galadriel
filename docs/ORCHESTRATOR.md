@@ -703,3 +703,21 @@ with fixes and regression tests, data availability, replays of 7 / 8 Dec, latenc
 decision trace (`agents/trace.py`, migration 0024), the read-only approval re-check, the slow-cycle NO_TRADE rule, the
 command-queue fail-safe, the opportunity key, fee-only costs on PAPER exits; tools `view_contract`, `recording_coverage`,
 `replay_report`.
+
+## 22. Scored veto and the locked LIVE path (owner 2026-12-12 20:45)
+Owner: "Do not build or use SMC concepts in trading system." … "Suggest mathematical, logical and statistically based
+solution … for Strategies agent to avoid loss making trades and embrace profit making trades. Develop and keep the
+platform ready for live candidacy."
+
+Scored veto (`agents/veto.py`, SHADOW): the Strategies agent's reply gains `veto_reason_code` (prompt rule 9) and its
+raw confidence is kept on refusals. Each refusal of a live plan is recorded once per opportunity and joined (±5 min,
+same strategy) to the code simulation's closed trade. Per code: Beta(1+L, 1+W) on the loss rate vs p_be = W̄/(W̄+L̄);
+n ≥ 20 and P ≥ 0.8 decide EARNED / HARMFUL, else UNPROVEN; DATA_DOUBT never overruled. ABSOLUTE (default): recorded in
+the decision (`scored_veto`), the CYCLE trace event and the view (`veto`). SCORED (owner switch): a HARMFUL refusal
+naming a live plan sends that plan to `decide(selected=…)` — the same specialist checks as a code-primary plan — then
+the unchanged risk approval. Replays write `<day>.veto.json` and a `scored_veto` summary.
+
+LIVE path (`agents/live_broker.py`): `FyersLiveBroker` implements the Broker protocol (place / position / positions /
+roll) plus `available_cash`; `live_blockers()` is the one gate list for the runner and the dashboard. Built, tested
+with a fake client, never enabled.
+

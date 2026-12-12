@@ -179,6 +179,11 @@ def main() -> int:
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     rt = AgentRuntime(cfg, s, gate, book)
     rt.orch.tracer.directory = out_dir / f"{day}.trace"  # the decision trace of the replayed day (agents/trace.py)
+    # the scored-veto ledger of the replayed day (agents/veto.py): never the live ledger
+    from agents.veto import VetoLedger  # noqa: PLC0415
+
+    (out_dir / f"{day}.veto.json").unlink(missing_ok=True)
+    rt.orch.veto = VetoLedger(out_dir / f"{day}.veto.json")
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
@@ -303,6 +308,7 @@ def main() -> int:
                          "exit_reason", "agents_verdict", "agents_reason")} for o in sim_items]},
         # every code-simulated setup against what the agents decided in the cycles that saw it (audit 2026-12-12)
         "veto_scorecard": scorecard,
+        "scored_veto": (rt.orch.veto.resolve(list(lv.opps.items)), rt.orch.veto.scores())[1],
         "model_calls": len([c for c in calls if c.get("in") is not None]),
         "model_errors": len([c for c in calls if c.get("error")]),
         "cost_usd": round(sum(float(c.get("usd") or 0) for c in calls), 3),

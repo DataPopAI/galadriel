@@ -25,4 +25,4 @@ def test_live_locked_and_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert p["earliest_live"] == "2027-01-04"
     b = _live_blockers(startup(), p)
     assert any(f"2 of {PAPER_TRIAL_SESSIONS}" in x for x in b)
-    assert any("not built" in x for x in b)  # never unlocked in this release
+    assert any("owner LIVE authorisation" in x for x in b)  # locked until the owner authorises in writing

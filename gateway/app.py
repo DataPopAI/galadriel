@@ -631,37 +631,23 @@ PAPER_TRIAL_SESSIONS = 22  # ≈ one month of NSE sessions
 
 def _paper_progress() -> dict[str, Any]:
     """PAPER sessions the agents have run (days with a decision or a fill in their journal)."""
+    from agents.live_broker import paper_progress  # noqa: PLC0415
     from engine.plumbing.paths import state_dir  # noqa: PLC0415
 
-    days: set[str] = set()
-    trades = 0
-    try:
-        with (state_dir() / "agents" / "agents_journal.jsonl").open() as f:
-            for line in f:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if row.get("event") in {"DECISION", "FILL_BUY", "FILL_SELL"} and row.get("ts"):
-                    days.add(str(row["ts"])[:10])
-                trades += row.get("event") == "FILL_SELL"
-    except OSError:
-        pass
-    return {"since": PAPER_TRIAL_START.isoformat(), "sessions": len(days), "target_sessions": PAPER_TRIAL_SESSIONS,
+    sessions, trades = paper_progress(state_dir() / "agents" / "agents_journal.jsonl")
+    return {"since": PAPER_TRIAL_START.isoformat(), "sessions": sessions, "target_sessions": PAPER_TRIAL_SESSIONS,
             "closed_trades": trades,
             "earliest_live": (PAPER_TRIAL_START + dt.timedelta(days=31)).isoformat()}  # fmt: skip
 
 
 def _live_blockers(cfg: Any, prog: dict[str, Any]) -> list[str]:
-    out = []
-    if prog["sessions"] < PAPER_TRIAL_SESSIONS:
-        out.append(f"1-month PAPER trial: {prog['sessions']} of {PAPER_TRIAL_SESSIONS} sessions done")
-    out.append("LIVE order path for the AI agents is not built in this release (PAPER only)")
-    if not bool(cfg.exe.LIVE_TRADING_ENABLED):
-        out.append("LIVE_TRADING_ENABLED is false (refused in this PAPER-only build)")
-    if os.environ.get("FYERS_APP_PROFILE", "").upper() != "PROD":
-        out.append("FYERS_APP_PROFILE is not PROD")
-    return out
+    """The runner's own gates (agents/live_broker.live_blockers): the Fyers order path is built; LIVE runs only when
+    the PAPER trial is done, LIVE_TRADING_ENABLED is true, the profile is PROD and the owner's dated authorisation
+    file exists — and only from the next start of the agents service."""
+    from agents.live_broker import live_blockers  # noqa: PLC0415
+    from engine.plumbing.clock import IST  # noqa: PLC0415
+
+    return live_blockers(cfg, dt.datetime.now(IST).date(), int(prog["sessions"]))
 
 
 @app.get("/api/mode")

@@ -21,6 +21,7 @@ from typing import Any
 
 from agents.llm import LlmGate
 from agents.settings import Settings
+from agents.veto import normalize_code
 
 __all__ = ["MEMORY_SYSTEM", "STRATEGIES_SYSTEM", "MemoryAgent", "StrategiesAgent", "validate_memory", "validate_setup"]
 
@@ -63,13 +64,20 @@ STRATEGIES_SYSTEM = (
     "EXHAUSTED / REVERSING / CONSOLIDATING), immediate 1-minute pressure and its relation to the day, conflicts and "
     "the explanation. Reason from it: an immediate move against the day trend is a PULLBACK unless the report says "
     "COUNTER_TREND_THREAT with a FADING / REVERSING / EXHAUSTED health.\n"
+    "9. When you refuse (setup_valid false) while unblocked plans exist, name the plan you judged best in strategy "
+    "and give ONE veto_reason_code for the refusal: ABSORPTION_AGAINST (passive size absorbing the move at the "
+    "level), FLOW_AGAINST (order flow / OFI / delta pushing the other way), OI_WALL_AHEAD (heavy open interest "
+    "writing just ahead of the target), NO_ROOM (the next level is too close for T1), LATE_CHASE (the move already "
+    "ran; entry would chase), CONDITIONS_NOT_MET (a mandatory condition fails), LOW_CONFIDENCE (evidence thin or "
+    "mixed), DATA_DOUBT (a report's data is stale or doubtful), OTHER. Keep confidence as your honest setup-quality "
+    "score even when refusing; each refusal is later scored against what the plan would have made.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '
     '"mandatory_conditions": [{"condition": "<=12 words", "met": true|false}] (at most 5), '
     '"supporting_evidence": ["<=15 words"] (at most 5), "contradictory_evidence": ["<=15 words"] (at most 5), '
     '"contradiction_explanation": "<=30 words"|null, "maintain_conditions": ["<=12 words"] (at most 3), '
-    '"thesis": "<=30 words"}.'
+    '"thesis": "<=30 words", "veto_reason_code": "<code>"|null}.'
 )
 
 MEMORY_SYSTEM = (
@@ -134,6 +142,10 @@ def validate_setup(reply: Mapping[str, Any] | None, plans: Sequence[Mapping[str,
         ),
         "maintain_conditions": _strs(r.get("maintain_conditions"), 3),
         "thesis": " ".join(str(r.get("thesis") or "").split())[:240],
+        # the scored veto (agents/veto.py): the refusal's reason and the agent's own quality score, kept even when
+        # the setup is invalid (confidence above is zeroed then)
+        "veto_reason_code": None if valid else normalize_code(r.get("veto_reason_code")),
+        "raw_confidence": max(0.0, min(100.0, conf)),
         "errors": errors,
     }
 
