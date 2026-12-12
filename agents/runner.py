@@ -151,7 +151,12 @@ class AgentRuntime:
 
     # -- the agent thread: analysis and entry workflow ------------------------------------------------
     def think(self, now: dt.datetime) -> None:
-        self.orch.think(now, self.view, self.armed, self.data_health(), self.t_open, self.t_close)
+        # one view for the whole cycle: the code loop may swap ``self.view`` meanwhile, and the desks' data health
+        # must describe the same view the analysis reads (audit 2026-12-12, finding M2)
+        view = self.view
+        health = failed_desks("live market view is not updating") if view is None else dict(
+            (view.get("live") or {}).get("desks") or {})  # fmt: skip
+        self.orch.think(now, view, self.armed, health, self.t_open, self.t_close)
 
     # -- the code loop: position management and approved entries -------------------------------------
     def tick(self, now: dt.datetime) -> None:

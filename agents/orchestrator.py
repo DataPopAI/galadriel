@@ -25,11 +25,13 @@ B. Position management — the code loop (``Orchestrator.tick``, every second): 
 from __future__ import annotations
 
 import concurrent.futures as cf
+import copy
 import datetime as dt
 import logging
 import os
 import queue
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -57,10 +59,12 @@ from agents.straddle import STRATEGY_ID as STRADDLE_ID
 from agents.straddle import straddle_plan
 from agents.strategist import MemoryAgent, StrategiesAgent
 from agents.supervisor import Supervisor, open_structure
+from agents.trace import Tracer, report_status
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
 from engine.opt.buildup import chain_buildup
+from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
 from engine.strat.dtme import load_config_rows, merge_config
@@ -129,6 +133,9 @@ class Orchestrator:
         # MRTIE: the unified market-state report from all desks (agents/mrtie.py; owner 2026-12-12 17:36)
         self.mrtie = MRTIE()
         self.market_state: dict[str, Any] = {}
+        # central event and decision trace (agents/trace.py): file only when a journal is configured (live service);
+        # replays point it at their output folder
+        self.tracer = Tracer(state_dir() / "agents" / "trace" if store is not None else None)
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -208,7 +215,7 @@ class Orchestrator:
             }  # fmt: skip
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
-                jobs[d] = self.pool.submit(agent.run, now, facts, price, why, snap)
+                jobs[d] = self.pool.submit(self._timed_run, d, agent, now, facts, price, why, snap)
         for f in jobs.values():
             f.result()
         for d in SPECIALISTS:
@@ -219,6 +226,11 @@ class Orchestrator:
                     self.store.snapshot(snap, now)
                     self.store.report(rep, self.s.desk_model, now)
                 self.reports[d] = rep
+
+    def _timed_run(self, d: str, agent: Any, *args: Any) -> None:
+        """One specialist's run, timed for the trace (model latency per desk)."""
+        with self.tracer.span(f"desk.{d}"):
+            agent.run(*args)
 
     def think(  # noqa: PLR0917
         self,
@@ -249,8 +261,18 @@ class Orchestrator:
             self.status = "NO_MARKET_DATA"
             return
         self.memory.preload(now.date())
+        t_cycle = time.perf_counter()
+        timing: dict[str, float] = {}
         snap = make_snapshot(view, now)
-        plans = self._plans(view, now)
+        tr = self.tracer
+        tr.sample("data_age_ms", None if snap.get("age_sec") is None else float(snap["age_sec"]) * 1000)
+        for d, h in health.items():
+            if h.get("age_sec") is not None:
+                tr.sample(f"feed_age_ms.{d}", float(h["age_sec"]) * 1000)
+        if snap.get("stale"):
+            tr.count("snapshots_stale")
+        with tr.span("plans", timing):
+            plans = self._plans(view, now)
         self.last_plans = [
             {
                 k: p.get(k)
@@ -274,8 +296,11 @@ class Orchestrator:
             "futures": view.get("fut_buildup"),
             "chain": chain_buildup(o.get("rows") or [], (o.get("desk") or {}).get("atm_strike")),
         }
-        self._market_state(view, now, plans)
-        self._select(plans, view, snap, now, failed, t_open, t_close, armed)
+        with tr.span("mrtie", timing):
+            self._market_state(view, now, plans)
+        with tr.span("selection", timing):
+            self._select(plans, view, snap, now, failed, t_open, t_close, armed)
+        tr.sample("analysis_cycle", (time.perf_counter() - t_cycle) * 1000)
         if stopped:
             # owner 2026-12-12: without START (or after STOP) the data and the code's analysis keep running —
             # plans, buildup, S/R, memory — but no model is called and nothing is traded
@@ -324,7 +349,8 @@ class Orchestrator:
             self.memory_agent.run(now, key, mem_ctx, live)
         if self.store is not None:
             self.store.snapshot(snap, now)
-        self._specialists(now, view, snap, mem_ctx, failed, force=True)
+        with tr.span("specialists", timing):
+            self._specialists(now, view, snap, mem_ctx, failed, force=True)
         score = specialist_score(self.reports)
         self.bias.update(score, now.isoformat(timespec="seconds"))
         payload = {
@@ -359,7 +385,8 @@ class Orchestrator:
             # the unified market state (all desks fused): the trend the strategies must reason from
             "market_state": _ms_brief(self.market_state),
         }
-        setup = self.strategies.run(now, snap, payload, plans)
+        with tr.span("strategies_agent", timing):
+            setup = self.strategies.run(now, snap, payload, plans)
         self.setup = setup
         if self.store is not None:
             self.store.report(
@@ -379,7 +406,8 @@ class Orchestrator:
         if str(self.sel_cfg.get("mode")).upper() == "ACTIVE" and (self.selection.get("selected") or {}).get(
                 "strategy") and not self.selection["selected"].get("shadow_only"):  # fmt: skip
             chosen = next((p for p in plans if p.get("strategy") == self.selection["selected"]["strategy"]), None)
-        dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
+        with tr.span("decision", timing):
+            dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
         dec["selection"] = {k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")} | {
             "selected": (self.selection.get("selected") or {}).get("strategy"),
             "mode": self.sel_cfg.get("mode"),
@@ -394,16 +422,37 @@ class Orchestrator:
             self.store.decision(dec, now)
         if dec.get("code_setup"):  # a trend-day entry: the setup is the code's trend engine, the agent's view kept
             setup = {**dec["code_setup"], "strategies_agent": dict(setup or {})}
+        tr.sample("entry_cycle", (time.perf_counter() - t_cycle) * 1000)
+        ms = self.market_state.get("day") or {}
+        tr.event(now, "CYCLE", snap["id"], data_age_sec=snap.get("age_sec"), timing_ms=timing,
+                 reports={a: report_status(self.reports.get(a)) for a in SPECIALISTS},
+                 strategies={"status": setup.get("status"), "strategy": setup.get("strategy"),
+                             "setup_valid": setup.get("setup_valid")},
+                 mrtie={"direction": ms.get("direction"), "strength": ms.get("strength"), "health": ms.get("health"),
+                        "score": ms.get("score")},
+                 selection={k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")},
+                 live_plans=[str(p.get("strategy")) for p in live])  # fmt: skip
+        tr.event(now, "DECISION", snap["id"], decision_id=dec["decision_id"], decision=dec["decision"],
+                 strategy=dec.get("strategy"), side=dec.get("side"), consensus=dec.get("consensus_score"),
+                 stage=dec.get("stage"), why=(dec.get("reasoning") or [])[-1:])  # fmt: skip
         if dec["decision"] in ("LONG", "SHORT", "STRADDLE"):
             self.status = "PENDING_RISK_APPROVAL"
-            self.queue.put({"decision": dec, "setup": setup, "reports": dict(self.reports), "snapshot": snap})
+            tr.count("decisions_enqueued")
+            self.queue.put({"decision": dec, "setup": setup, "reports": dict(self.reports), "snapshot": snap,
+                            "t_enq": time.monotonic()})  # fmt: skip
         else:
             self.status = "NO_TRADE"
             self._proposal(dec, setup, snap, None, None, None, now)
 
-    def _plans(self, view: Mapping[str, Any], now: dt.datetime) -> list[dict[str, Any]]:
-        """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment."""
-        self._price_state(view, now)
+    def _plans(self, view: Mapping[str, Any], now: dt.datetime, recheck: bool = False) -> list[dict[str, Any]]:
+        """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment.
+
+        ``recheck=True`` is the risk approval's re-check on the code-loop thread: it reads the analysis state the
+        agent thread last computed and changes NOTHING (no hysteresis step of the direction / lifecycle / regime
+        engines, no ORB day state, no router record). Before 2026-12-12 the re-check advanced those state machines
+        a second time from another thread (a race: audit 2026-12-12, finding C1)."""
+        if not recheck:
+            self._price_state(view, now)
         plans = trade_plans(view, self.reg, self.cfg, now)
         fut = view.get("orderbook", {}).get("last_price") if isinstance(view.get("orderbook"), Mapping) else None
         sp = straddle_plan(view, self.cfg, now, market_read(view, None if fut is None else float(fut)))
@@ -421,11 +470,13 @@ class Orchestrator:
             if p.get("side") in ("CE", "PE"):
                 ok, why = route("LEVEL", str(p["side"]), dtype, dir5)
                 p["router_shadow"] = "allowed" if ok else f"would block: {why}"
-        op = orb_plan(view, self.cfg, now, self.orb_ctx, self.orb_state) if self.orb_ctx.get("atr_d") else None
+        ost = copy.deepcopy(self.orb_state) if recheck else self.orb_state
+        op = orb_plan(view, self.cfg, now, self.orb_ctx, ost) if self.orb_ctx.get("atr_d") else None
         if op is not None and str(self.s.orb_mode).upper() != "ACTIVE" and not op.get("blocked"):
             op = {**op, "blocked": "SHADOW_MODE", "shadow_signal": True}
-        self.router["orb"] = None if op is None else {k: op.get(k) for k in (
-            "side", "bar_t", "blocked", "orb", "desk_checks", "at_level", "strike", "entry_premium")}  # fmt: skip
+        if not recheck:
+            self.router["orb"] = None if op is None else {k: op.get(k) for k in (
+                "side", "bar_t", "blocked", "orb", "desk_checks", "at_level", "strike", "entry_premium")}  # fmt: skip
         extra = [x for x in (op, tp) if x is not None]
         return [*plans, *extra]
 
@@ -445,7 +496,7 @@ class Orchestrator:
         p = dec.get("plan") or {}
         k = float(p.get("strike") or 0)
         qce, qpe = quote_for(view, "CE", k, now), quote_for(view, "PE", k, now)
-        plan_now = next((x for x in self._plans(view, now) if x.get("strategy") == STRADDLE_ID), None)
+        plan_now = next((x for x in self._plans(view, now, recheck=True) if x.get("strategy") == STRADDLE_ID), None)
         risk = review_structure(
             self.approver,
             dec,
@@ -530,6 +581,7 @@ class Orchestrator:
             except queue.Empty:
                 break
             self._approve_and_execute(item, now, view, armed, t_open, t_close)
+        self.tracer.counters["decisions_pending"] = self.queue.qsize()
 
     def _approve_and_execute(  # noqa: PLR0917
         self,
@@ -542,6 +594,10 @@ class Orchestrator:
     ) -> None:
         dec, setup, snap = item["decision"], item["setup"], item["snapshot"]
         p = dec.get("plan") or {}
+        tr = self.tracer
+        tr.count("decisions_processed")
+        if item.get("t_enq") is not None:
+            tr.sample("decision_to_risk_ms", (time.monotonic() - float(item["t_enq"])) * 1000)
         if view is None:
             self.risk = {"verdict": "REJECT", "reason": "NO_MARKET_DATA"}
             self._proposal(dec, setup, snap, self.risk, None, None, now)
@@ -549,8 +605,9 @@ class Orchestrator:
         if dec.get("decision") == "STRADDLE":
             self._execute_structure(dec, setup, snap, now, view, armed, t_open, t_close)
             return
-        plan_now = next((x for x in self._plans(view, now) if x["strategy"] == p.get("strategy")), None)
+        plan_now = next((x for x in self._plans(view, now, recheck=True) if x["strategy"] == p.get("strategy")), None)
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
+        t_risk = time.perf_counter()
         risk = self.approver.review(
             dec,
             setup,
@@ -563,6 +620,10 @@ class Orchestrator:
             plan_now,
             regime_size_mult(view) * self._allocation(dec),
         )
+        tr.sample("risk_review", (time.perf_counter() - t_risk) * 1000)
+        tr.event(now, "RISK", snap.get("id"), decision_id=dec.get("decision_id"), approval_id=risk.get("approval_id"),
+                 verdict=risk.get("verdict"), reason=risk.get("reason"), lots=risk.get("lots"),
+                 quote_age_sec=None if q is None else getattr(q, "age_sec", None))  # fmt: skip
         self.risk = risk
         if risk["verdict"] != "APPROVE" or q is None:
             self.status = "RISK_" + str(risk["verdict"])
@@ -572,10 +633,19 @@ class Orchestrator:
         # Execution: verify the approval is valid and nothing changed, then one idempotent order
         if dt.datetime.fromisoformat(str(risk["expires"])) < now or self.book.position is not None:
             self.execution = {"status": "NOT_SENT", "reason": "APPROVAL_EXPIRED_OR_STATE_CHANGED"}
+            tr.count("approvals_expired_or_state_changed")
+            tr.event(now, "NOT_SENT", snap.get("id"), decision_id=dec.get("decision_id"),
+                     approval_id=risk.get("approval_id"), reason=self.execution["reason"])  # fmt: skip
             self._proposal(dec, setup, snap, risk, self.execution, None, now)
             return
         units = int(risk["lots"]) * self.lot
-        order = self.broker.place(str(risk["approval_id"]), q.symbol, "BUY", units, self.lot, q, now)
+        with tr.span("order"):
+            order = self.broker.place(str(risk["approval_id"]), q.symbol, "BUY", units, self.lot, q, now)
+        if order.duplicate:
+            tr.count("orders_duplicate")
+        tr.event(now, "ORDER", snap.get("id"), decision_id=dec.get("decision_id"), approval_id=risk.get("approval_id"),
+                 order_id=order.order_id, status=order.status, filled=order.filled, units=units,
+                 avg_price=order.avg_price, duplicate=order.duplicate, reason=order.reason)  # fmt: skip
         self.execution = {
             "status": order.status,
             "order_id": order.order_id,
@@ -862,6 +932,7 @@ class Orchestrator:
             "selection": self.selection or None,
             "trend_lifecycle": self.lifecycle or None,
             "market_state": self.market_state or None,
+            "trace": self.tracer.summary(),
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

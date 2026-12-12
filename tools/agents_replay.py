@@ -134,12 +134,13 @@ def main() -> int:
     gate = LlmGate(client_from_env(s.base_url, s.timeout_sec, s.retries_on_timeout), meter, d / "llm_calls.jsonl")
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     rt = AgentRuntime(cfg, s, gate, book)
+    rt.orch.tracer.directory = out_dir / f"{day}.trace"  # the decision trace of the replayed day (agents/trace.py)
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
                              "status": collections.Counter(), "held": collections.Counter(),
                              "sel": [], "sel_fp": None, "sel_steps": collections.Counter(),
-                             "ms": [], "ms_key": None, "ms_states": collections.Counter()}  # fmt: skip
+                             "ms": [], "ms_key": None, "ms_states": collections.Counter(), "views": set()}  # fmt: skip
     feed = lv._feed
     t_wall = time.monotonic()
 
@@ -149,6 +150,10 @@ def main() -> int:
             return
         # the recording "now" is this record, not the file's end (else every desk reads CATCHING_UP)
         rt.view = lv.payload(now, 0.0, lv.health(now, rec_ns=ns))
+        for cp in ("10:30", "13:30"):  # the view the agents read, kept for the contract check (tools/view_contract)
+            if now.strftime("%H:%M") >= cp and cp not in state["views"]:
+                state["views"].add(cp)
+                (out_dir / f"{day}.view_{cp.replace(':', '')}.json").write_text(json.dumps(rt.view, default=str))
         rt.think(now)
         state["status"][rt.orch.status] += 1
         ms = rt.orch.market_state or {}
@@ -242,6 +247,7 @@ def main() -> int:
         "selection_shadow": {"steps": dict(state["sel_steps"].most_common(12)), "changes": len(state["sel"]),
                              "selected_changes": [x for x in state["sel"] if x["result"] == "SELECTED"][:40],
                              "first_changes": state["sel"][:25]},
+        "trace": rt.orch.tracer.summary(),
         "market_state_shadow": {"steps": dict(state["ms_states"].most_common(15)), "changes": len(state["ms"]),
                                 "timeline": state["ms"][:80]},
         "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),

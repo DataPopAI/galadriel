@@ -1,0 +1,123 @@
+"""Regression tests for the full-system audit of 2026-12-12 (docs/AUDIT_2026-12-12.md). One test per finding."""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from engine.plumbing.clock import IST
+
+
+def test_c1_risk_recheck_never_advances_the_analysis_state(tmp_path: Path, monkeypatch: Any) -> None:
+    """C1: the approval's plan re-check runs on the code-loop thread; it must read, not step, the stateful engines
+    (direction / lifecycle / regime hysteresis, ORB day state, router record) that the agent thread owns."""
+    from tests.unit.test_agents import runtime
+    from tests.unit.test_daytype_orb import _orb_view
+
+    now = dt.datetime(2026, 12, 14, 9, 35, 20, tzinfo=IST)
+    rt = runtime(tmp_path)
+    rt.orch.day = now.date()
+    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:30": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
+                       "sessions": 14}  # fmt: skip
+    view = _orb_view(now)
+    rt.orch._plans(view, now)  # the agent thread's cycle: state is computed here
+    before = (copy.deepcopy(rt.orch.orb_state), copy.deepcopy(rt.orch.router), rt.orch.direction,
+              rt.orch.lifecycle_eng.__dict__.copy())  # fmt: skip
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("the re-check stepped the price-state engines")
+
+    monkeypatch.setattr(rt.orch, "_price_state", boom)
+    plans = rt.orch._plans(view, now + dt.timedelta(seconds=1), recheck=True)
+    assert plans  # the re-check still sees the plans
+    assert rt.orch.orb_state == before[0]
+    assert rt.orch.router == before[1]
+    assert rt.orch.direction is before[2]
+    assert rt.orch.lifecycle_eng.__dict__ == before[3]
+
+
+def test_m2_think_uses_one_view_for_analysis_and_health(tmp_path: Path) -> None:
+    """M2: the desks' data health handed to the orchestrator describes the same view the cycle analyses."""
+    from tests.unit.test_agents import runtime, view
+
+    now = dt.datetime(2026, 12, 14, 10, 0, 0, tzinfo=IST)
+    rt = runtime(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def spy(now_: dt.datetime, v: Any, armed: bool, health: Any, *_a: Any) -> None:
+        seen["view"], seen["health"] = v, health
+
+    rt.orch.think = spy  # type: ignore[method-assign]
+    rt.view = view(now)
+    rt.think(now)
+    assert seen["view"] is rt.view
+    assert seen["health"] == dict((rt.view.get("live") or {}).get("desks") or {})
+
+
+@pytest.mark.parametrize("missing", [True])
+def test_m2_no_view_fails_every_desk(tmp_path: Path, missing: bool) -> None:
+    from tests.unit.test_agents import runtime
+
+    rt = runtime(tmp_path)
+    seen: dict[str, Any] = {}
+    rt.orch.think = lambda now_, v, armed, health, *_a: seen.update(h=health)  # type: ignore[method-assign]
+    rt.view = None
+    rt.think(dt.datetime(2026, 12, 14, 10, 0, tzinfo=IST))
+    assert seen["h"]
+    assert all(not h.get("ok", True) for h in seen["h"].values())
+
+
+def test_trace_links_snapshot_decision_approval_and_order(tmp_path: Path) -> None:
+    """The decision trace: one trace id (the snapshot) through CYCLE → DECISION → RISK → ORDER, ids chained, every
+    enqueued decision processed, stage latencies recorded."""
+    import json
+
+    from tests.unit.test_agents import brief_reply, runtime
+    from tests.unit.test_daytype_orb import _orb_view
+
+    def reply(m: str, system: str, u: str) -> dict[str, Any]:
+        if "STRATEGIES AGENT" in system:
+            return {"setup_valid": False, "strategy": None, "direction": "NEUTRAL", "confidence": 30, "quality": "C",
+                    "mandatory_conditions": [], "supporting_evidence": [], "contradictory_evidence": [],
+                    "contradiction_explanation": None, "thesis": "no level setup"}  # fmt: skip
+        return brief_reply(m, system, u)
+
+    now = dt.datetime(2026, 12, 14, 9, 35, 20, tzinfo=IST)
+    rt = runtime(tmp_path, reply)
+    rt.orch.tracer.directory = tmp_path / "trace"
+    rt.orch.day = now.date()
+    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:30": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
+                       "sessions": 14}  # fmt: skip
+    rt.view = _orb_view(now)
+    rt.think(now)
+    rt.tick(now)
+    assert rt.book.position is not None
+    ev = [json.loads(x) for x in (tmp_path / "trace" / "2026-12-14.jsonl").read_text().splitlines()]
+    kinds = [e["kind"] for e in ev]
+    assert kinds[:4] == ["CYCLE", "DECISION", "RISK", "ORDER"]
+    assert len({e["trace_id"] for e in ev[:4]}) == 1  # one snapshot id through the chain
+    d, r, o = ev[1], ev[2], ev[3]
+    assert r["decision_id"] == d["decision_id"]
+    assert o["approval_id"] == r["approval_id"]
+    assert o["filled"] > 0
+    assert not o["duplicate"]
+    s = rt.orch.tracer.summary()
+    assert s["integrity"]["decisions_enqueued"] == s["integrity"]["decisions_processed"] == 1
+    assert s["integrity"]["decisions_lost"] == 0
+    for stage in ("plans", "mrtie", "selection", "specialists", "strategies_agent", "decision", "risk_review",
+                  "order", "decision_to_risk_ms"):  # fmt: skip
+        assert s["latency_ms"][stage]["n"] >= 1, stage
+
+
+def test_tracer_percentiles() -> None:
+    from agents.trace import pct
+
+    xs = [float(i) for i in range(1, 101)]
+    assert pct(xs, 50) == 50.0
+    assert pct(xs, 95) == 95.0
+    assert pct(xs, 99) == 99.0
+    assert pct([], 50) is None
