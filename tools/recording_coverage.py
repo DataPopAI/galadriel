@@ -55,7 +55,8 @@ def stream_stats(path: Path, day: dt.date) -> dict[str, object]:
 
     return {"records": n, "first": ist(first), "last": ist(last), "gap_markers": gaps,
             "max_gap_in_session_sec": round(max_gap, 1), "max_gap_at": ist(max_gap_at),
-            "exch_to_local_ms": {"n": len(lat), "p50": _pct(lat, 50), "p95": _pct(lat, 95), "p99": _pct(lat, 99)}}  # fmt: skip
+            "exch_to_local_ms": {"n": len(lat), "p50": _pct(lat, 50), "p95": _pct(lat, 95),
+                                 "p99": _pct(lat, 99)}}  # fmt: skip
 
 
 def main() -> int:
