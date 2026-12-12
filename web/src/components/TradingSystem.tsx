@@ -131,6 +131,9 @@ interface Orch {
   rules?: string[] | null;
   trend?: Obj | null;
   router?: Obj | null;
+  regime?: Obj | null;
+  direction?: Obj | null;
+  selection?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -520,6 +523,13 @@ export function TradingSystemPanel({
           </div>
         ) : null}
         {o?.router ? <RouterLine r={o.router} /> : null}
+        {o?.selection ? (
+          <SelectionBlock
+            sel={o.selection}
+            reg={o.regime ?? null}
+            dir={o.direction ?? null}
+          />
+        ) : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
           in; START arms trading, STOP halts it and closes every open position
@@ -877,6 +887,134 @@ function RouterLine({ r }: { r: Obj }) {
       ) : (
         <span className="muted"> · ORB: no breakout close yet</span>
       )}
+    </div>
+  );
+}
+
+/** Regime, market direction and the strategy selection engine (agents/regime.py, agents/direction.py,
+ * agents/selection.py) — shadow mode: what the engine would choose, beside what the system decided. */
+interface SelCand {
+  strategy: string;
+  side: string;
+  score: number;
+  coverage: number;
+  missing?: string[];
+  soft?: string[];
+  components?: Record<string, number | null>;
+}
+interface SelView {
+  mode?: string;
+  result?: string;
+  no_trade_reason?: string | null;
+  selected?: {
+    strategy: string;
+    direction: string;
+    score: number;
+    supporting?: string[];
+    shadow_only?: boolean;
+  } | null;
+  candidates?: SelCand[];
+  rejected?: { strategy: string; side: string; reason: string }[];
+  clusters?: {
+    side: string;
+    group: string;
+    primary: string;
+    final: number;
+    supporting: string[];
+  }[];
+}
+interface RegView {
+  regime?: string;
+  mixed?: boolean;
+  confidence?: number;
+  probabilities?: Record<string, number>;
+  volatility_state?: string;
+  trend_strength?: number | null;
+  data_quality?: string;
+}
+interface DirView {
+  score?: number | null;
+  direction?: string;
+  groups?: Record<string, { weight: number; value: number | null }>;
+  missing?: string[];
+}
+
+function SelectionBlock({
+  sel,
+  reg,
+  dir,
+}: {
+  sel: Obj;
+  reg: Obj | null;
+  dir: Obj | null;
+}) {
+  const v = sel as unknown as SelView;
+  const r = (reg ?? {}) as unknown as RegView;
+  const d = (dir ?? {}) as unknown as DirView;
+  const probs = Object.entries(r.probabilities ?? {}).sort(
+    (a, b) => b[1] - a[1],
+  );
+  const dirCls =
+    d.direction === "UP" ? "pos" : d.direction === "DOWN" ? "neg" : "";
+  return (
+    <div>
+      Regime <b>{r.regime ?? "—"}</b>
+      {r.mixed ? <span className="muted"> (mixed)</span> : null} · conf{" "}
+      {s(r.confidence)} · vol {r.volatility_state ?? "—"} · trend{" "}
+      {s(r.trend_strength)} · data {r.data_quality ?? "—"}
+      <span className="muted">
+        {" "}
+        (
+        {probs
+          .map(([k, p]) => `${k} ${String(Math.round(100 * p))}%`)
+          .join(" · ")}
+        )
+      </span>
+      <div>
+        Market direction <b className={dirCls}>{d.direction ?? "—"}</b> (score{" "}
+        {s(d.score)}) ·{" "}
+        {Object.entries(d.groups ?? {})
+          .map(([g, x]) => `${g} ${s(x.value)}`)
+          .join(" · ")}
+        {d.missing?.length ? (
+          <span className="muted"> · missing: {d.missing.join(", ")}</span>
+        ) : null}
+      </div>
+      <div>
+        Strategy selection ({v.mode ?? "SHADOW"}):{" "}
+        {v.result === "SELECTED" && v.selected ? (
+          <b className={v.selected.direction === "LONG" ? "pos" : "neg"}>
+            {v.selected.strategy} {v.selected.direction} · score{" "}
+            {v.selected.score}
+            {v.selected.supporting?.length
+              ? ` · supported by ${v.selected.supporting.join(", ")}`
+              : ""}
+          </b>
+        ) : (
+          <span className="muted">NO TRADE — {v.no_trade_reason ?? "—"}</span>
+        )}
+      </div>
+      {v.candidates?.length ? (
+        <div className="muted">
+          Ranked:{" "}
+          {[...v.candidates]
+            .sort((a, b) => b.score - a.score)
+            .map(
+              (c) =>
+                `${c.strategy} ${c.side} ${String(c.score)} (cov ${String(c.coverage)}${c.soft?.length ? `, soft: ${c.soft.join("/")}` : ""})`,
+            )
+            .join(" · ")}
+        </div>
+      ) : null}
+      {v.rejected?.length ? (
+        <div className="muted">
+          Vetoed:{" "}
+          {v.rejected
+            .slice(0, 8)
+            .map((x) => `${x.strategy} ${x.side}: ${x.reason}`)
+            .join(" · ")}
+        </div>
+      ) : null}
     </div>
   );
 }
