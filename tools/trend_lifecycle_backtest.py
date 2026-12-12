@@ -42,7 +42,7 @@ def _stat(xs: list[float]) -> dict[str, Any]:
             "share_positive": round(sum(1 for x in xs if x > 0) / n, 3)}  # fmt: skip
 
 
-def run(dsn: str, d0: str, d1: str) -> dict[str, Any]:  # noqa: PLR0914
+def run(dsn: str, d0: str, d1: str) -> dict[str, Any]:
     hist: deque[list[dict[str, Any]]] = deque(maxlen=25)
     calls: dict[str, list[tuple[float, float]]] = {t.strftime("%H:%M"): [] for t in CHECKS}
     health_fwd: dict[str, list[float]] = defaultdict(list)
@@ -89,7 +89,7 @@ def run(dsn: str, d0: str, d1: str) -> dict[str, Any]:  # noqa: PLR0914
                     health_fwd[str(day.get("health"))].append(u * (float(full5[k + 6]["c"]) - px))
             flips.append(nflip)
         hist.append(bars)
-    out_calls = {}
+    out_calls: dict[str, dict[str, Any]] = {}
     for k, rows in calls.items():
         if not rows:
             out_calls[k] = {"calls": 0}
@@ -103,7 +103,8 @@ def run(dsn: str, d0: str, d1: str) -> dict[str, Any]:  # noqa: PLR0914
             "direction_changes_per_day": round(sum(flips) / max(len(flips), 1), 2),
             "days_with_no_change": round(sum(1 for f in flips if f == 0) / max(len(flips), 1), 3),
             "counter_moves": counter_total, "counter_moves_that_flipped_day": counter_flip,
-            "forward_30min_in_trend_direction_by_health": {h: _stat(v) for h, v in sorted(health_fwd.items())}}  # fmt: skip
+            "forward_30min_in_trend_direction_by_health": {
+                h: _stat(v) for h, v in sorted(health_fwd.items())}}  # fmt: skip
 
 
 def main() -> int:
