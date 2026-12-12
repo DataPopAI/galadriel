@@ -56,6 +56,17 @@ def _commit() -> str:
         return ""
 
 
+def _scan_meta(path: Path) -> dict[str, Any] | None:
+    """The session's newest META record, read in chunks: loading a whole Prime day's data stream at once took
+    ~3.9 GB and two replays in parallel were killed by the kernel (OOM, 2026-12-12 09:31)."""
+    tail, last = Tail(path), None
+    while recs := tail.poll(max_frames=2000):
+        m = _meta(recs)
+        if m is not None:
+            last = m
+    return last
+
+
 def trade_management_metrics(closed: list[dict[str, Any]]) -> dict[str, Any]:
     """The brief's §14 measures for the Dynamic Trade Management Engine vs the previous exit rules, on the SAME
     entries (the previous rules ran as the shadow arm). Small samples: descriptive, not proof."""
@@ -106,7 +117,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = startup()
     session = recordings_dir() / day.isoformat()
-    meta = _meta(list(Tail(session / "data.galrec").poll()))
+    meta = _scan_meta(session / "data.galrec")
     if meta is None:
         print(f"no recording for {day}")
         return 1
