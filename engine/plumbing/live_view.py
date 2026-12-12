@@ -462,7 +462,11 @@ class LiveView:
                 self.xc.update(exchange_candles([r.json()]))
                 self.xoi.update(exchange_oi([r.json()]))
                 self.asm.amend(self.xc)  # correct the last bar's OHLC and the session extremes (inputs.amend)
-        for r in self.tails["chain"].poll(self.max_frames if len(self.pending) <= PENDING_MAX else 1):
+        # the chain is read in full even with a long queue: it is sparse (one snapshot every ~3-6 s), and reading one
+        # frame per poll while the futures streams raced ahead left it minutes behind the market clock — the Options
+        # desk then read DATA UPDATE FAILED and no entry cycle could run (2026-12-12 replay of 8 Dec: 2,105 steps
+        # with live plans held by "options data failed" while the recording had a chain every 4.4 s)
+        for r in self.tails["chain"].poll(self.max_frames):
             if r.kind is Kind.JSON and r.local_ns <= cut:
                 self.seq += 1
                 self.pending.append((r.local_ns, "chain", self.seq, r))
