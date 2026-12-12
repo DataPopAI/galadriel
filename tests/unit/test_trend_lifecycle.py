@@ -95,6 +95,6 @@ def test_lifecycle_softly_adjusts_selection_never_vetoes() -> None:
     day = {"day": {"direction": "BULLISH", "strength": "STRONG", "health": "CONTINUING"}}
     assert _trend_soft(day, "PE", "FADE") == ["FADING_A_HEALTHY_DAY_TREND"]
     assert _trend_soft(day, "CE", "DIRECTIONAL_MOVE") == []
-    tired = {"day": {"direction": "BULLISH", "strength": "STRONG", "health": "EXHAUSTED"}}
-    assert _trend_soft(tired, "CE", "DIRECTIONAL_MOVE") == ["DAY_TREND_EXHAUSTED"]
+    tired = {"day": {"direction": "BULLISH", "strength": "STRONG", "health": "FADING"}}
+    assert _trend_soft(tired, "CE", "DIRECTIONAL_MOVE") == ["DAY_TREND_FADING"]
     assert _trend_soft({"day": {"direction": "NEUTRAL"}}, "CE", "DIRECTIONAL_MOVE") == []

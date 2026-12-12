@@ -211,6 +211,13 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 - ORB (orb_15m_confirmed, ACTIVE paper): OR 09:15–09:30; entries 09:30–11:30 on 5-minute closes; checks close location ≥ 0.6, relative volume ≥ 1.2, aggressor share ≥ 0.55, risk ≤ 0.6 × ATR_d, direction ≥ +0.25 / ≤ −0.25; room check (relvol ≥ 2 and close location ≥ 0.8 to override) and re-break shown only. Evidence: test PF 1.30, +0.158 R (237 trades); PBO 0.72 across the 7 variants.
 - To fill from paper / data: per-regime performance for the registry strategies (n ≥ 20 each), signal correlation from co-firing, the selection's shadow hit rate vs the actual decisions (strategy_selection_outcomes) before any ACTIVE switch.
 
+## Day trend / lifecycle values (2026-12-12; agents/trend_lifecycle.py — docs/ORCHESTRATOR.md §19)
+- Day score weights: structure 0.30 (15-min swings k 1, 5-min swings k 2), displacement 0.20 (÷ 0.5·ATR_d), VWAP persistence 0.20, 15-min EMA8 slope over 3 bars 0.15 (÷ 0.15·ATR_d), previous sessions 0.15. Enter ±0.30 (from two complete 15-min bars); exit at ±0.05 with a structure break, or a full reversal past ∓0.30.
+- Strength = |score|·(0.5 + 0.5·ER₅): 0.70 / 0.50 / 0.30 / 0.15.
+- Health: acceleration ratio ≥ 1.5 with range ≥ 1.2× and delta with the trend = accelerating; 0–0.6 = slowing; exhausted = extension ≥ 0.6·ATR_d + (divergence or climax ≥ 2× slot volume) + ratio < 0.6; fading = recent slope ≤ 0 and pullback ≥ 50 % of the leg; consolidating = last 6 bars' range ≤ 0.6× mean and pullback < 38.2 %.
+- Immediate pressure: last 5 one-minute bars (delta share ÷ 0.15, return ÷ 1.5·ATR₁), OFI tanh(OFI / median |OFI|, ≥ 20 samples); BUYING / SELLING at ±0.25.
+- Selection soft codes from the lifecycle use only FADING / REVERSING and CONTINUING / SLOWING (measured drift held on both periods; §19).
+
 ## Needs an owner decision
 - The Strategies agent's veto on level plans: it refused all 73 entry cycles on 7 / 8 Dec, and on the fixed code 75 + 105 cycles (code-only simulation: −₹3,402 / +₹8,537). Recommendation (docs/ORCHESTRATOR.md §17): a *specific* veto only (a code-checkable fact), every veto scored against the simulation, kept after ~20 sessions only if vetoed setups lose more than they win. The ORB (code-primary, tested) already treats it as advisory.
 - Selection engine ACTIVE or SHADOW: SHADOW until its shadow choices have been compared with outcomes over ≥ 20 sessions (strategy_selection_outcomes); switching is one row in galadriel.selection_config.

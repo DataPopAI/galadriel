@@ -609,3 +609,53 @@ passed; 7 Dec 09:35 CE: relative volume 0.65 and the previous high 25,919 within
 sessions); performance by regime for the 22 non-code strategies (only a handful of recorded sessions — their
 performance component is MISSING, explicitly); live-only desk evidence has no history. Shadow-mode results of the
 replays of 7 / 8 Dec: below when they finish.
+
+## 19. Daily trend vs immediate pressure; trend lifecycle (owner 2026-12-12 17:08)
+
+**Asked.** Make 5- and 15-minute futures structure the backbone of the day's trend and 1-minute order flow the
+immediate pressure; keep three independent classifications — direction (bullish / neutral / bearish), strength (very
+strong … no directional strength), health (accelerating, continuing, slowing, fading, exhausted, reversing,
+consolidating); never confuse an immediate bearish move with a bearish trend for the day.
+
+**Built** (`agents/trend_lifecycle.py`, tests/unit/test_trend_lifecycle.py, dashboard panel):
+* Day direction score = 0.30 structure (confirmed swings on 15-minute k = 1 and 5-minute k = 2) + 0.20 displacement
+  from the open (÷ 0.5·ATR_d) + 0.20 VWAP persistence (running VWAP) + 0.15 the 15-minute EMA8 slope + 0.15 the
+  previous sessions (direction engine's multi-day group); missing parts left out.
+* Direction hysteresis: BULLISH at ≥ +0.30 (not before two complete 15-minute bars); it ends only when the score is
+  ≤ +0.05 AND the 5-/15-minute structure breaks (→ NEUTRAL), or the score reverses to ≤ −0.30 (→ BEARISH). Mirrored.
+* Strength = |score| · (0.5 + 0.5·ER₅): very strong ≥ 0.70, strong ≥ 0.50, moderate ≥ 0.30, weak ≥ 0.15, else none.
+* Health from acceleration (OLS slope of the last six 5-minute closes vs the six before), extension from VWAP, the
+  pullback share of the last leg, delta divergence, climax bars, range contraction / expansion and structure breaks
+  (precedence REVERSING → EXHAUSTED → FADING → CONSOLIDATING → ACCELERATING → SLOWING → CONTINUING).
+* Immediate pressure: last five 1-minute bars' delta share, their return in 1-minute ATRs, and OFI (Cont, Kukanov &
+  Stoikov 2014) scaled by the session's median |OFI| → BUYING / SELLING / BALANCED, related to the day trend as
+  WITH_TREND, PULLBACK (against it, structure intact) or COUNTER_TREND_THREAT (against it while the day trend is
+  FADING / REVERSING).
+* Wiring: the day-trend score is averaged into the regime classifier's D and its strength into T (never the 1-minute
+  pressure); the selection engine adds SOFT codes from the lifecycle (below); the Strategies agent receives the
+  lifecycle; it is stored with each selection record; the dashboard shows the three dimensions as in the owner's
+  picture plus the immediate pressure and its relation.
+
+**Evidence (tools/trend_lifecycle_backtest.py, 1-minute Nifty futures; history has no OFI / book, so immediate
+pressure there = bulk-classified delta + 1-minute return).**
+
+| | Train 2019–2022 (988 days) | Test 2023-01 … 2026-12-08 (966 days) |
+|---|---|---|
+| Day direction vs rest of day, 10:30 | 837 calls, 52.4 %, z 1.42 | 805, 52.0 %, z 1.16 |
+| 12:00 | 847, 54.8 %, z 2.78 | 862, 53.7 %, z 2.18 |
+| 13:30 | 830, 52.8 %, z 1.60 | 820, 51.0 %, z 0.56 |
+| Direction changes per day (incl. the first call) | 2.75 | 2.57 |
+| 1-minute counter-moves / of them flipping the day | 22,842 / 561 (2.5 %) | 22,192 / 454 (2.0 %) |
+
+Forward 30-minute move in the day-trend direction after each health label (mean points, t): train — accelerating
++1.9 (1.75), continuing +0.1 (0.7), slowing +1.2 (5.1), consolidating +0.2, fading −1.7 (−4.0), reversing −2.2
+(−3.1), exhausted +5.7 (1.5, n 176); test — accelerating −4.5 (−2.1), continuing +0.9 (3.7), slowing +0.9 (3.2),
+consolidating +1.4 (2.1), fading −1.5 (−2.6), reversing −1.5 (−1.5), exhausted +2.4 (0.4, n 224).
+
+**Reading.** (1) The separation works: about 98 % of 1-minute counter-moves leave the day's direction unchanged.
+(2) The day direction itself is only slightly better than chance at calling the rest of the day (51–55 %) — like the
+direction engine, it is context, not a signal. (3) FADING and REVERSING reliably precede weaker follow-through in both
+periods, and CONTINUING / SLOWING precede positive drift; ACCELERATING flipped sign out of sample (late-move chasing)
+and EXHAUSTED showed no negative drift — so only FADING / REVERSING (warnings on with-trend entries) and CONTINUING /
+SLOWING of a STRONG+ trend (against-trend and fade warnings) feed the selection engine's soft codes. The labels'
+thresholds are research defaults and are not tuned to these results.

@@ -21,9 +21,9 @@ Order of work, every entry cycle (and on every changed plan set in shadow mode):
    entry are one directional move; reversals at one side are one fade; magnets; volatility) form one cluster. The best
    score is the PRIMARY; the others are supporting evidence, discounted by correlation ρ (0.9 same evidence family,
    0.6 different family): bonus = min(10, 10 · Σ(1 − ρⱼ)). Correlated signals never count as independent votes.
-   The day trend's lifecycle (agents/trend_lifecycle.py) adds SOFT codes: DAY_TREND_EXHAUSTED / DAY_TREND_REVERSING
-   on a with-trend move, AGAINST_ / FADING_A_HEALTHY_DAY_TREND against a STRONG+ trend that is ACCELERATING /
-   CONTINUING — each −SOFT_PENALTY; never a veto, never from 1-minute pressure.
+   The day trend's lifecycle (agents/trend_lifecycle.py) adds SOFT codes: DAY_TREND_FADING / DAY_TREND_REVERSING on
+   a with-trend move, AGAINST_ / FADING_A_HEALTHY_DAY_TREND against a STRONG+ trend that is CONTINUING / SLOWING — each
+   −SOFT_PENALTY; never a veto, never from 1-minute pressure (labels chosen by their measured forward drift).
 5. CONFLICT — the best opposite-side cluster's score × 0.15 is subtracted from each cluster (soft disagreement), and
    when the best two opposite clusters end within CONFLICT_MARGIN (5) points of each other it is NO TRADE (genuinely
    two-sided). No single strategy can veto another.
@@ -169,8 +169,11 @@ def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | N
 
 def _trend_soft(trend: Mapping[str, Any] | None, side: str, group: str) -> list[str]:
     """Soft disagreement from the day trend's lifecycle (agents/trend_lifecycle.py) — it lowers a score, never
-    blocks: a with-trend move into an EXHAUSTED / REVERSING day trend; a move against a STRONG+ day trend that is
-    ACCELERATING / CONTINUING; a fade of such a trend. Immediate 1-minute pressure is not used here."""
+    blocks: a with-trend move into a FADING / REVERSING day trend; a move against a STRONG+ day trend that is
+    CONTINUING / SLOWING; a fade of such a trend. Only labels whose forward 30-minute drift held on BOTH history
+    periods are used (tools/trend_lifecycle_backtest.py: FADING −1.7 / −1.5 pts, REVERSING −2.2 / −1.5, CONTINUING
+    +0.1 / +0.9, SLOWING +1.2 / +0.9; ACCELERATING flipped sign out of sample and EXHAUSTED had no negative drift, so
+    neither is used). Immediate 1-minute pressure is not used here."""
     day = (trend or {}).get("day") or {}
     u = {"BULLISH": 1, "BEARISH": -1}.get(str(day.get("direction")), 0)
     if not u or side not in ("CE", "PE"):
@@ -178,9 +181,9 @@ def _trend_soft(trend: Mapping[str, Any] | None, side: str, group: str) -> list[
     s = 1 if side == "CE" else -1
     h, st = str(day.get("health")), str(day.get("strength"))
     out = []
-    if group == "DIRECTIONAL_MOVE" and s == u and h in ("EXHAUSTED", "REVERSING"):
+    if group == "DIRECTIONAL_MOVE" and s == u and h in ("FADING", "REVERSING"):
         out.append(f"DAY_TREND_{h}")
-    healthy = h in ("ACCELERATING", "CONTINUING") and st in ("STRONG", "VERY_STRONG")
+    healthy = h in ("CONTINUING", "SLOWING") and st in ("STRONG", "VERY_STRONG")
     if s != u and healthy:
         out.append("FADING_A_HEALTHY_DAY_TREND" if group == "FADE" else "AGAINST_A_HEALTHY_DAY_TREND")
     return out
