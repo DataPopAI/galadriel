@@ -1,0 +1,124 @@
+"""Check every trade drawn on the chart against the recorded option prices (owner 2026-12-12 23:59: "the entry and
+exit prices and times in the bubble window do not match the Fyers charts — check entry, exit, stop and other prices").
+
+    python -m tools.verify_trades 2026-12-08 [2026-12-07 ...]   (reads <state>/signals/<day>.json + recordings)
+
+For each trade (agents' REPLAY / TAKEN trades and the code simulation's SIM trades): the option symbol and its expiry,
+then at the entry time and the exit time the recorded data-socket quote of THAT symbol — last traded price (what a
+Fyers candle chart plots), bid and ask (what a buy / sell actually pays) — and the 1-minute LTP candle of that minute.
+Flags:
+* ENTRY_NOT_AT_ASK / EXIT_NOT_AT_BID — the booked price differs from the quote by more than 0.5 % (fills are at the
+  ask / bid by design; a Fyers LTP candle can sit between the two, so a gap to the LTP is expected, not an error);
+* OUTSIDE_MINUTE_RANGE — the booked price lies outside that minute's [low − spread, high + spread];
+* STOP_SKIPPED — the option's bid went below the stop premium between entry and exit while the trade was not stopped
+  (only meaningful for premium-stopped trades; index-stopped trades stop on the futures);
+* NO_QUOTE — no recorded quote for the symbol within 60 s of the time.
+Read-only.
+"""
+
+from __future__ import annotations
+
+import bisect
+import datetime as dt
+import json
+import sys
+from collections import defaultdict
+from typing import Any
+
+from engine.plumbing.clock import IST
+from engine.plumbing.paths import state_dir
+from engine.plumbing.recorder import Kind, read_stream
+
+TOL = 0.005
+
+
+def load_quotes(day: str, symbols: set[str]) -> dict[str, list[tuple[float, float | None, float | None, float | None]]]:
+    """symbol → [(epoch s, ltp, bid, ask)] from the data socket stream, carrying the last known value forward."""
+    out: dict[str, list[tuple[float, float | None, float | None, float | None]]] = defaultdict(list)
+    last: dict[str, list[float | None]] = defaultdict(lambda: [None, None, None])
+    for p in sorted((state_dir() / "recordings" / day).glob("data*.galrec")):
+        for r in read_stream(p):
+            if r.kind != Kind.JSON:
+                continue
+            try:
+                msgs = r.json()
+            except ValueError:
+                continue
+            for m in msgs if isinstance(msgs, list) else [msgs]:
+                if not isinstance(m, dict) or m.get("symbol") not in symbols:
+                    continue
+                cur = last[m["symbol"]]
+                for i, k in enumerate(("ltp", "bid_price", "ask_price")):
+                    if m.get(k) is not None:
+                        cur[i] = float(m[k])
+                t = (r.exch_ns or r.local_ns) / 1e9
+                out[m["symbol"]].append((t, cur[0], cur[1], cur[2]))
+    return out
+
+
+def at(series: list[tuple[float, Any, Any, Any]], t: float) -> tuple[float, Any, Any, Any] | None:
+    i = bisect.bisect_right([x[0] for x in series], t) - 1
+    return series[i] if i >= 0 and t - series[i][0] <= 60 else None
+
+
+def minute(series: list[tuple[float, Any, Any, Any]], t: float) -> dict[str, float] | None:
+    m0 = t - t % 60
+    px = [x[1] for x in series if m0 <= x[0] < m0 + 60 and x[1] is not None]
+    if not px:
+        return None
+    return {"open": px[0], "high": max(px), "low": min(px), "close": px[-1]}
+
+
+def ts_epoch(s: str | None) -> float | None:
+    if not s:
+        return None
+    t = dt.datetime.fromisoformat(str(s))
+    return (t if t.tzinfo else t.replace(tzinfo=IST)).timestamp()
+
+
+def check(day: str) -> dict[str, Any]:
+    items = [o for o in json.loads((state_dir() / "signals" / f"{day}.json").read_text()) if isinstance(o, dict)]
+    trades = [o for o in items if o.get("symbol") and o.get("entry_premium") is not None]
+    q = load_quotes(day, {str(o["symbol"]) for o in trades})
+    rep = []
+    for o in trades:
+        s = q.get(str(o["symbol"]), [])
+        flags = []
+        row: dict[str, Any] = {k: o.get(k) for k in ("source", "strategy", "symbol", "expiry", "side", "strike", "lots",
+                                                     "ts", "entry_ts", "exit_ts", "entry_premium", "exit_premium",
+                                                     "stop_premium", "target_premium", "status")}  # fmt: skip
+        te = ts_epoch(o.get("entry_ts") or o.get("ts"))
+        tx = ts_epoch(o.get("exit_ts"))
+        for name, t, px, side in (("entry", te, o.get("entry_premium"), "ask"), ("exit", tx, o.get("exit_premium"),
+                                                                                  "bid")):  # fmt: skip
+            if t is None or px is None:
+                continue
+            qq, mm = at(s, t), minute(s, t)
+            row[name + "_quote"] = None if qq is None else {"ltp": qq[1], "bid": qq[2], "ask": qq[3]}
+            row[name + "_minute"] = mm
+            if qq is None:
+                flags.append(f"NO_QUOTE_{name.upper()}")
+                continue
+            ref = qq[3] if side == "ask" else qq[2]
+            if ref and abs(float(px) - ref) > TOL * ref:
+                flags.append(f"{name.upper()}_NOT_AT_{side.upper()} (booked {px}, {side} {ref}, ltp {qq[1]})")
+            spread = (qq[3] or 0) - (qq[2] or 0)
+            if mm and not (mm["low"] - spread - 0.05 <= float(px) <= mm["high"] + spread + 0.05):
+                flags.append(f"{name.upper()}_OUTSIDE_MINUTE_RANGE ({px} vs {mm['low']}–{mm['high']})")
+        if te and tx and o.get("stop_premium") and o.get("status") not in ("STOP",):
+            low = min((x[2] for x in s if te < x[0] < tx and x[2] is not None), default=None)
+            if low is not None and low < float(o["stop_premium"]):
+                row["min_bid_in_trade"] = low
+                flags.append(f"BID_BELOW_STOP_PREMIUM_WITHOUT_STOP (bid {low} < stop {o['stop_premium']})")
+        row["flags"] = flags
+        rep.append(row)
+    return {"day": day, "trades": len(rep), "flagged": sum(1 for r in rep if r["flags"]), "detail": rep}
+
+
+def main() -> int:
+    print(json.dumps([check(d) for d in sys.argv[1:]], indent=1, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
