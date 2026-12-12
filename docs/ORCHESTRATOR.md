@@ -607,8 +607,17 @@ passed; 7 Dec 09:35 CE: relative volume 0.65 and the previous high 25,919 within
 
 **Not built / limits.** Signal-correlation from co-firing history (the rule-based family ρ is used: too few recorded
 sessions); performance by regime for the 22 non-code strategies (only a handful of recorded sessions — their
-performance component is MISSING, explicitly); live-only desk evidence has no history. Shadow-mode results of the
-replays of 7 / 8 Dec: below when they finish.
+performance component is MISSING, explicitly); live-only desk evidence has no history.
+
+**Shadow replays of 7 / 8 Dec on the §18 code (before §19 / §20; finished 17:44 / 17:48 IST; most model calls refused by
+the providers: 7 Dec 280 calls / 492 errors, 8 Dec 258 / 580, $2.61 / $2.42).** Selection steps (one per replay step):
+7 Dec NO_TRADE 6,314; trapped_reversal SHORT 652, LONG 125; sweep_reversal SHORT 80; vp_ib_extension LONG 78;
+day_extreme_breakout LONG 58; flow_ofi_thin_book SHORT 48; retest_entry LONG 47; absorption_breakout LONG 33;
+flow_ofi_thin_book LONG 32; flow_surge_momentum LONG 32; fp_delta_divergence_reversal SHORT 26 — picks on both sides of
+a chop day. 8 Dec NO_TRADE 6,673; flow_ofi_thin_book LONG 457; absorption_breakout LONG 415; sweep_reversal LONG 276;
+vp_value_area_acceptance LONG 254; retest_entry LONG 159; trapped_reversal LONG 95; trend_day_momentum LONG 30;
+vp_ib_extension LONG 6 — every pick LONG on the up day. Code simulation unchanged (−₹3,402 / +₹8,537). The MRTIE re-runs
+(§20) started 17:52 IST on ee4f14d into /var/lib/galadriel/replays/mrtie/.
 
 ## 19. Daily trend vs immediate pressure; trend lifecycle (owner 2026-12-12 17:08)
 
