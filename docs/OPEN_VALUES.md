@@ -243,3 +243,10 @@ Trigger inputs reported as FIELD_NOT_BUILT are listed with their owner in `engin
 - Immediate pressure ±0.25. Health thresholds: acceleration 1.5 / range 1.2× / flow 0.25; exhaustion extension 0.6·ATR_d, flow ≤ 0.10, absorption within 300 s; reversal ≥ 2 non-price confirmations (flow ≤ −0.25, options ≤ −0.15, reversal plans); consolidation range 0.6×.
 - Selection: weights trend 0.15, options 0.10 added (relative; sum 1.25); HEALTH_ADJ / MAGNET_ADJ / VOL_ADJ points as in §20. All unvalidated starting parameters; SHADOW.
 - To fill from shadow / paper: hit rate of the fused direction vs the price-only one, forward drift by fused health label (the §19 test repeated on recorded sessions), and the selection's shadow outcomes, before any ACTIVE switch.
+
+## Audit values (2026-12-12 18:14 brief; docs/AUDIT_2026-12-12.md)
+- `decision_max_cycle_sec` **90 s** (AGENTS_DECISION_MAX_CYCLE_SEC): an entry cycle whose analysis took longer decides NO_TRADE (H1). Starting value ≈ 4× a normal cycle; set from the measured p99 of `entry_cycle` in the decision trace after 5 live sessions.
+- Opportunity key for new-plan detection: strategy, side, level to **10 points** (M5); standing plans re-reviewed every 300 s (FLAT_REVIEW_SEC, unchanged).
+- Command queue unreadable → entries blocked, no flatten (H2); re-armed automatically when readable and START is still newest.
+- Decision trace: `<state>/agents/trace/<date>.jsonl` + `galadriel.decision_trace` (migration 0024); latency kept over the last 5,000 samples per stage.
+- To fill from live paper (from Mon 14 Dec): p50 / p95 / p99 of data age, each desk's feed age, entry cycle, specialists, Strategies agent, risk review, order; decisions enqueued vs processed (must be equal); slow-cycle rejections.
