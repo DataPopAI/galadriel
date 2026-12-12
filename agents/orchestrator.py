@@ -27,6 +27,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import datetime as dt
 import logging
+import os
 import queue
 import threading
 from collections.abc import Callable, Mapping
@@ -51,6 +52,7 @@ from agents.supervisor import Supervisor, open_structure
 from engine.opt.buildup import chain_buildup
 from engine.risk.regime import regime_size_mult
 from engine.strat.arbitration import market_read
+from engine.strat.dtme import load_config_rows, merge_config
 
 __all__ = ["Orchestrator"]
 
@@ -81,6 +83,7 @@ class Orchestrator:
         self.guard, self.book, self.broker, self.store, self.lot, self.alert = guard, book, broker, store, lot, alert
         self.approver = RiskApprover(guard)
         self.supervisor = Supervisor(cfg, s, guard, book, broker, store, lot, alert)
+        self.supervisor.reports = lambda: self.reports  # evidence for the trade-management engine, never orders
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -169,6 +172,8 @@ class Orchestrator:
         if self.day != now.date():
             self.day, self.cycles_day = now.date(), 0
             self.seen_plans = set()
+            # trade-management weights / bands / mode from galadriel.dtme_config (else the code's defaults)
+            self.supervisor.dtme_cfg = merge_config(load_config_rows(os.environ.get("ENGINE_DSN")))
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
             self.status = "MARKET_CLOSED"
@@ -607,7 +612,22 @@ def _pm_single(pos: Mapping[str, Any], m: Mapping[str, Any], sup: Mapping[str, A
         "entry": pos.get("entry"),
         "mark": pos.get("mark"),
         "unrealized": pos.get("unrealized"),
+        "lots": pos.get("lots"),
+        "partial_exits": pos.get("partial_exits"),
+        "dtme": _dtme_view(pos),
     }
+
+
+def _dtme_view(pos: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The trade-management engine's live read of the position (Trading System page)."""
+    ds = pos.get("dtme")
+    if not ds:
+        return None
+    return {k: ds.get(k) for k in ("score", "band", "coverage", "quality", "structure", "components", "warnings",
+                                   "breakout_mode", "last_eval")} | {
+        "events": list(ds.get("events") or [])[-8:], "last_decision": pos.get("last_decision"),
+        "previous_rules": {k: (pos.get("legacy") or {}).get(k) for k in ("exits", "done")},
+    }  # fmt: skip
 
 
 def _pm_structure(pos: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:

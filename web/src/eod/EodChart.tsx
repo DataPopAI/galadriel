@@ -286,6 +286,47 @@ function SignalCard({
               <td>{s.runner_view}</td>
             </tr>
           ) : null}
+          {s.t1_fut ? (
+            <tr>
+              <td>Objectives (futures)</td>
+              <td>
+                T1 {s.t1_fut.toFixed(1)}
+                {s.t2_fut
+                  ? ` · T2 ${s.t2_fut.toFixed(1)} (no ceiling while the trend continues)`
+                  : ""}
+              </td>
+            </tr>
+          ) : null}
+          {s.exit_audits && s.exit_audits.length > 0 ? (
+            <tr>
+              <td>Exit decisions</td>
+              <td>
+                {s.exit_audits
+                  .map(
+                    (a) =>
+                      `${(a.timestamp ?? "").slice(11, 16)} ${a.action === "PARTIAL_EXIT" ? "part" : "exit"} ${String(a.filled_lots ?? "")} lot(s) at ${rupees(a.fill_price)}: ${a.triggered_exit_rule ?? ""}` +
+                      (a.continuation_score !== undefined &&
+                      a.continuation_score !== null
+                        ? ` (continuation ${a.continuation_score > 0 ? "+" : ""}${a.continuation_score.toFixed(0)} ${a.band ?? ""}; structure ${a.price_action ?? "—"}, flow ${a.orderflow ?? "—"}, delta ${a.delta ?? "—"})`
+                        : ""),
+                  )
+                  .join(" · ")}
+              </td>
+            </tr>
+          ) : null}
+          {s.legacy_arm &&
+          s.status !== "OPEN" &&
+          s.legacy_arm.pnl_net !== null ? (
+            <tr>
+              <td>Previous exit rules</td>
+              <td>
+                {`would have made ${s.legacy_arm.pnl_net >= 0 ? "+" : "−"}₹${Math.abs(s.legacy_arm.pnl_net).toLocaleString("en-IN")} net`}
+                {s.legacy_arm.exits && s.legacy_arm.exits.length > 0
+                  ? ` (${s.legacy_arm.exits.map((e) => `${e.ts.slice(11, 16)} ${String(e.lots)} at ${rupees(e.price)} ${e.reason}`).join(", ")})`
+                  : ""}
+              </td>
+            </tr>
+          ) : null}
           {s.fixed_arm && s.legs !== undefined && s.status !== "OPEN" ? (
             <tr>
               <td>Fixed target</td>

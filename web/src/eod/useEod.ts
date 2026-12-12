@@ -158,7 +158,11 @@ export interface KeyLevel {
   /** Confluence zones (engine/ind/sr_zones.py): Strong / Medium / Weak, and the live order-flow confirmation. */
   readonly strength?: string;
   readonly label?: string;
-  readonly confirmation?: { orderflow: number; events: readonly string[]; state: string };
+  readonly confirmation?: {
+    orderflow: number;
+    events: readonly string[];
+    state: string;
+  };
 }
 export interface Signal {
   readonly kind: "SIGNAL" | "TAKEN";
@@ -211,6 +215,34 @@ export interface Signal {
     readonly pnl_net: number;
   } | null;
   readonly runner_view?: string | null;
+  /** Dynamic Trade Management Engine: each partial / full exit's audit (rule, score, evidence). */
+  readonly exit_audits?: readonly {
+    readonly timestamp?: string;
+    readonly action?: string;
+    readonly filled_lots?: number;
+    readonly fill_price?: number;
+    readonly triggered_exit_rule?: string;
+    readonly conditions?: readonly string[];
+    readonly continuation_score?: number | null;
+    readonly band?: string | null;
+    readonly price_action?: string | null;
+    readonly orderflow?: string | null;
+    readonly delta?: string | null;
+    readonly fut?: number | null;
+    readonly mfe_pts?: number | null;
+  }[];
+  /** The previous exit rules on the same trade (the comparison arm). */
+  readonly legacy_arm?: {
+    readonly pnl_net: number | null;
+    readonly exits?: readonly {
+      readonly ts: string;
+      readonly lots: number;
+      readonly price: number;
+      readonly reason: string;
+    }[];
+  } | null;
+  readonly t1_fut?: number | null;
+  readonly t2_fut?: number | null;
   readonly regime?: string | null;
   readonly archetype?: string | null;
   readonly evidence?: readonly string[];

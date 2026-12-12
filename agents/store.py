@@ -179,6 +179,23 @@ class Store:
             "realized_pnl": None if not closed else closed.get("pnl_total"),
             "structure": pos.get("structure"),
         }
+        ds = pos.get("dtme")
+        if ds is not None:  # the trade-management engine's state (migration 0022)
+            row.update({
+                "thesis": pos.get("thesis"),
+                "fill": {"order_id": pos.get("order_id"), "status": pos.get("order_status"),
+                         "lots": int(m.get("lots0") or pos["lots"]), "price": pos["entry"]},
+                "targets": {"t1_fut": m.get("t1_fut"), "t2_fut": m.get("t2_fut"), "premium": pos.get("target")},
+                "partial_exits": list(pos.get("partial_exits") or []),
+                "continuation_score": ds.get("score"),
+                "component_scores": ds.get("components") or {},
+                "score_coverage": ds.get("coverage"),
+                "market_structure": ds.get("structure"),
+                "management_state": ds.get("band"),
+                "last_management_decision": pos.get("last_decision"),
+                "exit_warnings": list(ds.get("warnings") or []),
+                "exit_audit": None if not closed else closed.get("audit"),
+            })  # fmt: skip
         self.put("active_positions", row, now)
 
     # -- the flusher ---------------------------------------------------------------------------------

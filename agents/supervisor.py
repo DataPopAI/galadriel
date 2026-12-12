@@ -11,13 +11,24 @@ backstop). Rules: engine/strat/position_rules.py — the same rules the SIM trac
   with a new attempt key — never two live exit orders for one exit.
 * Reconciliation every second: the managed position against the broker's ledger. A mismatch puts the supervisor
   in ERROR: no new entry, an alert, and the broker's quantity is what gets managed and closed.
-* States: OPEN → HOLDING → PROTECTING / PARTIAL_EXIT → EXIT_PENDING → CLOSED (or ERROR).
+* States: OPEN → HOLDING → PROTECTING / PARTIAL_EXIT → RUNNER → EXIT_PENDING → CLOSED (or ERROR).
+
+Dynamic Trade Management Engine (owner 2026-12-12 09:12; engine/strat/dtme.py): in mode ACTIVE (default) the
+DTME decides HOLD / PROTECT / PARTIAL_EXIT / CLOSE for single-leg positions — continuation score from six
+components with hysteresis, partial booking at the objective, the runner trailed by confirmed swings, closes only on
+the approved stop, structural invalidation, objectives without continuation, time rule or hard risk — and the
+previous rules (position_rules.step) run beside it as a SHADOW arm whose would-be exits are recorded for comparison.
+In mode SHADOW the roles swap. Straddles keep their own combined-premium rules (agents/straddle.py).
+One lock serialises every management action on the position (ticks, the owner's STOP): two requests can never
+produce two transitions or two exit orders.
 """
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -27,6 +38,8 @@ from agents.settings import Settings
 from agents.store import Store
 from agents.straddle import step_structure
 from engine.exe.journal import inr, pts
+from engine.strat.dtme import Decision, continuation, merge_config, new_dtme_state
+from engine.strat.dtme import decide as dtme_decide
 from engine.strat.position_rules import Action, breakeven_pts, new_position_state, step
 
 __all__ = ["Supervisor", "open_structure", "sell_structure", "tick_structure"]
@@ -55,6 +68,9 @@ class Supervisor:
         self.error: str | None = None
         self.last_action: dict[str, Any] | None = None
         self.exit_attempts = 0
+        self.dtme_cfg = merge_config(None)  # galadriel.dtme_config rows overlay these (Orchestrator)
+        self.reports: Callable[[], Mapping[str, Mapping[str, Any]]] = dict  # the specialists' current reports
+        self.lock = threading.RLock()
 
     # -- entry ---------------------------------------------------------------------------------------
     def open_from(  # noqa: PLR0917
@@ -114,6 +130,9 @@ class Supervisor:
             "desks": decision.get("supporting_agents"),
             "management": mg,
             "mgmt": m,
+            "delta": delta,
+            # the previous rules on the same position, for comparison (the SHADOW arm in mode ACTIVE)
+            "legacy": {"mgmt": copy.deepcopy(m), "lots": lots, "exits": [], "done": False},
             "approval_id": approval.get("approval_id"),
             "decision_id": decision.get("decision_id"),
             "snapshot_id": snapshot.get("id"),
@@ -143,6 +162,10 @@ class Supervisor:
 
     # -- every second --------------------------------------------------------------------------------
     def tick(self, now: dt.datetime, view: Mapping[str, Any] | None, fut: float | None, atr: float | None) -> None:
+        with self.lock:
+            self._tick(now, view, fut, atr)
+
+    def _tick(self, now: dt.datetime, view: Mapping[str, Any] | None, fut: float | None, atr: float | None) -> None:
         pos = self.book.position
         bad = reconcile(pos, self.broker)
         if bad:
@@ -194,37 +217,168 @@ class Supervisor:
             pos.pop("price_stale_sec", None)
         else:
             pos["price_stale_sec"] = None if q is None else q.age_sec
+        if fut is not None:
+            pos["last_fut"] = round(fut, 2)
         if fut is not None and m.get("entry_fut"):
             g = (fut - float(m["entry_fut"])) * (1 if m["side"] == "CE" else -1)
             pos["mae_pts"] = round(min(float(pos.get("mae_pts") or 0), g), 1)
             pos["mfe_pts"] = round(max(float(pos.get("mfe_pts") or 0), g), 1)
-        if bid is not None and self.guard.daily_breached(self.book, float(pos["unrealized"])):
-            act = Action("CLOSE", "DAILY_LOSS_LIMIT")
+        hard = bid is not None and self.guard.daily_breached(self.book, float(pos["unrealized"]))
+        opened = dt.datetime.fromisoformat(str(pos["opened"]))
+        hard_flat = _t(self.cfg.exe.HARD_FLAT_TIME)
+        cfg = self.dtme_cfg
+        active = str(cfg.get("mode") or "ACTIVE") == "ACTIVE"
+        ds = pos.get("dtme")
+        if ds is None:
+            ds = pos["dtme"] = new_dtme_state(float(m.get("entry_fut") or fut or 0), view, bid)
+        delta = None if q is None or q.delta is None else float(q.delta)
+        self._evaluate(pos, ds, view, now, atr, bid, fut, delta or pos.get("delta"))
+        dm = m if active else pos.setdefault("dtme_mgmt", copy.deepcopy(m))
+        dec = dtme_decide(
+            dm, ds, cfg, side=str(pos["side"]), fut=fut, bid=bid, atr=atr, now=now, hard_flat=hard_flat,
+            lots=int(pos["lots"]), opened=opened, view=view, hard_loss=hard, time_stop_min=pos.get("time_stop_min"),
+            paid_premium=pos.get("paid_premium"), target_premium=pos.get("target"),
+        )  # fmt: skip
+        if dec.rejected_stop is not None:
+            self._event(pos, "STOP_MODIFICATION_REJECTED", dec, now, {"proposed": dec.rejected_stop,
+                                                                     "current": dm.get("stop_fut")})  # fmt: skip
+        if active:
+            act = dec
+            self._legacy_shadow(pos, fut, bid, atr, now, opened, hard_flat, hard)
         else:
-            act = step(
-                m,
-                fut,
-                bid,
-                atr,
-                now,
-                _t(self.cfg.exe.HARD_FLAT_TIME),
-                int(pos["lots"]),
-                dt.datetime.fromisoformat(str(pos["opened"])),
-                pos.get("time_stop_min"),
-                pos.get("paid_premium"),
-                pos.get("target"),
-            )
+            if hard:
+                la = Action("CLOSE", "DAILY_LOSS_LIMIT")
+            else:
+                la = step(m, fut, bid, atr, now, hard_flat, int(pos["lots"]), opened, pos.get("time_stop_min"),
+                          pos.get("paid_premium"), pos.get("target"))  # fmt: skip
+            n = int(pos["lots"]) // 2 if la.kind == "PARTIAL_EXIT" else int(pos["lots"])
+            act = Decision(la.kind, la.reason, la.stop_fut, lots=n)
+            if dec.kind != "HOLD":
+                self._event(pos, "SHADOW_RECOMMENDATION", dec, now)
         if pos.get("exit_pending") and act.kind not in ("CLOSE", "PARTIAL_EXIT"):
-            act = Action("CLOSE", str(pos["exit_pending"]))  # an exit already decided is finished first
+            act = Decision("CLOSE", str(pos["exit_pending"]), lots=int(pos["lots"]))  # a decided exit is finished first
         self.last_action = {"ts": now.isoformat(timespec="seconds"), "kind": act.kind, "reason": act.reason}
-        pos["last_action"] = act.kind if act.kind != "HOLD" else "HOLD"
+        pos["last_action"] = act.kind
+        pos["last_decision"] = {"ts": now.isoformat(timespec="seconds"), **act.as_dict()}
         if act.kind == "PROTECT":
-            self._protect(pos, act, now)
+            self._event(pos, "TRAILING_STOP_UPDATED", act, now)
+            self._protect(pos, Action("PROTECT", act.reason, act.stop_fut), now)
         elif act.kind == "PARTIAL_EXIT":
-            self._sell(pos, int(pos["lots"]) // 2, act.reason, q if fresh else None, now)
+            self._sell(pos, min(int(act.lots), int(pos["lots"]) - 1), act.reason, q if fresh else None, now,
+                       partial=True, decision=act)  # fmt: skip
         elif act.kind == "CLOSE":
-            self._sell(pos, int(pos["lots"]), act.reason, q if fresh else None, now)
+            self._sell(pos, int(pos["lots"]), act.reason, q if fresh else None, now, decision=act)
+        else:
+            self._held(pos, now)
         self.book.save()
+
+    # -- the Dynamic Trade Management Engine around the position ---------------------------------------------
+    def _evaluate(self, pos: dict[str, Any], ds: dict[str, Any], view: Mapping[str, Any], now: dt.datetime,  # noqa: PLR0917
+                  atr: float | None, bid: float | None, fut: float | None, delta: Any) -> None:  # fmt: skip
+        """Continuation analysis: periodic (``eval_sec``) and at once on a newly closed bar (structure events)."""
+        bars = view.get("bars") or []
+        closed = [b for b in bars if not b.get("forming")]
+        last_bar = str(closed[-1].get("t")) if closed else None
+        due = ds.get("last_eval") is None or last_bar != ds.get("last_bar")
+        if not due:
+            age = (now - dt.datetime.fromisoformat(str(ds["last_eval"]))).total_seconds()
+            due = age >= float(self.dtme_cfg["eval_sec"])
+        if not due:
+            return
+        ds["last_bar"] = last_bar
+        try:
+            res = continuation(str(pos["side"]), view, pos["mgmt"], ds, self.dtme_cfg, now, atr, self.reports(), bid,
+                               fut, None if delta is None else float(delta))  # fmt: skip
+        except Exception:  # analysis must never stop the deterministic stops
+            log.exception("continuation analysis failed; deterministic management continues")
+            return
+        for ev in res["events"]:
+            self._event(pos, ev, None, now)
+
+    def _held(self, pos: dict[str, Any], now: dt.datetime) -> None:
+        ds = pos.get("dtme") or {}
+        last = ds.get("last_held_report")
+        if last is None or (now - dt.datetime.fromisoformat(str(last))).total_seconds() >= float(
+            self.dtme_cfg["held_report_every_sec"]
+        ):
+            ds["last_held_report"] = now.isoformat(timespec="seconds")
+            self._event(pos, "POSITION_HELD", None, now)
+
+    def _audit(self, pos: Mapping[str, Any], act: Decision, now: dt.datetime) -> dict[str, Any]:
+        """The structured explanation of a partial or full exit (brief §13)."""
+        ds = pos.get("dtme") or {}
+        c = ds.get("components") or {}
+        return {
+            "trade_id": pos["trade_id"], "action": act.kind, "direction": "LONG" if pos["side"] == "CE" else "SHORT",
+            "lots": act.lots, "continuation_score": ds.get("score"), "band": ds.get("band"),
+            "coverage": ds.get("coverage"), "price_action": ds.get("structure"),
+            "orderflow": (c.get("orderflow") or {}).get("label"), "delta": (c.get("delta_cvd") or {}).get("label"),
+            "volume_profile": (c.get("volume_profile") or {}).get("label"),
+            "options": (c.get("options") or {}).get("label"), "warnings": list(ds.get("warnings") or []),
+            "triggered_exit_rule": act.reason, "conditions": list(act.triggered),
+            "fut": pos.get("last_fut"), "entry_fut": (pos.get("mgmt") or {}).get("entry_fut"),
+            "stop_fut": (pos.get("mgmt") or {}).get("stop_fut"), "mfe_pts": pos.get("mfe_pts"),
+            "mae_pts": pos.get("mae_pts"),
+            "exit_authorized_by": "DYNAMIC_TRADE_MANAGEMENT_ENGINE"
+            if str(self.dtme_cfg.get("mode")) == "ACTIVE" else "POSITION_RULES",
+            "risk_validation": "EMERGENCY" if act.emergency else "APPROVED",
+            "timestamp": now.isoformat(timespec="seconds"),
+        }  # fmt: skip
+
+    def _event(self, pos: dict[str, Any], event: str, act: Decision | None, now: dt.datetime,
+               extra: Mapping[str, Any] | None = None) -> None:  # fmt: skip
+        ds = pos.get("dtme") or {}
+        seq = int(pos.get("dtme_seq") or 0) + 1
+        pos["dtme_seq"] = seq
+        row = {
+            "trade_id": pos["trade_id"], "mode": "PAPER", "seq": seq, "ts": now.isoformat(timespec="seconds"),
+            "event": event, "action": None if act is None else act.kind, "reason": None if act is None else act.reason,
+            "continuation_score": ds.get("score"), "band": ds.get("band"), "structure": ds.get("structure"),
+            "components": {k: v.get("score") for k, v in (ds.get("components") or {}).items()},
+            "stop_fut": (pos.get("mgmt") or {}).get("stop_fut"), "lots": int(pos.get("lots") or 0),
+            "detail": dict(extra or {}), "decision_key": f"{pos['trade_id']}:{seq}",
+        }  # fmt: skip
+        self.book.log({**row, "event": "DTME", "dtme_event": event})
+        ev = ds.setdefault("events", [])
+        ev.append({k: row[k] for k in ("ts", "event", "action", "reason", "continuation_score", "band")})
+        del ev[:-30]
+        if self.store is not None:
+            self.store.put("trade_management_events", row, now)
+
+    def _legacy_shadow(self, pos: dict[str, Any], fut: float | None, bid: float | None, atr: float | None,  # noqa: PLR0917
+                       now: dt.datetime, opened: dt.datetime, hard_flat: dt.time, hard: bool) -> None:  # fmt: skip
+        """The previous rules on a copy of the position: where they would have exited (at the bid)."""
+        lg = pos.get("legacy")
+        if not lg or lg.get("done") or bid is None:
+            return
+        lots = int(lg["lots"])
+        a = Action("CLOSE", "DAILY_LOSS_LIMIT") if hard else step(
+            lg["mgmt"], fut, bid, atr, now, hard_flat, lots, opened, pos.get("time_stop_min"),
+            pos.get("paid_premium"), pos.get("target"))  # fmt: skip
+        if a.kind == "PARTIAL_EXIT" and lots >= 2:
+            n = lots // 2
+            lg["exits"].append({"ts": now.isoformat(timespec="seconds"), "lots": n, "price": bid, "reason": a.reason})
+            lg["lots"] = lots - n
+        elif a.kind == "CLOSE":
+            lg["exits"].append({"ts": now.isoformat(timespec="seconds"), "lots": lots, "price": bid,
+                                "reason": a.reason})  # fmt: skip
+            lg["lots"], lg["done"] = 0, True
+
+    def _compare(self, pos: Mapping[str, Any], exit_price: float, now: dt.datetime) -> dict[str, Any] | None:
+        lg = pos.get("legacy")
+        if not lg:
+            return None
+        exits = list(lg.get("exits") or [])
+        if int(lg.get("lots") or 0) > 0:  # still open under the old rules when this trade ended: marked here
+            exits.append({"ts": now.isoformat(timespec="seconds"), "lots": int(lg["lots"]), "price": exit_price,
+                          "reason": "OPEN_AT_DTME_EXIT"})  # fmt: skip
+        entry = float(pos["entry"])
+        pnl = 0.0
+        for e in exits:
+            units = int(e["lots"]) * self.lot
+            pnl += (float(e["price"]) - entry) * units - self.guard.costs(entry, float(e["price"]), units, 0.0)
+        return {"exits": exits, "pnl": round(pnl, 2),
+                "last_exit_ts": exits[-1]["ts"] if exits else None}  # fmt: skip
 
     def _protect(self, pos: dict[str, Any], act: Action, now: dt.datetime) -> None:
         m = pos["mgmt"]
@@ -250,11 +404,26 @@ class Supervisor:
             )
             self.store.position_state(pos, now)
 
-    def _sell(self, pos: dict[str, Any], lots: int, reason: str, q: Quote | None, now: dt.datetime) -> None:
-        if lots <= 0:
+    def _sell(
+        self, pos: dict[str, Any], lots: int, reason: str, q: Quote | None, now: dt.datetime, *,
+        partial: bool | None = None, decision: Decision | None = None,
+    ) -> None:  # fmt: skip
+        """Sell ``lots``; the position changes only by what the broker reports FILLED. A partial fill of a full
+        exit books what filled, keeps EXIT_PENDING and retries the rest (new attempt key: never a duplicate)."""
+        with self.lock:
+            self._sell_locked(pos, lots, reason, q, now, partial=partial, decision=decision)
+
+    def _sell_locked(
+        self, pos: dict[str, Any], lots: int, reason: str, q: Quote | None, now: dt.datetime, *,
+        partial: bool | None = None, decision: Decision | None = None,
+    ) -> None:  # fmt: skip
+        if lots <= 0 or self.book.position is not pos:
             return
-        tag = "T1" if reason == "TARGET1" else "EXIT"
-        key = f"{pos['trade_id']}:{tag}:{self.exit_attempts}"
+        part = reason == "TARGET1" if partial is None else partial
+        tag = ("T1" if reason == "TARGET1" else "PART") if part else "EXIT"
+        seq = int(pos.get("order_seq") or 0) + 1  # every sell order of this trade has its own key, never reused
+        pos["order_seq"] = seq
+        key = f"{pos['trade_id']}:{tag}:{seq}"
         o = self.broker.place(key, str(pos["symbol"]), "SELL", lots * self.lot, self.lot, q, now)
         if o.filled <= 0 or o.avg_price is None:
             self.exit_attempts += 1  # the next try is a new order (this one was refused, nothing filled)
@@ -268,14 +437,24 @@ class Supervisor:
         spread = 0.0 if q is None or q.ask is None or q.bid is None else q.ask - q.bid
         cost = self.guard.costs(float(pos["entry"]), float(o.avg_price), o.filled, spread)
         sold = o.filled // self.lot
-        if tag == "T1" and sold < int(pos["lots"]):
-            part = self.book.scale_out(now, float(o.avg_price), sold, self.lot, cost)
-            pos["realized"] = round(float(pos.get("realized") or 0) + float(part["pnl"]), 2)
+        dec = decision or Decision("PARTIAL_EXIT" if part else "CLOSE", reason, lots=lots)
+        audit = {**self._audit(pos, dec, now), "filled_lots": sold, "fill_price": float(o.avg_price),
+                 "order_id": o.order_id}  # fmt: skip
+        if sold < int(pos["lots"]):  # a partial booking, or a full exit that filled only partly
+            part_row = self.book.scale_out(now, float(o.avg_price), sold, self.lot, cost, reason)
+            pos["realized"] = round(float(pos.get("realized") or 0) + float(part_row["pnl"]), 2)
+            pos.setdefault("partial_exits", []).append({"ts": now.isoformat(timespec="seconds"), "lots": sold,
+                                                        "price": float(o.avg_price), "reason": reason})  # fmt: skip
+            self.book.log({"event": "DTME_AUDIT", **audit})
+            self._event(pos, "PARTIAL_PROFIT_BOOKED" if part else "FULL_EXIT_TRIGGERED", dec, now, audit)
+            if not part:
+                pos["exit_pending"] = reason  # the rest goes on the next tick, as a new order
+                pos["mgmt"]["state"] = "EXIT_PENDING"
             self.alert(
                 now,
                 "PARTIAL_EXIT",
                 f"PAPER SELL {sold}×{int(float(pos['strike']))}{pos['side']} @ "
-                f"{o.avg_price:.2f} (T1); {pos['lots']} lot(s) trail from "
+                f"{o.avg_price:.2f} ({reason}); {pos['lots']} lot(s) remain, stop "
                 f"{pts(float(pos['mgmt']['stop_fut']))}",
             )
             if self.store is not None:
@@ -285,11 +464,18 @@ class Supervisor:
                     now,
                     sold,
                     float(o.avg_price),
-                    f"Sold {sold} of {sold + int(pos['lots'])} lots at {inr(float(o.avg_price))} at T1; "
-                    f"stop to breakeven, the rest trails.",
+                    f"Sold {sold} of {sold + int(pos['lots'])} lots at {inr(float(o.avg_price))} ({reason.lower()}); "
+                    f"the rest runs with the stop at Nifty {pts(float(pos['mgmt']['stop_fut']))}.",
                 )
                 self.store.position_state(pos, now)
             return
+        self.book.log({"event": "DTME_AUDIT", **audit})
+        self._event(pos, "STRUCTURAL_INVALIDATION" if reason == "STRUCTURAL_INVALIDATION" else "FULL_EXIT_TRIGGERED",
+                    dec, now, audit)  # fmt: skip
+        cmp = self._compare(pos, float(o.avg_price), now)
+        if cmp is not None:
+            self.book.log({"event": "DTME_COMPARE", "ts": now.isoformat(timespec="seconds"),
+                           "trade_id": pos["trade_id"], "legacy": cmp})  # fmt: skip
         total_lots = int(pos.get("mgmt", {}).get("lots0") or pos["lots"])
         trade = self.book.close(now, float(o.avg_price), reason, cost)
         pnl_total = round(float(pos.get("realized") or 0) + float(trade["pnl"]), 2)
@@ -622,7 +808,9 @@ def sell_structure(
         if int(lg.get("units") or 0) <= 0:
             continue
         q = qs.get(str(lg["side"]))
-        key = f"{pos['trade_id']}:EXIT:{lg['side']}:{self.exit_attempts}"
+        seq = int(pos.get("order_seq") or 0) + 1  # a fresh key per order: a partly filled leg never reuses one
+        pos["order_seq"] = seq
+        key = f"{pos['trade_id']}:EXIT:{lg['side']}:{seq}"
         o = self.broker.place(key, str(lg["symbol"]), "SELL", int(lg["units"]), self.lot, q, now)
         if o.filled > 0 and o.avg_price is not None:
             lg["exit"] = float(o.avg_price)

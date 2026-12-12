@@ -20,6 +20,7 @@ NO_TRADE reasons, the code-only SIM tracker on the same day, model calls and cos
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -53,6 +54,49 @@ def _commit() -> str:
                               check=False, cwd=Path(__file__).resolve().parents[1]).stdout.strip()  # fmt: skip
     except OSError:
         return ""
+
+
+def trade_management_metrics(closed: list[dict[str, Any]]) -> dict[str, Any]:
+    """The brief's §14 measures for the Dynamic Trade Management Engine vs the previous exit rules, on the SAME
+    entries (the previous rules ran as the shadow arm). Small samples: descriptive, not proof."""
+    if not closed:
+        return {"trades": 0}
+    pnl = [float(t.get("pnl") or 0) for t in closed]
+    leg = [float((t.get("legacy_arm") or {}).get("pnl_net") or 0) for t in closed if t.get("legacy_arm")]
+    wins, losses = [x for x in pnl if x > 0], [x for x in pnl if x <= 0]
+    holds, mfe, mae, cap = [], [], [], []
+    for t in closed:
+        with contextlib.suppress(KeyError, ValueError):
+            holds.append((dt.datetime.fromisoformat(str(t["exit_ts"])) - dt.datetime.fromisoformat(str(t["ts"])))
+                         .total_seconds() / 60)  # fmt: skip
+        last = (t.get("exit_audits") or [{}])[-1]
+        fe, ae = last.get("mfe_pts"), last.get("mae_pts")
+        if fe is not None:
+            mfe.append(float(fe))
+        if ae is not None:
+            mae.append(float(ae))
+        if fe and float(fe) > 0 and last.get("fut") is not None and t.get("fut") is not None:
+            up = 1.0 if t.get("side") == "CE" else -1.0
+            cap.append((float(last["fut"]) - float(t["fut"])) * up / float(fe))
+
+    def avg(x: list[float]) -> float | None:
+        return round(sum(x) / len(x), 2) if x else None
+
+    return {
+        "trades": len(closed), "win_rate": round(len(wins) / len(closed), 2),
+        "pnl_net": round(sum(pnl), 2), "avg_pnl": avg(pnl),
+        "profit_factor": round(sum(wins) / -sum(losses), 2) if losses and sum(losses) < 0 else None,
+        "avg_hold_min": avg(holds), "avg_mfe_pts": avg(mfe), "avg_mae_pts": avg(mae),
+        "avg_share_of_favourable_move_captured": avg(cap),
+        "partial_exits": sum(1 for t in closed for a in t.get("exit_audits") or []
+                             if a.get("action") == "PARTIAL_EXIT"),
+        "exit_rules": dict(collections.Counter(str((t.get("exit_audits") or [{}])[-1].get("triggered_exit_rule"))
+                                               for t in closed)),
+        "previous_rules_pnl_net": round(sum(leg), 2) if leg else None,
+        "difference_vs_previous_rules": round(sum(pnl) - sum(leg), 2) if leg else None,
+        "note": "costs included (the PAPER cost schedule); the previous rules' exits are marked at the bid without "
+                "depth; a handful of trades proves nothing",
+    }  # fmt: skip
 
 
 def main() -> int:
@@ -133,6 +177,7 @@ def main() -> int:
         d / "llm_calls.jsonl").exists() else []  # fmt: skip
     closed = [t for t in trades if t.get("status") not in (None, "OPEN")]
     sim = lv.opps.summary()
+    dtme = trade_management_metrics(closed)
     summary = {
         "day": day.isoformat(), "session_type": stype, "commit": _commit(),
         "ran_at": dt.datetime.now(IST).isoformat(timespec="seconds"),
@@ -143,9 +188,13 @@ def main() -> int:
             "capital_end": round(float(book.st["capital"]), 2),
             "decisions": dict(state["decisions"]), "status_steps": dict(state["status"].most_common(10)),
             "no_trade_reasons": dict(state["reasons"].most_common(8)),
-            "list": [{k: t.get(k) for k in ("ts", "side", "strike", "strategy", "lots", "entry_premium",
-                                             "exit_premium", "status", "exit_ts", "pnl")} for t in trades],
+            "list": [{**{k: t.get(k) for k in ("ts", "side", "strike", "strategy", "lots", "entry_premium",
+                                                "exit_premium", "status", "exit_ts", "pnl")},
+                      "legacy_pnl": (t.get("legacy_arm") or {}).get("pnl_net"),
+                      "exits": [(a.get("triggered_exit_rule"), a.get("filled_lots"), a.get("continuation_score"))
+                                for a in t.get("exit_audits") or []]} for t in trades],
         },
+        "trade_management": dtme,
         "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),
                      "pnl_net": sim.get("pnl_net")},
         "model_calls": len([c for c in calls if c.get("in") is not None]),

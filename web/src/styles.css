@@ -429,3 +429,5 @@ table.health td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .sys-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .sys-table th, .sys-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .sys-table th { color: #94a3b8; font-weight: 600; }
+.sys-dtme { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.sys-dtme { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }

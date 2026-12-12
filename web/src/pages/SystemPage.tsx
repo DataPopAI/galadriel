@@ -13,6 +13,15 @@ import type { Eod, KeyLevel } from "../eod/useEod";
 /** The fields this page reads, declared so they read as plain properties; anything else stays reachable. */
 type Field =
   | "action"
+  | "dtme"
+  | "components"
+  | "events"
+  | "warnings"
+  | "band"
+  | "breakout_mode"
+  | "coverage"
+  | "score"
+  | "label"
   | "at_level"
   | "bias"
   | "blocked"
@@ -253,6 +262,51 @@ function Report({
   );
 }
 
+/** The Dynamic Trade Management Engine's read: continuation score, its six components, warnings, events. */
+function DtmeBlock({ d }: { d: Obj }): React.JSX.Element {
+  const comps = (d.components ?? {}) as Record<string, Obj>;
+  const evs = (Array.isArray(d.events) ? d.events : []) as Obj[];
+  const score = typeof d.score === "number" ? d.score : null;
+  return (
+    <div className="sys-dtme">
+      <div>
+        Continuation{" "}
+        <b
+          className={
+            score === null
+              ? ""
+              : score >= 25
+                ? "pos"
+                : score <= -25
+                  ? "neg"
+                  : ""
+          }
+        >
+          {score === null ? "—" : `${score > 0 ? "+" : ""}${score.toFixed(0)}`}
+        </b>{" "}
+        {s(d.band)} · structure {s(d.structure)} · coverage {s(d.coverage)} (
+        {s(d.quality)}){d.breakout_mode ? " · breakout continuation mode" : ""}
+      </div>
+      <div className="muted">
+        {Object.entries(comps)
+          .map(
+            ([k, c]) =>
+              `${k} ${c.score === null || c.score === undefined ? "missing" : s(c.score)} ${s(c.label)}`,
+          )
+          .join(" · ")}
+      </div>
+      {list(d.warnings).length > 0 ? (
+        <div className="neg">warnings: {list(d.warnings).join(", ")}</div>
+      ) : null}
+      {evs.map((e, i) => (
+        <div key={i} className="muted">
+          {s(e.ts).slice(11, 19)} {s(e["event"])} {e.reason ? s(e.reason) : ""}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Zones({ zones }: { zones: readonly KeyLevel[] }): React.JSX.Element {
   const sorted = [...zones].sort((a, b) => b.price - a.price);
   return (
@@ -424,7 +478,7 @@ export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
             {o?.journal?.refused ? `, ${s(o.journal.refused)} refused` : ""}
           </div>
         </Card>
-        <Card title="Position supervisor">
+        <Card title="Position supervisor · trade-management engine">
           {pm ? (
             <>
               <div>
@@ -461,6 +515,7 @@ export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
                   {s(pm.mae_pts)} / MFE {s(pm.mfe_pts)} pts
                 </div>
               )}
+              {pm.dtme ? <DtmeBlock d={pm.dtme as Obj} /> : null}
             </>
           ) : (
             <div className="muted">flat</div>

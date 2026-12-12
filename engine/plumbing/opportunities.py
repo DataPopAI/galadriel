@@ -135,11 +135,25 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
                      "symbol": r.get("symbol"), "entry_premium": r.get("entry"), "stop_premium": r.get("stop"),
                      "target_premium": r.get("target"), "strategy": r.get("strategy"), "lots": r.get("lots"),
                      "reason": r.get("thesis") or "", "status": "OPEN", "mode": r.get("mode") or "PAPER"}  # fmt: skip
+            mg = r.get("mgmt") or {}
+            open_.update(trade_id=r.get("trade_id"), fut=r.get("entry_fut") or mg.get("entry_fut"),
+                         invalidation=mg.get("stop_fut0"), time_stop_min=r.get("time_stop_min"),
+                         paid_premium=r.get("paid_premium"), t1_fut=mg.get("t1_fut"),
+                         t2_fut=mg.get("t2_fut"))  # fmt: skip
             if r.get("structure"):  # a hedged two-leg position (long straddle): both legs, one trade
                 open_.update(structure=r["structure"], side="CE+PE",
                              structure_legs=[{k: lg.get(k) for k in ("side", "strike", "entry", "units")}
                                              for lg in r.get("legs") or []])  # fmt: skip
             out.append(open_)
+        elif r.get("event") == "DTME_AUDIT" and open_ is not None:  # the trade-management engine's exit record
+            open_.setdefault("exit_audits", []).append({k: r.get(k) for k in (
+                "timestamp", "action", "lots", "filled_lots", "fill_price", "triggered_exit_rule", "conditions",
+                "continuation_score", "band", "coverage", "price_action", "orderflow", "delta", "volume_profile",
+                "options", "warnings", "fut", "stop_fut", "mfe_pts", "mae_pts", "exit_authorized_by")})  # fmt: skip
+        elif r.get("event") == "DTME_COMPARE" and open_ is not None:  # the previous exit rules on the same trade
+            lg = r.get("legacy") or {}
+            open_["legacy_arm"] = {"pnl_net": lg.get("pnl"), "exits": lg.get("exits"),
+                                   "last_exit_ts": lg.get("last_exit_ts")}  # fmt: skip
         elif r.get("event") == "FILL_SELL_PART" and open_ is not None:
             # the runner's first-target half (owner 2026-12-07: every exit shows as it happens)
             open_.setdefault("legs", []).append({"ts": r.get("closed") or r.get("ts"), "lots": r.get("lots"),

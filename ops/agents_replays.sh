@@ -41,8 +41,14 @@ for day in "$@"; do
   fi
 done
 # every other day's old-architecture signals move to the archive too (owner: remove the previous tests)
+install -d -o galadriel -g galadriel "$OUT/superseded"
 find "$LIVE/signals" -maxdepth 1 -name '20*.json' | while read -r f; do
-  d=$(basename "$f" .json); case " $* " in *" $d "*) ;; *) mv "$f" "$LIVE/signals/archive-$stamp/";; esac
+  d=$(basename "$f" .json); case " $* " in *" $d "*) continue;; esac
+  if grep -q '"architecture": "orchestrator"' "$f" || [ "$(cat "$f")" = "[]" ]; then
+    mv "$f" "$OUT/superseded/"  # an earlier replay's own output (not the previous architecture's record)
+  else
+    mv "$f" "$LIVE/signals/archive-$stamp/"
+  fi
 done
 rmdir "$LIVE/signals/archive-$stamp" 2>/dev/null || true  # nothing was left to archive
 ls -l "$OUT" "$LIVE/signals"

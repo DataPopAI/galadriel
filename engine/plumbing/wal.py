@@ -43,6 +43,7 @@ WAL_TABLES = frozenset(
         "trading_memory",
         "agent_performance",
         "active_positions",  # upserted on trade_id (the supervisor's current state of a position)
+        "trade_management_events",  # migration 0022: the trade-management engine's event history + exit audit
     }
 )
 UPSERT_KEYS = {"active_positions": ("trade_id",)}

@@ -170,15 +170,17 @@ class AgentRuntime:
         if was == armed:
             return
         self.alert(now, "START" if armed else "STOP", "trading armed by START" if armed else "trading stopped by STOP")
-        pos = self.book.position
-        if not armed and pos is not None and self.view is not None and pos.get("structure"):
-            qs = {
-                str(lg["side"]): quote_for(self.view, str(lg["side"]), float(lg["strike"]), now) for lg in pos["legs"]
-            }
-            sell_structure(self.orch.supervisor, pos, "STOPPED_BY_OWNER", qs, now)
-        elif not armed and pos is not None and self.view is not None:
-            q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
-            self.orch.supervisor._sell(pos, int(pos["lots"]), "STOPPED_BY_OWNER", q, now)
+        with self.orch.supervisor.lock:  # one management action at a time on the position
+            pos = self.book.position
+            if not armed and pos is not None and self.view is not None and pos.get("structure"):
+                qs = {
+                    str(lg["side"]): quote_for(self.view, str(lg["side"]), float(lg["strike"]), now)
+                    for lg in pos["legs"]
+                }
+                sell_structure(self.orch.supervisor, pos, "STOPPED_BY_OWNER", qs, now)
+            elif not armed and pos is not None and self.view is not None:
+                q = quote_for(self.view, pos["side"], float(pos["strike"]), now)
+                self.orch.supervisor._sell(pos, int(pos["lots"]), "STOPPED_BY_OWNER", q, now)
 
     def rung(self) -> str:
         """The readiness rung the dashboard shows for the trading engine (the AI agents)."""

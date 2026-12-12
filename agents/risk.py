@@ -149,7 +149,9 @@ class PaperBook:
         self.save()
         return pos
 
-    def scale_out(self, now: dt.datetime, price: float, lots: int, unit: int, cost: float) -> dict[str, Any]:
+    def scale_out(  # noqa: PLR0917
+        self, now: dt.datetime, price: float, lots: int, unit: int, cost: float, reason: str = "FIRST_TARGET"
+    ) -> dict[str, Any]:
         """Sell ``lots`` of the open position (trap-reversal first target); the rest stays open as the runner."""
         pos = self.st["position"]
         assert pos is not None
@@ -161,7 +163,7 @@ class PaperBook:
         self.st["capital"] = float(self.st["capital"]) + pnl
         self.st["peak"] = max(float(self.st["peak"]), float(self.st["capital"]))
         part = {"side": pos["side"], "strike": pos["strike"], "lots": lots, "entry": pos["entry"], "exit": price,
-                "pnl": round(pnl, 2), "costs": round(cost, 2), "reason": "FIRST_TARGET", "opened": pos["opened"],
+                "pnl": round(pnl, 2), "costs": round(cost, 2), "reason": reason, "opened": pos["opened"],
                 "closed": now.isoformat(timespec="seconds"), "partial": True}  # fmt: skip
         pos["lots"], pos["units"] = int(pos["lots"]) - lots, int(pos["units"]) - units
         self.st["trades_today"] = [*self.st["trades_today"], part]

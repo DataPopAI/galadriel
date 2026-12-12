@@ -458,6 +458,12 @@ def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_
     assert q("SELECT state FROM galadriel.active_positions") == "CLOSED"
     assert q("SELECT count(*) FROM galadriel.agent_performance") == 4
     assert q("SELECT count(*) FROM galadriel.trading_rules WHERE active") >= 6
+    # the trade-management engine (migration 0022): its events with the exit audit, and the position's state
+    assert q("SELECT count(*) FROM galadriel.trade_management_events WHERE event = 'FULL_EXIT_TRIGGERED'") == 1
+    assert q("SELECT detail->>'exit_authorized_by' FROM galadriel.trade_management_events "
+             "WHERE event = 'FULL_EXIT_TRIGGERED'") == "DYNAMIC_TRADE_MANAGEMENT_ENGINE"  # fmt: skip
+    assert q("SELECT component_scores IS NOT NULL FROM galadriel.active_positions")
+    assert q("SELECT value->>'structure' FROM galadriel.dtme_config WHERE key = 'weights'") == "0.25"
     assert store.flush() == 0  # exactly once
 
 
