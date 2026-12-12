@@ -709,7 +709,7 @@ Owner: "Do not build or use SMC concepts in trading system." … "Suggest mathem
 solution … for Strategies agent to avoid loss making trades and embrace profit making trades. Develop and keep the
 platform ready for live candidacy."
 
-Scored veto (`agents/veto.py`, SHADOW): the Strategies agent's reply gains `veto_reason_code` (prompt rule 9) and its
+Scored veto (`agents/veto.py`, SHADOW; **superseded the same evening by §23 and removed**): the Strategies agent's reply gained `veto_reason_code` (prompt rule 9) and its
 raw confidence is kept on refusals. Each refusal of a live plan is recorded once per opportunity and joined (±5 min,
 same strategy) to the code simulation's closed trade. Per code: Beta(1+L, 1+W) on the loss rate vs p_be = W̄/(W̄+L̄);
 n ≥ 20 and P ≥ 0.8 decide EARNED / HARMFUL, else UNPROVEN; DATA_DOUBT never overruled. ABSOLUTE (default): recorded in
@@ -720,4 +720,46 @@ the unchanged risk approval. Replays write `<day>.veto.json` and a `scored_veto`
 LIVE path (`agents/live_broker.py`): `FyersLiveBroker` implements the Broker protocol (place / position / positions /
 roll) plus `available_cash`; `live_blockers()` is the one gate list for the runner and the dashboard. Built, tested
 with a fake client, never enabled.
+
+## 23. The Strategies agent becomes a calibrated trade-quality evaluator; nothing in shadow (owner 2026-12-12 21:05)
+Owner: "change the Strategies Agent from an absolute veto authority into a statistically calibrated trade-quality
+evaluator … Never let an LLM's subjective disagreement be a final trading veto … make sure nothing is in shadow mode and
+all trading actions are taken on paper trade for now and later when required on live trading." Spec: the attached
+"REENGINEER THE STRATEGIES AGENT'S VETO MECHANISM" (§1–§9). Its "run shadow mode first" (§9) is overridden by the owner's
+message: paper trading is the proving stage; LIVE stays locked (§22).
+
+**Pipeline (as built).** Code-generated plans → strategy evaluation (selection engine, ACTIVE; the Strategies agent an
+advisory contributor) → statistical expected-value evaluation (`agents/quality.py`) → desk evidence aggregation
+(`decision._decide_trend`: the specialists' weighted score and no strong desk against; a conflict → CONFIRMATION_REQUESTED,
+re-checked next cycle, ≤ 3 times) → Risk approval (unchanged; final authority) → execution (PaperBroker).
+
+1. **Hard vetoes** are code only and machine-verifiable: plan block codes, stage-1 staleness / failed desks, risk limits,
+   duplicate orders. The agent's reasons — including DATA_DOUBT — are advisory.
+2. **EV model** per candidate, per lot, net of costs: hierarchical normal–normal partial pooling of mean net P&L along
+   all → strategy → side → regime → session (→ the agent's reason); P(EV < 0) = Φ(−m/√v); the binary decomposition
+   EV = P(win)·W̄ − P(loss)·L̄ − C̄ (Beta-Binomial with parent prior, shrunk W̄ / L̄ / C̄), reward-to-risk and the
+   break-even loss rate W̄/(W̄+L̄) as the baseline; sufficiency from equivalent observations ÷ design effect vs
+   (z·σ/|m|)² and ≥ 10 sessions; an out-of-sample chronological split.
+3. **Policy**: STATISTICAL_VETO at P(EV<0) ≥ 0.95 with sufficiency and out-of-sample confirmation; POSITIVE (size ×1)
+   when m > 0, sufficient, P(EV>0) ≥ 0.80; UNCERTAIN otherwise — advisory warning, size ×0.5, never a veto. A statistically
+   vetoed selection falls to the next queued alternative. Positive EV never bypasses Risk.
+4. **Agent calibration**: the agent now gives p_win, a reason code, measurable evidence and expected_impact_r; Brier,
+   log loss, probability buckets, by strategy and regime, false-veto / false-accept rates; its opinion moves the EV only
+   by λ·(EV(p_agent) − EV(p_model)) with λ = out-of-sample Brier skill (≤ 0.5, ≥ 50 forecasts) — 0 today.
+5. **Counterfactual ledger** (`agents/counterfactual.py`, migration 0025): every live candidate of every entry cycle,
+   recorded with the decision-time state (quote, futures, MRTIE, regime, every agent's output, the agent's reason and
+   evidence, the EV verdict, the pipeline verdict) and simulated forward 1 lot (ask + 1 tick in, bid − 1 tick out, shared
+   position rules, stop checked before target within a tick, costs, MFE / MAE). Risk's verdict is marked on it.
+6. **VOC** = Σ net P&L of vetoed setups, by agent, reason, strategy, regime — for the actual vetoes and for the agent's
+   refusals as if they were absolute. Dashboard: "Trade quality" block; replays: `trade_quality` summary.
+7. **Nothing in shadow (paper)**: selection engine ACTIVE; trend engine ACTIVE (history PF 0.86 — traded on the owner's
+   instruction, sized ×0.5 while UNCERTAIN); day-type router enforced on level / reversal plans; learned D / E gate once
+   ≥ 100 labelled trades exist. Kept on evidence: the 15-minute ORB's tested check set.
+
+**Validation.** 20 new tests (`tests/unit/test_quality.py`): no data → UNCERTAIN; strong negative → veto with
+out-of-sample confirmation; 20 observations insufficient; a wide negative estimate is not proof; positive → full size;
+small cells shrunk; a losing reason lowers the estimate; decomposition formula; uncalibrated agent weight 0; calibration
+metrics; VOC; the counterfactual simulation (ask entry, bid exit, stop sequencing, costs, persistence); the decision
+policy (statistical veto blocks, the agent's refusal alone never blocks, desk conflict → confirmation); vetoed selection
+→ next alternative; nothing in shadow. DB test: counterfactual_ledger rows land in Postgres. 1,168 tests pass.
 
