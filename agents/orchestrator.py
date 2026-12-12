@@ -87,6 +87,9 @@ def load_selection_config(dsn: str | None) -> dict[str, Any]:
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as conn:
             return {str(k): v for k, v in conn.execute("SELECT key, value FROM galadriel.selection_config")}
     except Exception:
+        logging.getLogger("galadriel.agents.orchestrator").warning(
+            "selection_config unreadable: code defaults (mode SHADOW) are used"
+        )
         return {}
 
 

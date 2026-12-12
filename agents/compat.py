@@ -18,6 +18,7 @@ quotes that rule. IDEA-tier blocked, RETIRED and NOT_AN_ENTRY registrations are 
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -131,6 +132,9 @@ def load_matrix(dsn: str | None) -> dict[str, dict[str, Any]]:
                     out[sid]["scores"][col] = float(score)
                     out[sid]["source"] = "database"
     except Exception:
+        logging.getLogger("galadriel.agents.compat").warning(
+            "strategy_regime_compat unreadable: the code's default compatibility matrix is used"
+        )
         return out
     return out
 
