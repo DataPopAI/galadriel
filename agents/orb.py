@@ -70,6 +70,8 @@ OI_BAND_PTS = 150.0
 OI_CHANGE_BLOCK = 0.05
 WALL_MULT = 1.5
 DELTA_SHARE_MIN = 0.10
+DIR_MIN = 0.25  # agents/direction.py THRESHOLD
+STRONG_RELVOL, STRONG_CLV = 2.0, 0.8  # a bar powerful enough to be expected to break a level inside 1 R
 
 
 def _f(x: Any) -> float | None:
@@ -80,34 +82,48 @@ def _f(x: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
-def orb_signal(
+def orb_signal(  # noqa: PLR0917
     b5: Sequence[Mapping[str, Any]],
     ctx: Mapping[str, Any],
     vwap: float | None,
     checks: Sequence[str] = LIVE_CHECKS,
+    or_bars: int = 1,
+    last_entry: dt.time = LAST_ENTRY,
+    rebreak: bool = False,
 ) -> dict[str, Any]:
-    """The ORB verdict at the LAST closed 5-minute bar of ``b5`` (today's closed 5-minute bars). ``checks`` selects
-    which pre-declared fakeout / routing checks apply (the backtest's variants switch them; live uses all).
+    """The ORB verdict at the LAST closed 5-minute bar of ``b5`` (today's closed 5-minute bars). ``or_bars``: the
+    opening range is the first ``or_bars`` 5-minute bars (1 = 5 minutes, 3 = 15 minutes). ``checks`` selects the
+    pre-declared fakeout / direction / room checks (the backtest's variants switch them). ``rebreak``: after a
+    breakout that closed back inside the range, one more attempt on the same side is allowed (a fakeout that resumes).
     Returns ``trigger`` None when the last bar is not a fresh breakout close."""
     out: dict[str, Any] = {"trigger": None}
-    if len(b5) < 2 or b5[0]["t"].time() != dt.time(9, 15):
+    if len(b5) < or_bars + 1 or b5[0]["t"].time() != dt.time(9, 15):
         out["why"] = "no opening range yet"
         return out
-    orb, last = b5[0], b5[-1]
-    hi, lo = float(orb["h"]), float(orb["l"])
-    if last["t"].time() >= LAST_ENTRY:
+    orb, last = b5[:or_bars], b5[-1]
+    hi, lo = max(float(b["h"]) for b in orb), min(float(b["l"]) for b in orb)
+    if last["t"].time() >= last_entry:
         out["why"] = "after the ORB entry window"
         return out
-    prior = b5[1:-1]
+    prior = b5[or_bars:-1]
     c = float(last["c"])
     side = "CE" if c > hi else "PE" if c < lo else None
     if side is None:
         out["why"] = "inside the opening range"
         return out
     up = side == "CE"
-    if any((float(b["c"]) > hi) if up else (float(b["c"]) < lo) for b in prior):
-        out["why"] = "not the first close beyond (one attempt per side)"
+
+    def beyond(b: Mapping[str, Any]) -> bool:
+        return (float(b["c"]) > hi) if up else (float(b["c"]) < lo)
+
+    episodes = sum(1 for i, b in enumerate(prior) if beyond(b) and (i == 0 or not beyond(prior[i - 1])))
+    if prior and beyond(prior[-1]):
+        out["why"] = "not a fresh close beyond (already beyond)"
         return out
+    if episodes >= (2 if rebreak else 1):
+        out["why"] = "not the first close beyond (one attempt per side)" if not rebreak else "third attempt"
+        return out
+    out["attempt"] = episodes + 1
     level = hi if up else lo
     stop = lo if up else hi
     atr_d = _f(ctx.get("atr_d"))
@@ -153,11 +169,34 @@ def orb_signal(
     ok_t, why_t = route("ORB", side, dt_, {"dir": want})  # the day-type part of the router alone
     rows.append({"check": "day-type router", "value": why_t, "need": "EARLY / TREND this way, not RANGE / WIDE_OPEN",
                  "ok": ok_t, "on": "daytype" in checks})  # fmt: skip
+    ds = _f(ctx.get("dir_score"))
+    rows.append({"check": "market direction (multi-day + live)", "value": ds, "need": f"{'≥' if up else '≤'} "
+                 f"{'' if up else '−'}{DIR_MIN}", "ok": ds is not None and (ds if up else -ds) >= DIR_MIN,
+                 "on": "dir" in checks})  # fmt: skip
+    room = levels_in_room(ctx, c, float(out["risk_pts"]), up)
+    strong = rv is not None and rv >= STRONG_RELVOL and clv_dir >= STRONG_CLV
+    rows.append({"check": "no support / resistance within 1 R (unless a powerful bar)", "value": room or None,
+                 "need": f"none, or rel. volume ≥ {STRONG_RELVOL} and close location ≥ {STRONG_CLV}",
+                 "ok": not room or strong, "on": "room" in checks})  # fmt: skip
     out.update(day_type=dt_, dir5=d5, checks=rows)
     failed = [r["check"] for r in rows if r["on"] and not r["ok"]]
     out["passed"] = not failed
     if failed:
         out["blocked"] = "ORB_FAKEOUT_RISK: " + "; ".join(failed)
+    return out
+
+
+LEVEL_KEYS = ("prev_high", "prev_low", "prev_close", "prev_vah", "prev_val", "prev_poc", "week_high", "week_low")
+
+
+def levels_in_room(ctx: Mapping[str, Any], close: float, risk: float, up: bool) -> list[str]:
+    """Previous-session and weekly levels (high, low, close, value area, POC, week high / low) standing between the
+    entry and 1 R beyond it in the trade's direction — where a breakout must still break something."""
+    out = []
+    for k in LEVEL_KEYS:
+        v = _f(ctx.get(k))
+        if v is not None and ((close < v <= close + risk) if up else (close - risk <= v < close)):
+            out.append(f"{k} {round(v, 1)}")
     return out
 
 

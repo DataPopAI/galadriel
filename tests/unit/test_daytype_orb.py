@@ -112,7 +112,7 @@ def test_orb_only_the_first_close_beyond() -> None:
     b1 = _breakout_day(1500.0) + minute_bars([26013.0 + i for i in range(5)], [1500.0] * 5, dt.time(9, 25))
     s = orb_signal(bars5(b1), CTX, 26000.0)
     assert s["trigger"] is None
-    assert "first close" in s["why"]
+    assert "fresh close" in s["why"]
 
 
 def _chain(ce_oi: float, pe_oi: float) -> list[dict[str, Any]]:

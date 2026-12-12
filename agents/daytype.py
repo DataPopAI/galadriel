@@ -266,23 +266,67 @@ def context_from_db(dsn: str | None, day: dt.date, n: int = 14) -> dict[str, Any
     for sd, ts, o, h, lo, c, v in rows:
         by.setdefault(sd.isoformat(), []).append({"t": ts, "o": float(o), "h": float(h), "l": float(lo),
                                                   "c": float(c), "v": float(v)})  # fmt: skip
-    return context_from_days([by[k] for k in sorted(by) if len(by[k]) >= 300][-n:])
+    return context_from_days([by[k] for k in sorted(by) if len(by[k]) >= 300][-max(n, 25) :], n)
 
 
-def context_from_days(days: Sequence[Sequence[Mapping[str, Any]]]) -> dict[str, Any]:
-    """``context_from_db`` on in-memory sessions (oldest first) — the backtest uses this directly."""
+def context_from_days(days: Sequence[Sequence[Mapping[str, Any]]], n: int = 14) -> dict[str, Any]:
+    """``context_from_db`` on in-memory sessions (oldest first) — the backtest uses this directly. Adds the
+    multi-day context the direction engine reads (agents/direction.py): the last 25 daily closes, the previous
+    session's high / low / close and volume profile (POC / VAH / VAL), the session before's POC, the last five
+    sessions' high / low."""
     if not days:
         return {}
-    atr = sum(max(float(b["h"]) for b in d) - min(float(b["l"]) for b in d) for d in days) / len(days)
+    recent = list(days[-n:])
+    atr = sum(max(float(b["h"]) for b in d) - min(float(b["l"]) for b in d) for d in recent) / len(recent)
     slots: dict[str, list[float]] = {}
-    for d in days:
+    for d in recent:
         for b in bars5(d):
             slots.setdefault(b["t"].strftime("%H:%M"), []).append(float(b["v"]))
-    last5 = bars5(days[-1])
-    sig = _sigma_1m(days[-1])
-    return {"atr_d": round(atr, 2), "prev_close": float(days[-1][-1]["c"]), "sessions": len(days),
+    last = days[-1]
+    last5 = bars5(last)
+    sig = _sigma_1m(last)
+    prof = value_area(last)
+    prof2 = value_area(days[-2]) if len(days) >= 2 else {}
+    wk = days[-5:]
+    return {"atr_d": round(atr, 2), "prev_close": float(last[-1]["c"]), "sessions": len(recent),
             "prior_closes": [round(float(b["c"]), 2) for b in last5[-40:]],
-            "slot_vol": {k: sum(v) / len(v) for k, v in slots.items()}, "sigma_1m": sig}  # fmt: skip
+            "slot_vol": {k: sum(v) / len(v) for k, v in slots.items()}, "sigma_1m": sig,
+            "daily_closes": [round(float(d[-1]["c"]), 2) for d in days[-25:]],
+            "prev_high": max(float(b["h"]) for b in last), "prev_low": min(float(b["l"]) for b in last),
+            "prev_poc": prof.get("poc"), "prev_vah": prof.get("vah"), "prev_val": prof.get("val"),
+            "prev2_poc": prof2.get("poc"),
+            "week_high": max(float(b["h"]) for d in wk for b in d),
+            "week_low": min(float(b["l"]) for d in wk for b in d)}  # fmt: skip
+
+
+def value_area(bars: Sequence[Mapping[str, Any]], step: float = 5.0, share: float = 0.70) -> dict[str, float]:
+    """Volume profile of a session from 1-minute bars (each bar's volume spread evenly over the step-sized bins it
+    spans): POC = the heaviest bin, value area = bins added outward from the POC, the heavier neighbour first, until
+    ``share`` of the volume (Steidlmayer's 70 %)."""
+    vol: dict[int, float] = {}
+    for b in bars:
+        lo, hi, v = int(float(b["l"]) // step), int(float(b["h"]) // step), float(b.get("v") or 0)
+        if v <= 0:
+            continue
+        k = hi - lo + 1
+        for i in range(lo, hi + 1):
+            vol[i] = vol.get(i, 0.0) + v / k
+    if not vol:
+        return {}
+    tot = sum(vol.values())
+    poc = max(vol, key=lambda i: vol[i])
+    lo = hi = poc
+    acc = vol[poc]
+    while acc < share * tot and (lo > min(vol) or hi < max(vol)):
+        down = vol.get(lo - 1, 0.0) if lo > min(vol) else -1.0
+        up = vol.get(hi + 1, 0.0) if hi < max(vol) else -1.0
+        if up >= down:
+            hi += 1
+            acc += max(up, 0.0)
+        else:
+            lo -= 1
+            acc += max(down, 0.0)
+    return {"poc": (poc + 0.5) * step, "vah": (hi + 1) * step, "val": lo * step}
 
 
 def _sigma_1m(bars: Sequence[Mapping[str, Any]]) -> float | None:

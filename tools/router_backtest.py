@@ -44,6 +44,7 @@ from typing import Any
 
 from agents import trend as tr
 from agents.daytype import bars5, bvc_buy_share, context_from_days, day_type, direction_5m, route
+from agents.direction import direction
 from agents.orb import orb_signal
 from tools.trend_backtest import _atr, manage
 
@@ -61,6 +62,26 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "R5_R3_managed": {"checks": (*ALL, "dir5", "daytype"), "exit": "managed"},
     "R6_R5_hold2": {"checks": (*ALL, "dir5", "daytype"), "exit": "managed", "hold2": True},
 }
+# 15-minute opening range (owner 2026-12-12 16:13: "use 15 minutes candle to mark opening range"; direction from
+# the previous sessions + today; fakeouts; support / resistance around the breakout). Declared 16:45 IST before running.
+F15 = {"or_bars": 3, "last_entry": "11:30"}
+VARIANTS.update(
+    {
+        "F0_15m_plain": {**F15, "checks": (), "exit": "flat"},
+        "F1_15m_fakeout": {**F15, "checks": ALL, "exit": "flat"},
+        "F2_F1_direction": {**F15, "checks": (*ALL, "dir"), "exit": "flat"},
+        "F3_F2_room": {**F15, "checks": (*ALL, "dir", "room"), "exit": "flat"},
+        "F4_F3_rebreak": {**F15, "checks": (*ALL, "dir", "room"), "exit": "flat", "rebreak": True},
+        "F5_F2_rebreak": {**F15, "checks": (*ALL, "dir"), "exit": "flat", "rebreak": True},
+        "F6_F3_mid_stop_rebreak": {
+            **F15,
+            "checks": (*ALL, "dir", "room"),
+            "exit": "flat",
+            "rebreak": True,
+            "stop": "mid",
+        },
+    }
+)
 TREND_VARIANTS = {"T0_trend_alone": False, "T1_trend_routed": True}
 
 
@@ -91,14 +112,15 @@ def sessions(dsn: str, d0: str, d1: str) -> Iterator[tuple[str, list[dict[str, A
 def _flat(bars: list[dict[str, Any]], i: int, up: float, stop: float) -> dict[str, Any]:
     entry = bars[i]["o"] + up * SLIP
     r = abs(entry - stop) or 1e-9
-    for b in bars[i:]:
+    for j in range(i, len(bars)):
+        b = bars[j]
         if (up > 0 and b["l"] <= stop) or (up < 0 and b["h"] >= stop):
             px = min(stop, b["o"]) if up > 0 else max(stop, b["o"])
             pts = (px - entry) * up - COST
-            return {"pts": round(pts, 2), "R": round(pts / r, 3), "exit": "STOP", "risk_pts": round(r, 1)}
+            return {"pts": round(pts, 2), "R": round(pts / r, 3), "exit": "STOP", "risk_pts": round(r, 1), "j": j}
         if b["t"].time() >= FLAT:
             pts = (b["c"] - entry) * up - COST
-            return {"pts": round(pts, 2), "R": round(pts / r, 3), "exit": "FLAT", "risk_pts": round(r, 1)}
+            return {"pts": round(pts, 2), "R": round(pts / r, 3), "exit": "FLAT", "risk_pts": round(r, 1), "j": j}
     pts = (bars[-1]["c"] - entry) * up - COST
     return {"pts": round(pts, 2), "R": round(pts / r, 3), "exit": "END", "risk_pts": round(r, 1)}
 
@@ -107,23 +129,35 @@ def orb_day(bars: list[dict[str, Any]], ctx: dict[str, Any], v: dict[str, Any]) 
     sig_ = ctx.get("sigma_1m")
     b1 = [{**b, "bvc_buy": (bvc_buy_share(b["o"], b["c"], sig_) or 0.5) * b["v"]} for b in bars]
     full = bars5(b1)
-    if len(full) < 4 or full[0]["t"].time() != dt.time(9, 15):
+    k_or = int(v.get("or_bars", 1))
+    if len(full) < k_or + 3 or full[0]["t"].time() != dt.time(9, 15):
         return []
+    last_entry = dt.time.fromisoformat(v.get("last_entry", "11:00"))
+    rebreak = bool(v.get("rebreak"))
     idx_at = {b["t"]: i for i, b in enumerate(bars)}
+    out: list[dict[str, Any]] = []
     pv = vol = 0.0
     j = 0
-    for k in range(1, len(full)):
+    busy_until: dt.datetime | None = None
+    for k in range(k_or, len(full)):
         end = full[k]["t"] + dt.timedelta(minutes=5)
         while j < len(bars) and bars[j]["t"] < end:
             b = bars[j]
             pv += (b["h"] + b["l"] + b["c"]) / 3 * b["v"]
             vol += b["v"]
             j += 1
+        if busy_until is not None and full[k]["t"] < busy_until:
+            continue
         vw = pv / vol if vol else None
-        s = orb_signal(full[: k + 1], ctx, vw, checks=v["checks"])
+        cx = ctx
+        if "dir" in v["checks"]:
+            dr = direction(ctx, full[: k + 1], vw, end, {"or_bars": k_or}, day_open=bars[0]["o"])
+            cx = {**ctx, "dir_score": dr["score"]}
+        s = orb_signal(full[: k + 1], cx, vw, checks=v["checks"], or_bars=k_or, last_entry=last_entry,
+                       rebreak=rebreak)  # fmt: skip
         if s.get("trigger") is None:
             if s.get("why") == "after the ORB entry window":
-                return []
+                break
             continue
         if not s.get("passed"):
             continue
@@ -134,21 +168,28 @@ def orb_day(bars: list[dict[str, Any]], ctx: dict[str, Any], v: dict[str, Any]) 
                 continue
             n += 1
         if n >= len(full):
-            return []
+            break
         i = idx_at.get(full[n]["t"])
         if i is None:
-            return []
+            break
         stop = float(s["stop_fut"])
+        if v.get("stop") == "mid":
+            stop = (float(s["or_high"]) + float(s["or_low"])) / 2
         if v["exit"] == "flat":
             res = _flat(bars, i, up, stop)
         else:
             atr = _atr(bars[: i + 1]) or 1.0
             mb = [{**b, "t": b["t"].isoformat()} for b in bars]
             res = manage(mb, i, s["side"], stop, atr)
+            res["j"] = i + int(res.get("bars") or 0)
         res.update(t=full[n]["t"].strftime("%Y-%m-%d %H:%M"), side=s["side"], level=s["level"],
-                   day_type=(s.get("day_type") or {}).get("type"), dir5=(s.get("dir5") or {}).get("dir"))  # fmt: skip
-        return [res]
-    return []
+                   attempt=s.get("attempt"), day_type=(s.get("day_type") or {}).get("type"),
+                   dir5=(s.get("dir5") or {}).get("dir"))  # fmt: skip
+        out.append(res)
+        if not rebreak or len(out) >= 2 or res["exit"] != "STOP":
+            break
+        busy_until = bars[min(int(res["j"]), len(bars) - 1)]["t"]
+    return out
 
 
 def trend_day(bars: list[dict[str, Any]], ctx: dict[str, Any], routed: bool) -> list[dict[str, Any]]:
@@ -217,13 +258,15 @@ def stats(tr_: list[dict[str, Any]], ndays: int) -> dict[str, Any]:
 
 
 def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset()) -> dict[str, Any]:  # type: ignore[assignment]
-    hist: deque[list[dict[str, Any]]] = deque(maxlen=14)
+    hist: deque[list[dict[str, Any]]] = deque(maxlen=25)
     trades: dict[str, list[dict[str, Any]]] = {n: [] for n in names}
     kept: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(dict)
     nd = 0
+    days_seen: list[str] = []
     for d, bars in sessions(dsn, d0, d1):
-        if d0 <= d <= d1 and len(hist) >= 10:
+        if d0 <= d <= d1 and len(hist) >= 21:
             nd += 1
+            days_seen.append(d)
             ctx = context_from_days(list(hist))
             for n in names:
                 t = trend_day(bars, ctx, TREND_VARIANTS[n]) if n in TREND_VARIANTS else orb_day(bars, ctx, VARIANTS[n])
@@ -232,6 +275,16 @@ def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset
                     kept[d][n] = t
         hist.append(bars)
     return {"period": [d0, d1], "stats": {n: stats(trades[n], nd) for n in names}, "named_days": kept, "trades": trades}
+
+
+def pbo_of(daily: dict[str, list[float]]) -> dict[str, Any] | None:
+    """Probability of backtest overfitting (agents/perf.py, CSCV) over the variants' daily P&L."""
+    from agents.perf import pbo  # noqa: PLC0415
+
+    names = [n for n, v in daily.items() if any(v)]
+    if len(names) < 2:
+        return None
+    return pbo([daily[n] for n in names], names)
 
 
 def main() -> int:
@@ -271,10 +324,14 @@ def main() -> int:
         out["split"] = split
         out["last_trades"] = {n: out["trades"][n][-10:] for n in names}
         del out["trades"]
+        out.pop("daily", None)
         print(json.dumps(out, indent=1, default=str))
         return 0
     d0, d1 = a[0], a[1]
-    out = run(dsn, d0, d1, [*VARIANTS, *TREND_VARIANTS])
+    prefix = a[2] if len(a) > 2 else ""  # e.g. F: only the 15-minute variants
+    names = [n for n in [*VARIANTS, *TREND_VARIANTS] if n.startswith(prefix)]
+    out = run(dsn, d0, d1, names)
+    out["pbo"] = pbo_of(out.pop("daily", {}))
     del out["trades"]
     st = out["stats"]
     ok = {k: s for k, s in st.items() if k in VARIANTS and (s.get("profit_factor") or 0) > 1 and s["trades"] >= 60}
