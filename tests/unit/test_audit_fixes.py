@@ -174,3 +174,23 @@ def test_h1_slow_analysis_cycle_decides_no_trade(tmp_path: Path, monkeypatch: An
     assert rt.book.position is None
     assert rt.orch.tracer.counters["decisions_rejected_slow_cycle"] == 1
     assert rt.orch.tracer.counters.get("decisions_enqueued", 0) == 0
+
+
+def test_h2_unreadable_command_queue_blocks_entries_without_flattening(tmp_path: Path) -> None:
+    """H2: a database blip (command queue unreadable) must not be read as the owner's STOP: no forced sale."""
+    from tests.unit.test_agents import runtime
+
+    now = dt.datetime(2026, 12, 14, 10, 0, tzinfo=IST)
+    rt = runtime(tmp_path)
+    rt.set_armed(True, now)
+    pos = {"trade_id": "T1", "symbol": "NSE:NIFTY-CE", "side": "CE", "strike": 25500.0, "lots": 1, "units": 65,
+           "entry": 100.0, "stop": 80.0, "target": 130.0, "opened": now.isoformat(),
+           "mgmt": {"state": "OPEN"}}  # fmt: skip
+    rt.book.st["position"] = pos
+    rt.set_armed(None, now + dt.timedelta(seconds=5))
+    assert rt.armed is False  # no new entries
+    assert rt.book.position is pos  # nothing sold
+    assert any(a["kind"] == "COMMAND_QUEUE_UNREADABLE" for a in rt.alerts)
+    rt.set_armed(True, now + dt.timedelta(seconds=10))  # readable again, START still newest
+    assert rt.armed is True
+    assert rt.book.position is pos

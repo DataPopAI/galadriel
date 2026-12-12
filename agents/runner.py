@@ -62,8 +62,10 @@ def agents_view_path() -> Path:
     return agents_dir() / "agents_view.json"
 
 
-def read_armed() -> bool:
-    """START arms trading, STOP disarms it: the newest of the two in the owner's command queue."""
+def read_armed() -> bool | None:
+    """START arms trading, STOP disarms it: the newest of the two in the owner's command queue. None when the queue
+    cannot be read (database unreachable): the caller then blocks new entries but does NOT treat it as the owner's
+    STOP — an open position stays under its code stops (audit 2026-12-12, finding H2)."""
     dsn = os.environ.get("ENGINE_DSN")
     if not dsn:
         return False
@@ -76,8 +78,8 @@ def read_armed() -> bool:
                 "ORDER BY id DESC LIMIT 1"
             ).fetchone()
     except Exception:
-        log.warning("command queue unreadable: trading treated as stopped")
-        return False
+        log.warning("command queue unreadable: new entries blocked, open position kept under its code stops")
+        return None
     return bool(row and row[0] == "START")
 
 
@@ -129,6 +131,7 @@ class AgentRuntime:
         )
         self.view: dict[str, Any] | None = None
         self.armed = False
+        self.unread_disarmed = False  # disarmed because the command queue was unreadable (not the owner's STOP)
         self.t_open, self.t_close = _hours(cfg)
         self.lock = threading.Lock()
 
@@ -168,9 +171,22 @@ class AgentRuntime:
         log.info("%s %s", kind, msg)
         self.alerts = [*self.alerts, {"ts": now.isoformat(timespec="seconds"), "kind": kind, "message": msg}][-50:]
 
-    def set_armed(self, armed: bool, now: dt.datetime) -> None:
+    def set_armed(self, armed: bool | None, now: dt.datetime) -> None:
         """START arms; STOP disarms and flattens (the dashboard's STOP asks "Flatten everything?"): an open
-        PAPER position is sold at the live bid at once, through the broker."""
+        PAPER position is sold at the live bid at once, through the broker. ``None`` (the command queue could not be
+        read) disarms new entries only: no flatten, because the owner did not ask for one."""
+        if armed is None:
+            if self.armed:
+                self.armed = False
+                self.unread_disarmed = True
+                self.alert(now, "COMMAND_QUEUE_UNREADABLE", "new entries blocked; open position kept under its stops")
+            return
+        if self.unread_disarmed:
+            self.unread_disarmed = False
+            if armed:  # the queue is back and still says START: re-arm without a STOP/START cycle
+                self.armed = True
+                self.alert(now, "START", "command queue readable again: trading re-armed (START still newest)")
+                return
         was, self.armed = self.armed, armed
         if was == armed:
             return
