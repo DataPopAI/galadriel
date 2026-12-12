@@ -314,3 +314,37 @@ path does not exist, so "broker-side protective orders continue operating" (test
 stops running without any model (tested), not by an exchange order. The weights and bands are the brief's initial
 values — NOT calibrated: two to four recorded sessions cannot be split into training / validation / out-of-sample
 sets; calibration needs the PAPER month. The comparison arm's exits are marked at the bid without order-book depth.
+
+## 15. One dashboard, journal, real-time (owner 2026-12-12 09:51)
+
+* **Formulas, not prompts.** Everything that decides or manages a trade is deterministic Python: the central decision
+  engine (weights, consensus, contradiction rules), risk approval and sizing, index stops / breakeven / partials /
+  trail, the trade-management engine (continuation score, bands, hysteresis, structural trail, exit precedence), S/R
+  zones, price × OI buildup, the straddle plan. The language models (Claude Haiku specialists, Claude Opus Strategies
+  agent, Memory curation) only WRITE REPORTS (direction, confidence, evidence) that the code weighs as one input; no
+  model can open, size, move a stop on or close a position. `engine/strat/dtme.py` makes no model call.
+* **No fixed prices.** The engine reads every level relative to the position's entry, confirmed swings, ATR and
+  percentages. The fixed paths in `tests/unit/test_dtme.py` are test fixtures; `test_decisions_are_the_same_at_any_
+  index_level_and_volatility` replays the same market shapes at Nifty 18,000 / 25,500 / 34,000 / 52,000 with ATR ×0.7
+  … ×2 and gets the same HOLD, structural CLOSE and trail-at-swing decisions.
+* **Test file vs engine.** `tests/unit/test_dtme.py` is never deployed for trading; it is the automated check. The
+  engine `engine/strat/dtme.py` is deployed (97a1cc3 → cdd11be) and manages every single-leg PAPER position from the
+  next session. LIVE trading stays locked: no Fyers order path exists, the PAPER month (not before 2027-01-04) is not
+  done, and switching needs the owner's explicit authorisation.
+* **Dashboard = the one screen.** The separate Trading System page is merged into the Dashboard: one position card
+  (supervisor + trade-management engine) in the right column, one trading-system panel (status, AI spend, PAPER/LIVE
+  switch, the three specialists with DATA UPDATE FAILED, memory, strategies setup, decision, risk → execution, plans,
+  buildup, recent decisions, rules, 3 + 3 S/R zones, replays). Removed as duplicates: the old AI-agents commentary
+  panel (legacy desk briefs and the retired Execution-agent decision), the second S/R list, the session numbers above
+  the archived ladder, "Major S/R" and "Naked POCs" on the session card, and two unused page components (JournalEod,
+  SettingsEod). The AI-agents diagram now shows the coordinated system: Orderbook / Indicators / Options → Strategies
+  and Decision; Memory → Strategies and Decision; Strategies → Decision → Risk → Execution → Supervisor; IT = health.
+  Each section has an error boundary: one faulty section can no longer blank the app (START / STOP stay usable).
+* **Journal.** The Journal reads `trade_log`. The agents' file (`agents_journal.jsonl`, 2026-12-04 … 12-08) holds 457
+  decisions — every one STAND_ASIDE — and no fill: no PAPER trade was ever taken, so there was nothing to register.
+  The trades drawn on the charts were the code's simulation (LIVE_SIM) and replays, which are not trades. From the
+  coordinated system on, every PAPER fill is journalled (entry, stop, scale-outs, exit) and the page opens on ALL
+  (it opened on LIVE, always empty in a PAPER-only fund) and refreshes every 15 s. `tools/journal_backfill.py` would
+  load any older fills idempotently (ran 2026-12-12: 0 trades in the file).
+* **Real time.** Agents state every 3 s, the live view on its own stream, Journal and Risk & Settings every 15 s
+  (they loaded once before), IT desk every 15 s, PAPER/LIVE mode every 60 s, replays every 60 s.
