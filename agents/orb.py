@@ -2,9 +2,9 @@
 "While the ORB breakout is about to take place check orderflow, options data (whether it's call writers waiting or put
 writers waiting around the range breakout levels and levels above it), volume of breakout, delta, check for fakeout,
 indicators etc. … after closing of candle out of opening/closing range of first 5 minute candle with high confidence
-and proof backed by data then only trade ORB setup. Take entries backed by data analysis from all desks."; 16:13: "use 15 minutes candle to mark opening range.
-Decide direction, analyze data from all other desks, check if the breakout is powerful … if there is any resistance or
-support right around breakout").
+and proof backed by data then only trade ORB setup. Take entries backed by data analysis from all desks."; 16:13: "use
+15 minutes candle to mark opening range. Decide direction, analyze data from all other desks, check if the breakout is
+powerful … if there is any resistance or support right around breakout").
 
 The setup (plan ``orb_15m_confirmed``, archetype BREAKOUT; ``orb_5m_confirmed`` before 2026-12-12 17:30), evaluated
 only when a 5-minute bar CLOSES:
