@@ -2,10 +2,11 @@
 
 ``strategy_stats`` — rolling, chronological statistics per strategy × market regime × volatility state from closed
 trades whose exit is BEFORE the as-of date (no look-ahead): trades n, win rate, net expectancy in R and in rupees,
-profit factor, maximum drawdown in R, average R, the last-20 average R, mean costs and slippage. A cell is used for
-ranking only when n ≥ MIN_N (else reported as INSUFFICIENT_SAMPLE, never as zero); its mean is shrunk toward 0 by
-n / (n + K) so one trade cannot swing a weight (K = 10 trades of prior), and a strategy is never disabled by a short
-losing streak — it ranks lower, it is not removed.
+profit factor, maximum drawdown in R, average R, the last-20 average R, mean costs and slippage, trade frequency
+(trades per session with a trade) and signal reliability (mean predicted win probability − realised win rate). A
+cell is used for ranking only when n ≥ MIN_N (else reported as INSUFFICIENT_SAMPLE, never as zero); its mean is
+shrunk toward 0 by n / (n + K) so one trade cannot swing a weight (K = 10 trades of prior), and a strategy is never
+disabled by a short losing streak — it ranks lower, it is not removed.
 
 ``pbo`` — Probability of Backtest Overfitting by combinatorially symmetric cross-validation (Bailey, Borwein, López de
 Prado & Zhu 2017): split the variants' daily P&L into S blocks; for every half of the blocks taken as in-sample, take
@@ -59,6 +60,13 @@ def _cell(rs: list[float], items: list[Mapping[str, Any]]) -> dict[str, Any]:
     costs = [v for v in (_f(i.get("costs")) for i in items) if v is not None]
     slip = [v for v in (_f(i.get("slippage")) for i in items) if v is not None]
     pnl = [v for v in (_f(i.get("pnl")) for i in items) if v is not None]
+    days = {str(i.get("exit_ts") or i.get("ts") or i.get("t") or "")[:10] for i in items}
+    pred: list[tuple[float, float]] = []
+    for i, r in zip(items, rs, strict=True):
+        pp = _f(i.get("pred_p"))
+        if pp is not None:
+            pred.append((pp, r))
+    gap = (sum(p for p, _ in pred) / len(pred) - sum(1 for _, r in pred if r > 0) / len(pred)) if pred else None
     return {"n": n, "win_rate": round(len(wins) / n, 3), "expectancy_r": round(mean, 3),
             "shrunk_r": round(n / (n + K_PRIOR) * mean, 3),
             "expectancy_inr": round(sum(pnl) / len(pnl), 2) if pnl else None,
@@ -67,6 +75,10 @@ def _cell(rs: list[float], items: list[Mapping[str, Any]]) -> dict[str, Any]:
             "recent_r": round(sum(rs[-RECENT:]) / len(rs[-RECENT:]), 3),
             "costs": round(sum(costs) / len(costs), 2) if costs else None,
             "slippage": round(sum(slip) / len(slip), 2) if slip else None,
+            "trades_per_session": round(n / max(len(days), 1), 2),
+            # signal reliability: the predicted win probability recorded at entry vs the realised win rate (None
+            # until trades carry a prediction); a positive gap = the signals promised more than they delivered
+            "reliability_gap": None if gap is None else round(gap, 3),
             "status": "OK" if n >= MIN_N else "INSUFFICIENT_SAMPLE"}  # fmt: skip
 
 

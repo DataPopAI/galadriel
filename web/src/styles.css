@@ -2256,3 +2256,93 @@ table.health td {
     box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.05);
   }
 }
+
+/* strategy selection monitor (agents/selection.py) */
+.selmon {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  background: var(--panel);
+}
+.selmon .small {
+  font-size: 11px;
+}
+.selmon-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.selmon-regime {
+  font-size: 15px;
+  font-weight: 600;
+}
+.selmon-prob {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--buy);
+}
+.selmon-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.selmon-table th,
+.selmon-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 3px 4px;
+  text-align: left;
+  vertical-align: top;
+}
+.selmon-table .num {
+  text-align: right;
+  width: 70px;
+}
+.selmon-bar {
+  height: 4px;
+  background: var(--line);
+  border-radius: 2px;
+  margin-top: 2px;
+}
+.selmon-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--muted);
+}
+.selmon-bar span.sel {
+  background: var(--buy);
+}
+.selmon-final {
+  margin-top: 6px;
+}
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.badge.st-selected {
+  color: var(--buy);
+  border-color: var(--buy);
+}
+.badge.st-short {
+  color: var(--sell);
+  border-color: var(--sell);
+}
+.badge.st-supporting {
+  color: var(--acc);
+  border-color: var(--acc);
+}
+.badge.st-eligible {
+  color: var(--text);
+}
+.badge.st-ineligible {
+  color: var(--pull);
+  border-color: var(--pull);
+}

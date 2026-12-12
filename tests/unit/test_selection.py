@@ -202,3 +202,36 @@ def test_pbo_flags_noise_selection() -> None:
     assert pbo(noise)["pbo"] > 0.2
     real = [[random.gauss(0.5, 1) for _ in range(400)]] + [[random.gauss(0, 1) for _ in range(400)] for _ in range(5)]
     assert pbo(real)["pbo"] < 0.2
+
+
+def test_allocation_leaderboard_memory_and_independent_opportunities() -> None:
+    plans = [plan("day_extreme_breakout", "CE", "BREAKOUT", "profile"),
+             plan("flow_surge_momentum", "CE", "BREAKOUT", "order_flow"),
+             plan("vp_lvn_traversal", "CE", "MAGNET", "profile"),
+             plan("sweep_reversal", "PE", "REVERSAL", blocked="STALE_QUOTE")]  # fmt: skip
+    mem = {"day_extreme_breakout": {"record": {"n": 4}, "by_regime": {}, "lessons": ["broke and held twice"]}}
+    r = select(plans, regime("STRONG_BULL"), MATRIX, {}, GOOD_REPORTS, view(), NOW, memory=mem)
+    assert r["result"] == "SELECTED"
+    al = r["allocation"]
+    assert 0.5 <= al["risk_fraction"] <= 1.0  # a multiplier on the existing limit, never above it
+    st = {x["strategy"]: x["status"] for x in r["leaderboard"]}
+    assert st[r["selected"]["strategy"]] == "SELECTED"
+    assert "SUPPORTING" in st.values()
+    assert st["sweep_reversal"] == "INELIGIBLE"
+    sel = next(c for c in r["candidates"] if c["strategy"] == "day_extreme_breakout")
+    assert sel["memory"]["lessons"] == ["broke and held twice"]  # memory is evidence on the candidate, not a vote
+    mixed = select(plans, regime("STRONG_BULL", 0.35, mixed=True), MATRIX, {}, GOOD_REPORTS, view(), NOW)
+    if mixed["allocation"]:
+        assert mixed["allocation"]["risk_fraction"] <= al["risk_fraction"]
+
+
+def test_breakout_behaviour_raises_expansion_and_frequency_reliability_are_tracked() -> None:
+    base = {"D": 0.2, "T": 0.3, "V": 0.0, "B": 0.4, "U": 0.5}
+    p0 = regime_probs({**base, "Bk": 0.0})
+    p1 = regime_probs({**base, "Bk": 1.0})
+    assert p1["VOL_EXPANSION"] > p0["VOL_EXPANSION"]
+    assert p1["RANGE"] < p0["RANGE"]
+    items = [{**x, "pred_p": 0.6} for x in _items("day_extreme_breakout", 0.5, 30)]
+    c = strategy_stats(items)["day_extreme_breakout|*|*"]
+    assert c["trades_per_session"] > 0
+    assert c["reliability_gap"] == -0.4  # promised 60 %, delivered 100 %

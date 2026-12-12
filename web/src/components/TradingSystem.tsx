@@ -891,15 +891,20 @@ function RouterLine({ r }: { r: Obj }) {
   );
 }
 
-/** Regime, market direction and the strategy selection engine (agents/regime.py, agents/direction.py,
- * agents/selection.py) — shadow mode: what the engine would choose, beside what the system decided. */
-interface SelCand {
+/** Strategy selection monitor (owner 2026-12-12 16:56: "a live strategy dashboard so you can understand exactly why
+ * a particular strategy was selected or rejected"): the detected regime and its probability, the market direction,
+ * every strategy of this cycle with its score and status (Selected / Supporting / Eligible / Ineligible + reason),
+ * the components behind each score, and the final decision with its risk fraction. Shadow mode: what the engine
+ * would choose; the central decision and risk approval are unchanged. */
+interface LeaderRow {
   strategy: string;
   side: string;
-  score: number;
-  coverage: number;
-  missing?: string[];
+  score: number | null;
+  status: "SELECTED" | "SUPPORTING" | "ELIGIBLE" | "INELIGIBLE";
+  coverage?: number;
   soft?: string[];
+  missing?: string[];
+  reason?: string;
   components?: Record<string, number | null>;
 }
 interface SelView {
@@ -911,20 +916,22 @@ interface SelView {
     direction: string;
     score: number;
     supporting?: string[];
-    shadow_only?: boolean;
+    reward_risk?: number | null;
+    invalidation?: number | null;
+    holding_horizon_min?: number | null;
   } | null;
-  candidates?: SelCand[];
-  rejected?: { strategy: string; side: string; reason: string }[];
-  clusters?: {
+  leaderboard?: LeaderRow[];
+  allocation?: { risk_fraction: number; max_open_positions: number } | null;
+  alternatives?: {
+    strategy: string;
     side: string;
-    group: string;
-    primary: string;
     final: number;
-    supporting: string[];
+    status: string;
   }[];
 }
 interface RegView {
   regime?: string;
+  held_regime?: string;
   mixed?: boolean;
   confidence?: number;
   probabilities?: Record<string, number>;
@@ -938,6 +945,22 @@ interface DirView {
   groups?: Record<string, { weight: number; value: number | null }>;
   missing?: string[];
 }
+const REGIME_NAME: Record<string, string> = {
+  STRONG_BULL: "Strong bullish trend",
+  STRONG_BEAR: "Strong bearish trend",
+  RANGE: "Sideways / ranging",
+  VOL_EXPANSION: "Volatility expansion",
+  COMPRESSION: "Low-volatility compression",
+  TRANSITION: "Transition / uncertain",
+};
+const COMP_NAME: Record<string, string> = {
+  compat: "regime fit",
+  signal: "signal",
+  performance: "performance",
+  orderflow: "order flow",
+  profit: "net edge",
+  quality: "data",
+};
 
 function SelectionBlock({
   sel,
@@ -954,67 +977,147 @@ function SelectionBlock({
   const probs = Object.entries(r.probabilities ?? {}).sort(
     (a, b) => b[1] - a[1],
   );
+  const top = r.regime ?? "—";
+  const pTop = r.probabilities?.[r.held_regime ?? top] ?? r.confidence ?? null;
+  const rows = v.leaderboard ?? [];
   const dirCls =
     d.direction === "UP" ? "pos" : d.direction === "DOWN" ? "neg" : "";
+  const sel1 = v.result === "SELECTED" ? v.selected : null;
   return (
-    <div>
-      Regime <b>{r.regime ?? "—"}</b>
-      {r.mixed ? <span className="muted"> (mixed)</span> : null} · conf{" "}
-      {s(r.confidence)} · vol {r.volatility_state ?? "—"} · trend{" "}
-      {s(r.trend_strength)} · data {r.data_quality ?? "—"}
-      <span className="muted">
-        {" "}
-        (
+    <div className="selmon">
+      <div className="selmon-head">
+        <div>
+          <div className="muted small">DETECTED MARKET REGIME</div>
+          <div className="selmon-regime">
+            {REGIME_NAME[top] ?? top}
+            {r.mixed ? <span className="muted small"> (mixed)</span> : null}
+          </div>
+          <div className="selmon-prob">
+            {pTop === null ? "—" : `${String(Math.round(100 * pTop))}%`}
+            <span className="muted small"> regime probability</span>
+          </div>
+        </div>
+        <span className="badge">{v.mode ?? "SHADOW"}</span>
+      </div>
+      <div className="muted small">
         {probs
-          .map(([k, p]) => `${k} ${String(Math.round(100 * p))}%`)
-          .join(" · ")}
-        )
-      </span>
+          .map(
+            ([k, p]) =>
+              `${REGIME_NAME[k] ?? k} ${String(Math.round(100 * p))}%`,
+          )
+          .join(" · ")}{" "}
+        · volatility {r.volatility_state ?? "—"} · trend {s(r.trend_strength)} ·
+        data {r.data_quality ?? "—"}
+      </div>
       <div>
         Market direction <b className={dirCls}>{d.direction ?? "—"}</b> (score{" "}
         {s(d.score)}) ·{" "}
         {Object.entries(d.groups ?? {})
-          .map(([g, x]) => `${g} ${s(x.value)}`)
+          .map(([g, x]) => `${g.replace("_", "-")} ${s(x.value)}`)
           .join(" · ")}
         {d.missing?.length ? (
-          <span className="muted"> · missing: {d.missing.join(", ")}</span>
+          <span className="muted small">
+            {" "}
+            · not available: {d.missing.join(", ")}
+          </span>
         ) : null}
       </div>
-      <div>
-        Strategy selection ({v.mode ?? "SHADOW"}):{" "}
-        {v.result === "SELECTED" && v.selected ? (
-          <b className={v.selected.direction === "LONG" ? "pos" : "neg"}>
-            {v.selected.strategy} {v.selected.direction} · score{" "}
-            {v.selected.score}
-            {v.selected.supporting?.length
-              ? ` · supported by ${v.selected.supporting.join(", ")}`
+      <table className="selmon-table">
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>Side</th>
+            <th className="num">Score</th>
+            <th>Status</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="muted">
+                No strategy has fired this cycle.
+              </td>
+            </tr>
+          ) : (
+            rows.map((x, i) => (
+              <tr key={`${x.strategy}-${x.side}-${String(i)}`}>
+                <td>{x.strategy}</td>
+                <td>{x.side}</td>
+                <td className="num">
+                  {x.score ?? "—"}
+                  {x.score !== null ? (
+                    <div className="selmon-bar">
+                      <span
+                        className={x.status === "SELECTED" ? "sel" : ""}
+                        style={{
+                          width: `${String(Math.max(0, Math.min(100, x.score)))}%`,
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </td>
+                <td>
+                  <span className={`badge st-${x.status.toLowerCase()}`}>
+                    {x.status.toLowerCase()}
+                  </span>
+                </td>
+                <td className="muted small">
+                  {x.status === "INELIGIBLE"
+                    ? x.reason
+                    : Object.entries(x.components ?? {})
+                        .map(
+                          ([k, c]) =>
+                            `${COMP_NAME[k] ?? k} ${c === null ? "n/a" : String(Math.round(c))}`,
+                        )
+                        .join(" · ") +
+                      (x.soft?.length
+                        ? ` · soft disagreement: ${x.soft.join(", ")}`
+                        : "") +
+                      (x.coverage !== undefined
+                        ? ` · coverage ${String(x.coverage)}`
+                        : "")}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+      <div className="selmon-final">
+        <span className="muted small">FINAL (engine)</span>{" "}
+        {sel1 ? (
+          <>
+            <span
+              className={`badge ${sel1.direction === "LONG" ? "st-selected" : "st-short"}`}
+            >
+              {sel1.direction}
+            </span>{" "}
+            <b>{sel1.strategy}</b> · score {sel1.score}
+            {v.allocation
+              ? ` · risk fraction ${String(v.allocation.risk_fraction)}`
               : ""}
-          </b>
+            {sel1.reward_risk ? ` · R:R ${String(sel1.reward_risk)}` : ""}
+            {sel1.invalidation
+              ? ` · invalidation ${String(sel1.invalidation)}`
+              : ""}
+            {sel1.supporting?.length
+              ? ` · supported by ${sel1.supporting.join(", ")}`
+              : ""}
+            <div className="muted small">
+              Risk approval still required before execution
+              {v.alternatives?.length
+                ? ` · queued (one open position): ${v.alternatives.map((a) => `${a.strategy} ${a.side}`).join(", ")}`
+                : ""}
+              .
+            </div>
+          </>
         ) : (
-          <span className="muted">NO TRADE — {v.no_trade_reason ?? "—"}</span>
+          <>
+            <span className="badge">NO TRADE</span>{" "}
+            <span className="muted">{v.no_trade_reason ?? "—"}</span>
+          </>
         )}
       </div>
-      {v.candidates?.length ? (
-        <div className="muted">
-          Ranked:{" "}
-          {[...v.candidates]
-            .sort((a, b) => b.score - a.score)
-            .map(
-              (c) =>
-                `${c.strategy} ${c.side} ${String(c.score)} (cov ${String(c.coverage)}${c.soft?.length ? `, soft: ${c.soft.join("/")}` : ""})`,
-            )
-            .join(" · ")}
-        </div>
-      ) : null}
-      {v.rejected?.length ? (
-        <div className="muted">
-          Vetoed:{" "}
-          {v.rejected
-            .slice(0, 8)
-            .map((x) => `${x.strategy} ${x.side}: ${x.reason}`)
-            .join(" · ")}
-        </div>
-      ) : null}
     </div>
   );
 }

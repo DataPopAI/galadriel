@@ -25,9 +25,21 @@ from typing import Any
 from engine.mem.lessons import weekend_lessons
 from engine.plumbing.opportunities import read_signals
 
-__all__ = ["MemoryStore", "permanent_rules"]
+__all__ = ["MemoryStore", "permanent_rules", "regime6"]
 
 log = logging.getLogger("galadriel.agents.memory")
+
+_REGIME6 = {"IMBALANCE_UP": "STRONG_BULL", "IMBALANCE_DOWN": "STRONG_BEAR", "BALANCE": "RANGE"}
+
+
+def regime6(item: Mapping[str, Any]) -> str:
+    """A closed trade's regime in the six-regime scheme (agents/regime.py): its own label when recorded, else the
+    auction-state regime it was taken in (IMBALANCE_UP / DOWN → STRONG_BULL / BEAR, BALANCE → RANGE, else
+    TRANSITION)."""
+    if item.get("regime6"):
+        return str(item["regime6"])
+    return _REGIME6.get(str(item.get("regime") or ""), "TRANSITION")
+
 
 LOOKBACK_DAYS = 20
 REFRESH_SEC = 1800.0
@@ -60,6 +72,10 @@ class MemoryStore:
         self.items: list[dict[str, Any]] = []
         self.by_strategy: dict[str, dict[str, Any]] = {}
         self.db_ok: bool | None = None
+        # for the strategy ranking engine (agents/selection.py; owner 2026-12-12 16:56: "The Memory Agent should
+        # continuously provide relevant historical strategy performance, previous mistakes and market-regime outcomes
+        # to the ranking engine. It should not independently select or veto strategies.")
+        self.perf: dict[str, dict[str, Any]] = {}
 
     # -- pre-session ---------------------------------------------------------------------------------
     def preload(self, today: dt.date, force: bool = False) -> None:
@@ -94,6 +110,33 @@ class MemoryStore:
             )
         items.extend(self._db_rows())
         self.items = items
+        self.perf = self._performance(today)
+
+    def _performance(self, today: dt.date) -> dict[str, dict[str, Any]]:
+        """Strategy × regime × volatility statistics from every closed trade before today (agents/perf.py)."""
+        try:
+            from agents.perf import strategy_stats  # noqa: PLC0415
+            from engine.strat.learned import training_items  # noqa: PLC0415
+
+            return strategy_stats([{**it, "regime6": regime6(it)} for it in training_items()], today)
+        except Exception:  # memory is best-effort: performance is then MISSING in the ranking, never invented
+            log.exception("memory: strategy performance not computed")
+            return {}
+
+    def strategy_evidence(self, sids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """What memory knows per strategy, for the ranking engine: its recorded outcomes, performance cells by
+        regime (n ≥ 1 shown; only n ≥ 20 is ever scored) and the lessons / mistakes written about it. Evidence
+        only — memory never selects or vetoes."""
+        out: dict[str, dict[str, Any]] = {}
+        for sid in sids:
+            cells = {k.split("|")[1]: {kk: v.get(kk) for kk in ("n", "win_rate", "expectancy_r", "status")}
+                     for k, v in self.perf.items() if k.startswith(f"{sid}|") and k.endswith("|*")}  # fmt: skip
+            notes = [x["text"] for x in self.items if x.get("strategy") == sid
+                     and not str(x.get("source", "")).startswith("signals")][:3]  # fmt: skip
+            rec = self.by_strategy.get(sid)
+            if cells or notes or rec:
+                out[sid] = {"record": rec, "by_regime": cells, "lessons": notes}
+        return out
 
     def _strategy_record(self, today: dt.date) -> dict[str, dict[str, Any]]:
         rec: dict[str, dict[str, Any]] = defaultdict(

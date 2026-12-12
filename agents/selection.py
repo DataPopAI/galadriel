@@ -25,6 +25,11 @@ Order of work, every entry cycle (and on every changed plan set in shadow mode):
    when the best two opposite clusters end within CONFLICT_MARGIN (5) points of each other it is NO TRADE (genuinely
    two-sided). No single strategy can veto another.
 6. SELECTION — the primary of the best cluster if its final score ≥ S_MIN (55) and coverage ≥ 0.60; else NO TRADE.
+   RISK ALLOCATION — risk_fraction = max(0.5, min(1, 0.5 + 0.5·(S − S_MIN)/(100 − S_MIN))) × (0.75 if MIXED): a
+   multiplier on the existing per-trade risk limit (never above it). Other clusters scoring ≥ S_MIN are independent
+   opportunities listed as alternatives; with the exposure limit of one open position they wait, never stack.
+   MEMORY — the Memory store's per-strategy record, performance by regime and lessons are attached to each candidate
+   (the performance component comes from it); memory never selects or vetoes.
    The result then goes to the central decision (specialist checks) → risk approval → execution, unchanged.
 All weights and thresholds are configurable (galadriel.selection_config) and are initial values, not optimal ones.
 """
@@ -89,6 +94,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "support_cap": 10.0,
     "rho_same_family": 0.9,
     "rho_cross_family": 0.6,
+    "max_positions": 1,
 }
 GROUP = {"BREAKOUT": "DIRECTIONAL_MOVE", "CONTINUATION": "DIRECTIONAL_MOVE", "TREND_DAY": "DIRECTIONAL_MOVE",
          "REVERSAL": "FADE", "MAGNET": "MAGNET", "VOLATILITY": "VOLATILITY"}  # fmt: skip
@@ -158,6 +164,28 @@ def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | N
     return round(100 * sum(vals) / len(vals), 1) if vals else None
 
 
+def _leaderboard(
+    cands: Sequence[Mapping[str, Any]],
+    rejected: Sequence[Mapping[str, Any]],
+    prim: Mapping[str, Any] | None,
+    best: Mapping[str, Any] | None,
+    clusters: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Every strategy of this cycle with its score and status for the dashboard: SELECTED, SUPPORTING (same
+    opportunity as the selection), ELIGIBLE (ranked, not chosen), INELIGIBLE (hard veto, with the reason)."""
+    sup = {s["strategy"] for s in (best or {}).get("supporting") or []} if prim else set()
+    rows = []
+    for x in sorted(cands, key=lambda x: -x["score"]):
+        st = ("SELECTED" if prim is not None and x["strategy"] == prim["strategy"] and x["side"] == prim["side"]
+              else "SUPPORTING" if x["strategy"] in sup else "ELIGIBLE")  # fmt: skip
+        rows.append({"strategy": x["strategy"], "side": x["side"], "score": x["score"], "status": st,
+                     "coverage": x["coverage"], "soft": x["soft"], "missing": x["missing"],
+                     "components": x["components"]})  # fmt: skip
+    rows += [{"strategy": r["strategy"], "side": r["side"], "score": None, "status": "INELIGIBLE",
+              "reason": r["reason"]} for r in rejected]  # fmt: skip
+    return rows
+
+
 def select(  # noqa: PLR0917
     plans: Sequence[Mapping[str, Any]],
     regime: Mapping[str, Any],
@@ -168,6 +196,7 @@ def select(  # noqa: PLR0917
     now: dt.datetime,
     global_veto: str | None = None,
     cfg: Mapping[str, Any] | None = None,
+    memory: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The selection result (module docstring)."""
     c = {**DEFAULT_CONFIG, **(cfg or {})}
@@ -222,7 +251,8 @@ def select(  # noqa: PLR0917
         cands.append({**base, "components": comp, "missing": [k for k, v in comp.items() if v is None],
                       "coverage": round(den / tot, 2), "score": round(s, 1), "compat": cc, "soft": soft,
                       "performance": perf, "group": GROUP.get(str(p.get("archetype")), "OTHER"),
-                      "shadow_only": code == "SHADOW_MODE", "plan": p})  # fmt: skip
+                      "shadow_only": code == "SHADOW_MODE", "memory": (memory or {}).get(sid),
+                      "plan": p})  # fmt: skip
     # clusters: one opportunity per side × kind of opportunity
     clusters: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for x in cands:
@@ -261,6 +291,21 @@ def select(  # noqa: PLR0917
         else:
             result = "SELECTED"
     prim: dict[str, Any] | None = best["primary"] if best and result == "SELECTED" else None
+    # risk allocation (a multiplier ≤ 1 on the EXISTING per-trade risk budget — no limit is raised): the share of the
+    # score above the bar, floored at half; × 0.75 in a mixed regime. Independent opportunities (other clusters) are
+    # listed as alternatives; the exposure limit is one open position, so they wait for risk budget rather than stack.
+    alloc = None
+    if prim is not None and best is not None:
+        smin = float(c["s_min"])
+        frac = max(0.5, min(1.0, 0.5 + 0.5 * (best["final"] - smin) / max(100.0 - smin, 1.0)))
+        if mixed:
+            frac *= 0.75
+        alloc = {"risk_fraction": round(frac, 2), "max_open_positions": int(c["max_positions"]),
+                 "basis": "share of the score above S_MIN, floored at 0.5, ×0.75 when the regime is mixed; "
+                          "a multiplier on the existing risk limit, never above it"}  # fmt: skip
+    alternatives = [{"strategy": k["primary"]["strategy"], "side": k["side"], "group": k["group"],
+                     "final": k["final"], "status": "QUEUED (exposure limit: one open position)"}
+                    for k in cl_out[1:] if k["final"] >= float(c["s_min"])] if result == "SELECTED" else []  # fmt: skip
     pl = (prim or {}).get("plan") or {}
     out = {
         "ts": now.isoformat(timespec="seconds"), "mode": c["mode"], "result": result, "no_trade_reason": why,
@@ -283,6 +328,8 @@ def select(  # noqa: PLR0917
                       "supporting": [s["strategy"] for s in k["supporting"]]} for k in cl_out],
         "candidates": [{kk: v for kk, v in x.items() if kk != "plan"} for x in cands],
         "rejected": rejected, "hard_vetoes": [r for r in rejected if r["veto"] == "HARD"],
+        "allocation": alloc, "alternatives": alternatives,
+        "leaderboard": _leaderboard(cands, rejected, prim, best, cl_out),
         "soft_disagreements": [{"strategy": x["strategy"], "side": x["side"], "codes": x["soft"]}
                                for x in cands if x["soft"]],
     }  # fmt: skip

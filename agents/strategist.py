@@ -54,6 +54,10 @@ STRATEGIES_SYSTEM = (
     "a close back through VWAP, momentum gone — not on one level's two-sided tape (absorption at a level, a minute of "
     "opposite OFI are normal inside a trend). The code decides trend entries from the price path; your view is "
     "recorded beside it.\n"
+    "7. selection_engine is the deterministic strategy selection engine (regime probabilities, eligibility, ranking, "
+    "clusters). Explain in contradiction_explanation where you agree or disagree with its pick and why, citing the "
+    "reports; you do not out-vote it and it does not out-vote you — a strategy that only disagrees in direction is "
+    "not a reason to refuse a valid setup.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '

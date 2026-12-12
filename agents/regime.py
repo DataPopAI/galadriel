@@ -19,8 +19,10 @@ Inputs (each defined on closed bars; a missing input is left out and lowers the 
 
 Scores (logits), then probabilities p = softmax:
   STRONG_BULL = 4·T·max(D, 0)·(1 − ½B)        STRONG_BEAR = 4·T·max(−D, 0)·(1 − ½B)
-  RANGE       = 3·B·(1 − T)                    VOL_EXPANSION = 3·max(V, 0)
-  COMPRESSION = 3·max(−V, 0)·(1 − T)           TRANSITION  = 1 + 1.5·U
+  RANGE       = 3·B·(1 − T)·(1 − ½Bk)          VOL_EXPANSION = 3·max(V, 0) + 1.5·Bk·(1 − B)
+  COMPRESSION = 3·max(−V, 0)·(1 − T)·(1 − Bk)  TRANSITION  = 1 + 1.5·U
+* Bk ∈ [0, 1] — breakout / breakdown behaviour: the share of the last three 5-minute closes accepted beyond the
+  opening range (or yesterday's high / low when price is past it), either side.
 Label: the most likely regime; MIXED (shown as TRANSITION with the top two) when its probability < 0.40.
 Hysteresis (no flapping on a single bar): evaluated once per closed 5-minute bar; the label changes at once only when
 the new regime leads the current one by ≥ 0.25, otherwise only after it has led by ≥ 0.10 on 2 consecutive bars.
@@ -130,20 +132,34 @@ def regime_inputs(  # noqa: PLR0917
         if vwap is not None and atr:
             bparts["near_vwap"] = 1 - min(1.0, abs(c - vwap) / (0.25 * atr))
     bal = _mean(list(bparts.values()))
+    # breakout / breakdown behaviour Bk ∈ [0, 1]: closes accepted beyond yesterday's range or the opening range —
+    # the share of the last 3 closed 5-minute closes beyond the nearer of them (either side)
+    bk = None
+    if len(b5) > or_bars + 1:
+        ohi = max(float(b["h"]) for b in b5[:or_bars])
+        olo = min(float(b["l"]) for b in b5[:or_bars])
+        phi, plo = _f(ctx.get("prev_high")), _f(ctx.get("prev_low"))
+        up_lvl = ohi if phi is None else min(ohi, phi) if c5[-1] > phi else ohi
+        dn_lvl = olo if plo is None else max(olo, plo) if c5[-1] < plo else olo
+        last3 = c5[-3:]
+        bk = max(sum(1 for x in last3 if x > up_lvl), sum(1 for x in last3 if x < dn_lvl)) / len(last3)
+    parts["breakout"] = bk
     comps = [x for x in (dir_report.get("components") or {}).values() if x is not None]
     u = None if not comps else 1 - abs(sum(math.copysign(1, x) if x else 0 for x in comps) / len(comps))
     present = [x for x in (d, t, v, bal, u) if x is not None]
     parts.update(trend=tparts, volatility=vparts, balance=bparts)
     sub = [*tparts.values(), *vparts.values(), *bparts.values()]
     cov = (sum(1 for x in sub if x is not None) / len(sub)) * (len(present) / 5)
-    return {"D": d, "T": t, "V": v, "B": bal, "U": u, "parts": parts, "coverage": round(cov, 2)}
+    return {"D": d, "T": t, "V": v, "B": bal, "U": u, "Bk": bk, "parts": parts, "coverage": round(cov, 2)}
 
 
 def regime_probs(x: Mapping[str, Any]) -> dict[str, float]:
     d, t, v, b, u = (x.get(k) for k in ("D", "T", "V", "B", "U"))
+    bk = float(x.get("Bk") or 0.0)
     d, t, v, b, u = (d or 0.0), (t or 0.0), (v or 0.0), (b or 0.0), (u if u is not None else 0.5)
     lg = {"STRONG_BULL": 4 * t * max(d, 0) * (1 - 0.5 * b), "STRONG_BEAR": 4 * t * max(-d, 0) * (1 - 0.5 * b),
-          "RANGE": 3 * b * (1 - t), "VOL_EXPANSION": 3 * max(v, 0), "COMPRESSION": 3 * max(-v, 0) * (1 - t),
+          "RANGE": 3 * b * (1 - t) * (1 - 0.5 * bk), "VOL_EXPANSION": 3 * max(v, 0) + 1.5 * bk * (1 - b),
+          "COMPRESSION": 3 * max(-v, 0) * (1 - t) * (1 - bk),
           "TRANSITION": 1 + 1.5 * u}  # fmt: skip
     mx = max(lg.values())
     ex = {k: math.exp(val - mx) for k, val in lg.items()}
@@ -211,7 +227,7 @@ class RegimeClassifier:
             "volatility_state": "UNKNOWN" if vv is None else "EXPANDING" if vv >= 0.3 else
             "COMPRESSED" if vv <= -0.3 else "NORMAL",
             "trend_strength": None if x.get("T") is None else round(float(x["T"]), 3),
-            "inputs": {k: None if x.get(k) is None else round(float(x[k]), 3) for k in ("D", "T", "V", "B", "U")},
+            "inputs": {k: None if x.get(k) is None else round(float(x[k]), 3) for k in ("D", "T", "V", "B", "U", "Bk")},
             "parts": x["parts"], "coverage": cov,
             "data_quality": "HIGH" if cov >= 0.75 else "MEDIUM" if cov >= 0.5 else "LOW",
             "pending": None if self.pending is None else {"regime": self.pending[0], "bars": self.pending[1]},

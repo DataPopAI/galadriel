@@ -45,7 +45,6 @@ from agents.facts import desk_facts
 from agents.memory_ctx import MemoryStore
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
-from agents.perf import strategy_stats
 from agents.plans import trade_plans
 from agents.protocol import make_snapshot
 from agents.regime import RegimeClassifier
@@ -64,20 +63,11 @@ from engine.risk.regime import regime_size_mult
 from engine.strat.arbitration import market_read
 from engine.strat.dtme import load_config_rows, merge_config
 
-__all__ = ["Orchestrator", "load_selection_config", "regime6"]
+__all__ = ["Orchestrator", "load_selection_config"]
 
 PERF_COLS = ("n", "win_rate", "expectancy_r", "shrunk_r", "profit_factor", "max_dd_r", "avg_r", "recent_r", "costs",
              "slippage", "status")  # fmt: skip
 ORB_RANGE_BARS = 3  # owner 2026-12-12 16:13: the opening range is the first 15-minute candle (3 five-minute bars)
-_REGIME6 = {"IMBALANCE_UP": "STRONG_BULL", "IMBALANCE_DOWN": "STRONG_BEAR", "BALANCE": "RANGE"}
-
-
-def regime6(item: Mapping[str, Any]) -> str:
-    """A closed trade's regime in the six-regime scheme: its own label when recorded, else the auction-state regime
-    it was taken in (IMBALANCE_UP / DOWN → STRONG_BULL / BEAR, BALANCE → RANGE, the rest → TRANSITION)."""
-    if item.get("regime6"):
-        return str(item["regime6"])
-    return _REGIME6.get(str(item.get("regime") or ""), "TRANSITION")
 
 
 def load_selection_config(dsn: str | None) -> dict[str, Any]:
@@ -330,6 +320,22 @@ class Orchestrator:
             "trade_plans": [_slim_plan(p) for p in plans],
             "sr_zones": view.get("sr_zones") or view.get("key_levels"),
             "market_bias": self.bias.state,
+            # the deterministic selection engine's ranking (agents/selection.py): to explain, not to re-vote
+            "selection_engine": {
+                k: self.selection.get(k)
+                for k in (
+                    "result",
+                    "no_trade_reason",
+                    "regime",
+                    "regime_probabilities",
+                    "direction",
+                    "direction_score",
+                    "selected",
+                    "clusters",
+                )
+            }
+            if self.selection
+            else None,
         }
         setup = self.strategies.run(now, snap, payload, plans)
         self.setup = setup
@@ -450,7 +456,7 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view),
+            regime_size_mult(view) * self._allocation(dec),
         )
         self.risk = risk
         if risk["verdict"] != "APPROVE" or qce is None or qpe is None:
@@ -553,7 +559,7 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view),
+            regime_size_mult(view) * self._allocation(dec),
         )
         self.risk = risk
         if risk["verdict"] != "APPROVE" or q is None:
@@ -586,24 +592,29 @@ class Orchestrator:
         self.status = "EXECUTED" if pos is not None else "EXECUTION_" + order.status
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
+    def _allocation(self, dec: Mapping[str, Any]) -> float:
+        """The selection engine's risk fraction (≤ 1, a multiplier on the existing risk limit) — only when it runs
+        ACTIVE and the decision is its selected strategy; 1 otherwise (SHADOW changes nothing)."""
+        if str(self.sel_cfg.get("mode")).upper() != "ACTIVE":
+            return 1.0
+        sel = self.selection.get("selected") or {}
+        al = self.selection.get("allocation") or {}
+        if sel.get("strategy") != dec.get("strategy") or al.get("risk_fraction") is None:
+            return 1.0
+        return max(0.0, min(1.0, float(al["risk_fraction"])))
+
     def _load_selection(self, now: dt.datetime) -> None:
         """Daily: the compatibility matrix and selection config from the database (else the code defaults), and
         the strategy × regime performance from every closed trade before today (no look-ahead)."""
         dsn = os.environ.get("ENGINE_DSN")
         self.compat = load_matrix(dsn)
         self.sel_cfg = {**DEFAULT_CONFIG, **load_selection_config(dsn)}
-        try:
-            from engine.strat.learned import training_items  # noqa: PLC0415
-
-            items = [{**it, "regime6": regime6(it)} for it in training_items()]
-            self.perf_stats = strategy_stats(items, now.date())
-            if self.store is not None:
-                for cell, st in self.perf_stats.items():
-                    self.store.put("strategy_performance", {"asof": now.date().isoformat(), "cell": cell,
-                                                            **{k: st.get(k) for k in PERF_COLS}}, now)  # fmt: skip
-        except Exception:
-            log.exception("strategy performance load failed; performance is MISSING in the ranking")
-            self.perf_stats = {}
+        self.memory.preload(now.date(), force=True)
+        self.perf_stats = self.memory.perf  # the Memory store supplies performance to the ranking engine
+        if self.store is not None:
+            for cell, st in self.perf_stats.items():
+                self.store.put("strategy_performance", {"asof": now.date().isoformat(), "cell": cell,
+                                                        **{k: st.get(k) for k in PERF_COLS}}, now)  # fmt: skip
 
     def _select(  # noqa: PLR0917
         self,
@@ -627,8 +638,10 @@ class Orchestrator:
             if block:
                 veto = f"risk / session restriction: {block}"
         try:
+            self.perf_stats = self.memory.perf or self.perf_stats
+            mem = self.memory.strategy_evidence([str(p.get("strategy")) for p in plans if p.get("strategy")])
             self.selection = select(plans, self.regime, self.compat, self.perf_stats, self.reports, view, now,
-                                    veto, self.sel_cfg)  # fmt: skip
+                                    veto, self.sel_cfg, memory=mem)  # fmt: skip
         except Exception:
             log.exception("strategy selection failed")
             self.selection = {"result": "ERROR"}
