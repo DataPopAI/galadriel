@@ -61,6 +61,14 @@ def at(series: list[tuple[float, Any, Any, Any]], t: float) -> tuple[float, Any,
     return series[i] if i >= 0 and t - series[i][0] <= 60 else None
 
 
+def near(series: list[tuple[float, Any, Any, Any]], t: float, idx: int, win: float = 2.0) -> list[float]:
+    """Every value of column ``idx`` (2 bid, 3 ask) in force within ±``win`` s of ``t``: Fyers stamps exchange time in
+    whole seconds and the booking second can sit either side of the quote's stamp."""
+    xs = [x[0] for x in series]
+    lo, hi = bisect.bisect_right(xs, t - win) - 1, bisect.bisect_right(xs, t + win)
+    return [float(x[idx]) for x in series[max(lo, 0) : hi] if x[idx] is not None]
+
+
 def minute(series: list[tuple[float, Any, Any, Any]], t: float) -> dict[str, float] | None:
     m0 = t - t % 60
     px = [x[1] for x in series if m0 <= x[0] < m0 + 60 and x[1] is not None]
@@ -89,8 +97,14 @@ def check(day: str) -> dict[str, Any]:
                                                      "stop_premium", "target_premium", "status")}  # fmt: skip
         te = ts_epoch(o.get("entry_ts") or o.get("ts"))
         tx = ts_epoch(o.get("exit_ts"))
-        for name, t, px, side in (("entry", te, o.get("entry_premium"), "ask"), ("exit", tx, o.get("exit_premium"),
-                                                                                  "bid")):  # fmt: skip
+        legs = [lg for lg in o.get("legs") or [] if lg.get("ts") and lg.get("exit_premium") is not None]
+        checks = [("entry", te, o.get("entry_premium"), "ask")]
+        if len(legs) > 1:  # the booked exit is the lot-weighted average: check every leg at its own time
+            checks += [(f"exit_leg{i + 1}", ts_epoch(lg["ts"]), lg["exit_premium"], "bid") for i, lg in enumerate(legs)]
+        else:
+            checks.append(("exit", tx, o.get("exit_premium"), "bid"))
+        row["max_abs_delta"] = 0.0
+        for name, t, px, side in checks:
             if t is None or px is None:
                 continue
             qq, mm = at(s, t), minute(s, t)
@@ -100,7 +114,11 @@ def check(day: str) -> dict[str, Any]:
                 flags.append(f"NO_QUOTE_{name.upper()}")
                 continue
             ref = qq[3] if side == "ask" else qq[2]
-            if ref and abs(float(px) - ref) > TOL * ref:
+            window = near(s, t, 3 if side == "ask" else 2)
+            best = min(window, key=lambda v: abs(float(px) - v), default=ref)
+            if best is not None:
+                row["max_abs_delta"] = max(row["max_abs_delta"], round(abs(float(px) - best), 2))
+            if ref and best is not None and abs(float(px) - best) > TOL * best:
                 flags.append(f"{name.upper()}_NOT_AT_{side.upper()} (booked {px}, {side} {ref}, ltp {qq[1]})")
             spread = (qq[3] or 0) - (qq[2] or 0)
             if mm and not (mm["low"] - spread - 0.05 <= float(px) <= mm["high"] + spread + 0.05):
@@ -122,8 +140,21 @@ def main() -> int:
         print(json.dumps(rep, indent=1, default=str))
         return 0
     for d in rep:
-        print(d["day"], "trades", d["trades"], "flagged", d["flagged"])
+        print(
+            d["day"],
+            "trades",
+            d["trades"],
+            "flagged",
+            d["flagged"],
+            "max |booked - quote| ₹",
+            max((r["max_abs_delta"] for r in d["detail"]), default=0),
+        )
         for r in d["detail"]:
+            if "--flagged" in sys.argv:
+                if r["flags"]:
+                    print(f"{r['source']} {str(r['strategy'])[:12]} {str(r['symbol'])[-9:]} {r['status']}: "
+                          + "; ".join(r["flags"]))  # fmt: skip
+                continue
             e, x = r.get("entry_quote") or {}, r.get("exit_quote") or {}
             print(
                 f"{r['source']} {str(r['strategy'])[:14]} {r['symbol']} exp {r['expiry']} "
