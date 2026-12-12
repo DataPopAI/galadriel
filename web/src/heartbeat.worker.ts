@@ -8,7 +8,11 @@ const EVERY_MS = 10_000;
 
 async function beat(): Promise<void> {
   try {
-    await fetch("/api/heartbeat", { method: "POST", credentials: "same-origin", keepalive: true });
+    await fetch("/api/heartbeat", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+    });
   } catch {
     // a missed beat is visible to the engine as absence; nothing to do here
   }

@@ -504,3 +504,39 @@ def test_straddle_journal_lands_in_the_database(db: psycopg.Connection, tmp_path
         "STRADDLE",
         "CLOSED",
     )
+
+
+def test_journal_backfill_puts_the_agents_old_paper_trades_in_the_journal(
+    db: psycopg.Connection, tmp_path: Path
+) -> None:
+    """Owner 2026-12-12 09:51: the agents' PAPER trades before the journal wiring reach trade_log / trade_events
+    (the Journal page's source), with partial exits, once only."""
+    import json as _json
+
+    from gateway.pages import journal
+    from tools.journal_backfill import backfill
+
+    assert DSN
+    rows = [
+        {"ts": "2026-12-08T10:05:00+05:30", "event": "FILL_BUY", "mode": "PAPER", "symbol": "NSE:NIFTY26D0825800CE",
+         "side": "CE", "strike": 25800, "lots": 4, "units": 260, "entry": 120.0, "stop": 100.0, "target": 160.0,
+         "opened": "2026-12-08T10:05:00+05:30", "strategy": "sweep_reversal", "thesis": "bids defend 25780"},
+        {"ts": "2026-12-08T10:20:00+05:30", "event": "FILL_SELL_PART", "lots": 2, "entry": 120.0, "exit": 150.0,
+         "pnl": 3800.0, "costs": 100.0, "reason": "FIRST_TARGET", "closed": "2026-12-08T10:20:00+05:30"},
+        {"ts": "2026-12-08T10:41:00+05:30", "event": "FILL_SELL", "lots": 2, "entry": 120.0, "exit": 141.0,
+         "pnl": 2630.0, "costs": 100.0, "reason": "TRAIL", "closed": "2026-12-08T10:41:00+05:30"},
+    ]  # fmt: skip
+    p = tmp_path / "agents_journal.jsonl"
+    p.write_text("\n".join(_json.dumps(r) for r in rows) + "\n")
+    res = backfill(DSN, p, tmp_path / "wal", "0" * 64)
+    assert res["failed"] == {}, res
+    assert len(res["written"]) == 1
+    body = journal(db, {"mode": "PAPER", "from": "2026-12-08", "to": "2026-12-08"})
+    t = next(x for x in body["trades"] if x["trade_id"] == res["written"][0]["trade_id"])
+    assert t["lots"] == 4
+    assert t["net_pnl"] == 6430.0
+    assert t["exit_trigger"] == "TRAIL"
+    assert t["expiry"] == "2026-12-08"
+    assert [e["event"] for e in t["events"]] == ["ENTRY", "STOP_SET", "SCALE_OUT", "EXIT"]
+    again = backfill(DSN, p, tmp_path / "wal2", "0" * 64)
+    assert again["written"] == []  # idempotent

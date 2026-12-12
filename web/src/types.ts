@@ -82,7 +82,8 @@ export interface DeskData {
 
 /** Market-data health (gateway `data_status`): the live view's status, lag, each desk's check, Refresh. */
 export interface DataStatus {
-  readonly status: "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
+  readonly status:
+    "PRE_OPEN" | "WAITING" | "LIVE" | "CATCHING_UP" | "STALLED" | "CLOSED";
   readonly phase: "PRE_OPEN" | "OPEN" | "CLOSED";
   readonly lag_sec: number | null;
   readonly backlog_sec: number | null;

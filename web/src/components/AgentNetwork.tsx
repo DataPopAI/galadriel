@@ -7,29 +7,37 @@ import type { DeskHealth } from "../types";
  * block, over the moving point mesh (motion tied to the readiness rung).
  */
 
-// The AI agent layer as it runs (AI_AGENTS_SPEC; owner 2026-12-07): five desk agents brief independently and
-// each feeds the Execution agent directly; Execution decides and the Risk code checks and enforces. The IT
-// desk is the system-health ring only (no agent), so it has no edge.
-// desks on an arc centred on Execution, so every desk → Execution line is radial and none passes behind
-// another desk's circle
-const NODES: readonly { id: string; x: number; y: number }[] = [
-  { id: "Orderbook", x: 0.27, y: 0.28 },
-  { id: "Indicators", x: 0.17, y: 0.42 },
-  { id: "Options", x: 0.13, y: 0.58 },
-  { id: "Strategies", x: 0.17, y: 0.74 },
-  { id: "Memory", x: 0.27, y: 0.88 },
-  { id: "Execution", x: 0.6, y: 0.58 },
-  { id: "Risk", x: 0.86, y: 0.58 },
-  { id: "IT", x: 0.86, y: 0.86 },
+// The coordinated system as it runs (owner brief 2026-12-12; docs/ORCHESTRATOR.md): the three specialists
+// (Orderbook, Indicators, Options) report on ONE market snapshot to the Strategies agent and to the central
+// Decision engine; Memory gives context (no vote) to both; Strategies proposes the setup; the Decision engine
+// (code) decides; Risk approval (code) checks every entry; Execution (PAPER broker) fills; the position
+// Supervisor with the trade-management engine manages and exits through Execution. IT = system health only.
+const NODES: readonly { id: string; label: string; x: number; y: number }[] = [
+  { id: "Orderbook", label: "Orderbook", x: 0.1, y: 0.3 },
+  { id: "Indicators", label: "Indicators", x: 0.1, y: 0.56 },
+  { id: "Options", label: "Options", x: 0.1, y: 0.82 },
+  { id: "Memory", label: "Memory", x: 0.4, y: 0.24 },
+  { id: "Strategies", label: "Strategies", x: 0.4, y: 0.87 },
+  { id: "Decision", label: "Decision", x: 0.6, y: 0.56 },
+  { id: "Risk", label: "Risk", x: 0.8, y: 0.3 },
+  { id: "Execution", label: "Execution", x: 0.9, y: 0.62 },
+  { id: "Supervisor", label: "Supervisor", x: 0.72, y: 0.88 },
+  { id: "IT", label: "IT", x: 0.93, y: 0.13 },
 ];
 
 const EDGES: readonly [string, string][] = [
-  ["Orderbook", "Execution"],
-  ["Indicators", "Execution"],
-  ["Options", "Execution"],
-  ["Strategies", "Execution"],
-  ["Memory", "Execution"],
-  ["Execution", "Risk"],
+  ["Orderbook", "Decision"],
+  ["Indicators", "Decision"],
+  ["Options", "Decision"],
+  ["Orderbook", "Strategies"],
+  ["Indicators", "Strategies"],
+  ["Options", "Strategies"],
+  ["Memory", "Strategies"],
+  ["Memory", "Decision"],
+  ["Strategies", "Decision"],
+  ["Decision", "Risk"],
+  ["Risk", "Execution"],
+  ["Execution", "Supervisor"],
 ];
 
 /** Owner request 2026-12-02: green blinks while the session is live and the desks are working
@@ -68,7 +76,7 @@ export function AgentNetwork({
     NODES.find((n) => n.id === id) ?? { x: 0, y: 0 };
   return (
     <div className="agents">
-      <h3 className="agents-title">AI Agents</h3>
+      <h3 className="agents-title">AI Agents · coordinated system</h3>
       <canvas ref={canvas} className="mesh" />
       <svg className="graph" viewBox="0 0 100 100" preserveAspectRatio="none">
         {EDGES.map(([a, b]) => (
@@ -90,7 +98,7 @@ export function AgentNetwork({
             top: `${String(n.y * 100)}%`,
           }}
         >
-          <span>{n.id}</span>
+          <span>{n.label}</span>
         </div>
       ))}
     </div>

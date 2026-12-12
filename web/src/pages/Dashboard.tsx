@@ -1,6 +1,10 @@
 import type { DeskHealth, Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
-import { AgentsPanel } from "../components/AgentsPanel";
+import {
+  PositionCard,
+  TradingSystemPanel,
+  useAgents,
+} from "../components/TradingSystem";
 import { useEffect, useRef, useState } from "react";
 import { EodLadder } from "../eod/EodLadder";
 import { EodChart } from "../eod/EodChart";
@@ -195,17 +199,6 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
           {num(p.vah, 0)}
         </div>
       ))}
-      <div>
-        Major S/R:{" "}
-        {(eod?.sr ?? []).length === 0
-          ? "—"
-          : (eod?.sr ?? [])
-              .map(
-                (z) =>
-                  `${z.role === "RESISTANCE" ? "R" : "S"} ${num(z.price, 0)} (×${String(z.touches)})`,
-              )
-              .join(" · ")}
-      </div>
       {eod?.ind_live ? (
         <>
           <div>
@@ -229,14 +222,6 @@ function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
           </div>
         </>
       ) : null}
-      <div>
-        Naked POCs:{" "}
-        {(eod?.naked_pocs ?? []).length === 0
-          ? "none"
-          : (eod?.naked_pocs ?? [])
-              .map((n) => `${num(n.price, 0)} (${n.origin})`)
-              .join(" · ")}
-      </div>
     </div>
   );
 }
@@ -285,36 +270,6 @@ function dataRings(
   return out;
 }
 
-/** The six confluence zones (owner brief 2026-12-12): 3 resistances above, 3 supports below the price. */
-function SrZones({ eod }: { eod: Eod | null }): React.JSX.Element | null {
-  const zs = eod?.sr_zones ?? [];
-  if (zs.length === 0) return null;
-  const res = zs.filter((z) => z.role === "RESISTANCE").sort((a, b) => a.rank - b.rank);
-  const sup = zs.filter((z) => z.role === "SUPPORT").sort((a, b) => a.rank - b.rank);
-  const row = (z: (typeof zs)[number]): string =>
-    `${z.label ?? ""}: ${z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })} · ${z.strength ?? ""} confluence${z.confirmation && z.confirmation.state !== "UNTESTED" ? ` · ${z.confirmation.state}` : ""}`;
-  return (
-    <div className="sr-zones">
-      <div>
-        <b>RESISTANCE</b>
-        {res.map((z) => (
-          <div key={`r${String(z.rank)}`} className="res" title={z.sources.join(", ")}>
-            {row(z)}
-          </div>
-        ))}
-      </div>
-      <div>
-        <b>SUPPORT</b>
-        {sup.map((z) => (
-          <div key={`s${String(z.rank)}`} className="sup" title={z.sources.join(", ")}>
-            {row(z)}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export function Dashboard({
   frame,
   eod,
@@ -325,6 +280,7 @@ export function Dashboard({
   eodError: string | null;
 }): React.JSX.Element {
   const eng = frame?.engine ?? null;
+  const agents = useAgents();
   const stats = eng?.stats ?? liveStats(eod) ?? eodStats(eod);
   const live = eod?.orderbook !== undefined;
   const pos = eng?.positions ?? [];
@@ -388,37 +344,9 @@ export function Dashboard({
           )}
         </div>
         <div className="right-col">
-          <div className="card position">
-            {pos.length === 0 && !eng && frame?.agents ? (
-              // owner 2026-12-07: the AI agents trade (paper); the legacy code engine is not running, so the
-              // card shows the agents' own position and status instead of "engine not running"
-              <div>
-                {frame.agents.position ? (
-                  <>
-                    <b>{frame.agents.mode}</b> · {frame.agents.position}
-                  </>
-                ) : (
-                  <>
-                    Flat — AI agents {frame.agents.rung.toLowerCase()}
-                    {frame.agents.decision
-                      ? ` · last: ${frame.agents.decision}`
-                      : ""}
-                  </>
-                )}
-                <br />
-                Trades today {frame.agents.trades_today}
-              </div>
-            ) : pos.length === 0 ? (
-              <div>
-                Flat
-                {eng?.blocking
-                  ? ` — ${eng.blocking}`
-                  : eng
-                    ? ""
-                    : " — agents status unavailable"}
-              </div>
-            ) : (
-              pos.map((p) => (
+          {eng && pos.length > 0 ? (
+            <div className="card position">
+              {pos.map((p) => (
                 <div key={p.group_id ?? p.symbol}>
                   <b>{p.mode}</b> · BUY {p.symbol} ×{p.lots} · entry ₹
                   {fmt(p.entry)} · now ₹{fmt(p.mark)} · {fmt(p.open_r)}R
@@ -426,29 +354,18 @@ export function Dashboard({
                   Stop {fmt(p.stop_underlying)} (₹{fmt(p.stop_premium)}) ·{" "}
                   {p.strategy_id}
                 </div>
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <PositionCard ag={agents.ag} />
+          )}
           <div className="card ladder">
             <DeskFail frame={frame} desk="orderbook" />
             {eod?.orderbook ? (
               <OrderbookLadder eod={eod} />
             ) : (
               <div className="eod-side">
-                <b>Session {eod?.session?.date ?? "—"}</b>
-                <div>
-                  VWAP {num(eod?.indicators?.vwap)} · σ{" "}
-                  {num(eod?.indicators?.vwap_stddev)}
-                </div>
-                <div>
-                  High {num(eod?.indicators?.high)} · Low{" "}
-                  {num(eod?.indicators?.low)} · Close{" "}
-                  {num(eod?.indicators?.close)}
-                </div>
-                <div>
-                  Volume {num(eod?.indicators?.total_volume, 0)} · tier{" "}
-                  {eod?.indicators?.tier ?? "—"}
-                </div>
+                {/* the session's numbers are on the session card below; here only the archived ladder */}
                 <EodLadder eod={eod} />
               </div>
             )}
@@ -483,12 +400,29 @@ export function Dashboard({
         <div className="card network">
           <AgentNetwork
             rung={eng?.rung ?? frame?.agents?.rung ?? "STOPPED"}
-            desks={eng?.desks ?? dataRings(frame)}
+            desks={
+              eng?.desks ?? {
+                ...dataRings(frame),
+                ...(agents.ag?.orchestrator
+                  ? {
+                      Supervisor: {
+                        status: agents.ag.orchestrator.supervisor_error
+                          ? "FAULT"
+                          : "OK",
+                      },
+                    }
+                  : {}),
+              }
+            }
           />
         </div>
         <div className="card ag-card">
-          <SrZones eod={eod} />
-          <AgentsPanel data={frame?.data ?? null} />
+          <TradingSystemPanel
+            eod={eod}
+            ag={agents.ag}
+            stale={agents.stale}
+            data={frame?.data ?? null}
+          />
         </div>
       </div>
     </div>

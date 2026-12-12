@@ -4,18 +4,17 @@ import type { Frame } from "./types";
 import { TopBar } from "./components/TopBar";
 import { CriticalBanner } from "./components/CriticalBanner";
 import { Dashboard } from "./pages/Dashboard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthPage } from "./pages/AuthPage";
 import { ItDeskPage } from "./pages/ItDeskPage";
 import { OptionsEod } from "./pages/EodPages";
 import { JournalPage } from "./pages/JournalPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { SystemPage } from "./pages/SystemPage";
 import { useEod } from "./eod/useEod";
 
-/** UI_SPEC §0: seven pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
+/** UI_SPEC §0: six pages, left navigation, top bar, critical banner on every page, heartbeat from the shell. */
 const PAGES = [
   { path: "/", label: "Dashboard", icon: "◧" },
-  { path: "/system", label: "Trading System", icon: "⎔" },
   { path: "/options", label: "Options", icon: "⛓" },
   { path: "/journal", label: "Trading Journal", icon: "☰" },
   { path: "/auth", label: "Authentication", icon: "⚿" },
@@ -112,8 +111,8 @@ export function App(): React.JSX.Element {
     case "/options":
       page = <OptionsEod eod={eod} error={eodError} />;
       break;
-    case "/system":
-      page = <SystemPage eod={eod} />;
+    case "/system": // merged into the dashboard (owner 2026-12-12 09:51)
+      page = null;
       break;
     case "/journal":
       page = <JournalPage />;
@@ -172,9 +171,17 @@ export function App(): React.JSX.Element {
         {/* the dashboard stays mounted on every tab (owner 2026-12-06): its chart keeps zoom, timeframe,
             layers and drawings instead of resetting when the owner browses elsewhere */}
         <section className="page" hidden={page !== null}>
-          <Dashboard frame={frame} eod={eod} eodError={eodError} />
+          <ErrorBoundary name="The dashboard">
+            <Dashboard frame={frame} eod={eod} eodError={eodError} />
+          </ErrorBoundary>
         </section>
-        {page !== null ? <section className="page">{page}</section> : null}
+        {page !== null ? (
+          <section className="page">
+            <ErrorBoundary key={path} name="This page">
+              {page}
+            </ErrorBoundary>
+          </section>
+        ) : null}
       </main>
     </div>
   );

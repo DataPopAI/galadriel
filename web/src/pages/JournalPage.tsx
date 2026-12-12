@@ -138,7 +138,17 @@ function SummaryCard({
 }
 
 export function JournalPage(): React.JSX.Element {
-  const [tab, setTab] = useState<"LIVE" | "PAPER" | "ALL">("LIVE");
+  // PAPER-only fund: open on ALL (a LIVE-first tab looked empty — owner 2026-12-12 09:51)
+  const [tab, setTab] = useState<"LIVE" | "PAPER" | "ALL">("ALL");
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setTick((n) => n + 1);
+    }, 15_000); // new fills appear without a reload
+    return () => {
+      window.clearInterval(id);
+    };
+  }, []);
   const [f, setF] = useState<Record<string, string>>({});
   const [data, setData] = useState<Journal | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -168,7 +178,7 @@ export function JournalPage(): React.JSX.Element {
     return () => {
       dead = true;
     };
-  }, [tab, f]);
+  }, [tab, f, tick]);
   const g = data?.goal;
   return (
     <div className="card padded">

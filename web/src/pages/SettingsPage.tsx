@@ -174,6 +174,10 @@ export function SettingsPage(): React.JSX.Element {
   }, []);
   useEffect(() => {
     load();
+    const id = window.setInterval(load, 15_000); // risk state and proposals stay current
+    return () => {
+      window.clearInterval(id);
+    };
   }, [load]);
   const ask = (label: string, run: () => Promise<string>): void => {
     setPending({ label, run });

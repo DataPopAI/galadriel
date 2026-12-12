@@ -22,7 +22,10 @@ export function useFrame(): { frame: Frame | null; connected: boolean } {
     let closed = false;
     const fetchState = async (): Promise<void> => {
       try {
-        const r = await fetch("/api/state", { cache: "no-store", credentials: "same-origin" });
+        const r = await fetch("/api/state", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
         if (r.status === 401) {
           location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
           return;

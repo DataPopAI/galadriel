@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Eod, KeyLevel } from "../eod/useEod";
+import type { DataStatus } from "../types";
+import { ModeSwitch } from "./ModeSwitch";
 
 /**
  * The coordinated trading system (owner 2026-12-12): every step of the latest architecture on one page —
@@ -123,6 +125,13 @@ interface Orch {
   cycles_today?: number;
 }
 interface AgentsView {
+  configured?: boolean;
+  spend?: {
+    spent_day: number;
+    spent_month: number;
+    daily_budget: number;
+    monthly_budget: number;
+  };
   ts: string;
   armed: boolean;
   rung: string;
@@ -223,12 +232,19 @@ function Card({
 function Report({
   name,
   r,
+  failed,
 }: {
   name: string;
   r: Obj | undefined;
+  failed: string | null;
 }): React.JSX.Element {
   return (
     <Card title={name}>
+      {failed ? (
+        <div className="data-failed-msg">
+          DATA UPDATE FAILED <span>· {failed}</span>
+        </div>
+      ) : null}
       {r ? (
         <>
           <div>
@@ -350,22 +366,104 @@ function Zones({ zones }: { zones: readonly KeyLevel[] }): React.JSX.Element {
   );
 }
 
-export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
-  const ag =
-    (usePoll("/api/agents", 3000) as { agents: AgentsView | null } | null)
-      ?.agents ?? null;
+/** One poll of /api/agents shared by the dashboard's position card and the trading-system panel. */
+export function useAgents(): { ag: AgentsView | null; stale: boolean } {
+  const body = usePoll("/api/agents", 3000) as {
+    agents: AgentsView | null;
+    stale?: boolean;
+  } | null;
+  return { ag: body?.agents ?? null, stale: body?.stale ?? true };
+}
+
+/** Each desk's own input check (owner 2026-12-04), shown on its card whatever START / STOP says. */
+function dataFailed(data: DataStatus | null, desk: string): string | null {
+  const h = data?.desks[desk];
+  if (!h || h.ok || data.phase !== "OPEN") return null;
+  return h.reason || "input not updating";
+}
+
+/** The one position card (dashboard, right column): the supervisor's plan and the trade-management engine. */
+export function PositionCard({
+  ag,
+}: {
+  ag: AgentsView | null;
+}): React.JSX.Element {
+  const pm = ag?.orchestrator?.position_management;
+  return (
+    <div className="card position sys-card">
+      <h3>Position · supervisor &amp; trade-management engine</h3>
+      {pm ? (
+        <>
+          <div>
+            <b>{s(pm.position)}</b> · thesis <b>{s(pm.thesis)}</b> · action{" "}
+            <b>{s(pm.action)}</b> · exit condition <b>{s(pm.exit_condition)}</b>
+          </div>
+          <div className="muted">
+            entry {s(pm.entry)} · mark {s(pm.mark)} ·{" "}
+            <span
+              className={cls((pm.unrealized as number) >= 0 ? "LONG" : "SHORT")}
+            >
+              {inr(pm.unrealized)}
+            </span>{" "}
+            · {s(pm.state)}
+          </div>
+          {pm.structure ? (
+            <div>
+              stop {s(pm.stop_premium)} · target {s(pm.target_premium)} ·
+              breakeven {s(pm.breakeven)} · legs{" "}
+              {(Array.isArray(pm.legs) ? (pm.legs as Obj[]) : [])
+                .map((l) => `${s(l.side)} ${s(l.entry)}×${s(l.units)}`)
+                .join(" + ")}{" "}
+              · capital split {s(pm.capital_split)}
+            </div>
+          ) : (
+            <div>
+              index stop {s(pm.stop_fut)} (initial {s(pm.stop_fut0)})
+              {pm.breakeven ? " · breakeven" : ""} · T1 {s(pm.t1_fut)}
+              {pm.t1_done ? " ✓" : ""} · T2 {s(pm.t2_fut)}
+              {pm.trail_k ? ` · trail ${s(pm.trail_k)}×ATR` : ""} · MAE{" "}
+              {s(pm.mae_pts)} / MFE {s(pm.mfe_pts)} pts
+            </div>
+          )}
+          {pm.dtme ? <DtmeBlock d={pm.dtme as Obj} /> : null}
+        </>
+      ) : (
+        <div className="muted">flat</div>
+      )}
+    </div>
+  );
+}
+
+export function TradingSystemPanel({
+  eod,
+  ag,
+  stale,
+  data,
+}: {
+  eod: Eod | null;
+  ag: AgentsView | null;
+  stale: boolean;
+  data: DataStatus | null;
+}): React.JSX.Element {
   const rp =
     (usePoll("/api/replays", 60000) as { replays: Replay[] } | null)?.replays ??
     [];
   const o = ag?.orchestrator;
-  const pm = o?.position_management;
   const dec = o?.decision;
   const st = o?.strategies;
   const fb = o?.buildup?.futures;
   const cb = o?.buildup?.chain;
   return (
-    <div className="sys">
+    <div className="sys sys-embedded">
       <div className="sys-head card">
+        <b>Trading system</b> <ModeSwitch /> ·{" "}
+        {ag && !ag.configured ? (
+          <span className="neg">AI API key missing · </span>
+        ) : null}
+        {stale && ag ? <span className="neg">stale · </span> : null}
+        {ag?.spend
+          ? `AI $${ag.spend.spent_day.toFixed(2)}/${ag.spend.daily_budget.toFixed(0)} today, $${ag.spend.spent_month.toFixed(2)}/${ag.spend.monthly_budget.toFixed(0)} month · `
+          : ""}
         Market bias{" "}
         <b className={cls(o?.market_bias)}>{o?.market_bias ?? "—"}</b> ·
         Decision status <b>{o?.decision_status ?? "—"}</b> · Trading{" "}
@@ -385,9 +483,21 @@ export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
         </div>
       </div>
       <div className="sys-grid">
-        <Report name="Orderbook agent" r={o?.reports.orderbook} />
-        <Report name="Options agent" r={o?.reports.options} />
-        <Report name="Indicators agent" r={o?.reports.indicators} />
+        <Report
+          name="Orderbook agent"
+          r={o?.reports.orderbook}
+          failed={dataFailed(data, "orderbook")}
+        />
+        <Report
+          name="Options agent"
+          r={o?.reports.options}
+          failed={dataFailed(data, "options")}
+        />
+        <Report
+          name="Indicators agent"
+          r={o?.reports.indicators}
+          failed={dataFailed(data, "indicators")}
+        />
         <Card title="Memory agent (context, no vote)">
           <div>
             <b>{o?.memory.status ?? "—"}</b> · {o?.memory.items ?? 0} items ·
@@ -477,49 +587,6 @@ export function SystemPage({ eod }: { eod: Eod | null }): React.JSX.Element {
             journal → Supabase: {s(o?.journal?.flushed)} rows
             {o?.journal?.refused ? `, ${s(o.journal.refused)} refused` : ""}
           </div>
-        </Card>
-        <Card title="Position supervisor · trade-management engine">
-          {pm ? (
-            <>
-              <div>
-                <b>{s(pm.position)}</b> · thesis <b>{s(pm.thesis)}</b> · action{" "}
-                <b>{s(pm.action)}</b> · exit condition{" "}
-                <b>{s(pm.exit_condition)}</b>
-              </div>
-              <div className="muted">
-                entry {s(pm.entry)} · mark {s(pm.mark)} ·{" "}
-                <span
-                  className={cls(
-                    (pm.unrealized as number) >= 0 ? "LONG" : "SHORT",
-                  )}
-                >
-                  {inr(pm.unrealized)}
-                </span>{" "}
-                · {s(pm.state)}
-              </div>
-              {pm.structure ? (
-                <div>
-                  stop {s(pm.stop_premium)} · target {s(pm.target_premium)} ·
-                  breakeven {s(pm.breakeven)} · legs{" "}
-                  {(Array.isArray(pm.legs) ? (pm.legs as Obj[]) : [])
-                    .map((l) => `${s(l.side)} ${s(l.entry)}×${s(l.units)}`)
-                    .join(" + ")}{" "}
-                  · capital split {s(pm.capital_split)}
-                </div>
-              ) : (
-                <div>
-                  index stop {s(pm.stop_fut)} (initial {s(pm.stop_fut0)})
-                  {pm.breakeven ? " · breakeven" : ""} · T1 {s(pm.t1_fut)}
-                  {pm.t1_done ? " ✓" : ""} · T2 {s(pm.t2_fut)}
-                  {pm.trail_k ? ` · trail ${s(pm.trail_k)}×ATR` : ""} · MAE{" "}
-                  {s(pm.mae_pts)} / MFE {s(pm.mfe_pts)} pts
-                </div>
-              )}
-              {pm.dtme ? <DtmeBlock d={pm.dtme as Obj} /> : null}
-            </>
-          ) : (
-            <div className="muted">flat</div>
-          )}
         </Card>
       </div>
       <div className="card sys-card">

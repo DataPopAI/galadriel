@@ -36,7 +36,9 @@ export function ModeSwitch(): React.JSX.Element {
     };
     void load();
     const id = setInterval(() => void load(), 60_000);
-    return () => { clearInterval(id); };
+    return () => {
+      clearInterval(id);
+    };
   }, []);
   const choose = async (mode: "PAPER" | "LIVE"): Promise<void> => {
     const r = await fetch("/api/mode", {
@@ -81,7 +83,12 @@ export function ModeSwitch(): React.JSX.Element {
       {open && msg ? (
         <div className="mode-msg neg">
           {msg}{" "}
-          <button type="button" onClick={() => { setOpen(false); }}>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+            }}
+          >
             ok
           </button>
         </div>

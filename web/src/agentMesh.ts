@@ -74,7 +74,12 @@ export function colourFor(rung: Rung): readonly [number, number, number] {
   return rung === "HARD_HALT" ? [239, 68, 68] : [56, 189, 248];
 }
 
-export function seedPoints(n: number, w: number, h: number, rng: () => number): MeshPoint[] {
+export function seedPoints(
+  n: number,
+  w: number,
+  h: number,
+  rng: () => number,
+): MeshPoint[] {
   const pts: MeshPoint[] = [];
   for (let i = 0; i < n; i++) {
     const a = rng() * Math.PI * 2;
@@ -135,7 +140,10 @@ export function step(
 }
 
 /** Pairs of point indices closer than `dist`, with a link opacity in (0, 1]. */
-export function links(pts: readonly MeshPoint[], dist: number): [number, number, number][] {
+export function links(
+  pts: readonly MeshPoint[],
+  dist: number,
+): [number, number, number][] {
   const out: [number, number, number][] = [];
   const d2 = dist * dist;
   for (let i = 0; i < pts.length; i++) {

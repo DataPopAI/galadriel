@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agents.broker import Order
 from engine.plumbing.clock import IST
 from engine.strat.dtme import (
@@ -379,3 +381,58 @@ def test_supervisor_journals_events_audit_and_the_shadow_comparison(tmp_path: Pa
     assert cmp
     assert cmp[-1]["legacy"]["exits"]
     assert any(r.get("event") == "DTME" and r.get("dtme_event") == "FULL_EXIT_TRIGGERED" for r in rows)
+
+
+# --- the engine is relative, not tied to any price level (owner 2026-12-12 09:51) ----------------------------------
+# The paths above are fixtures only. Here the same market shapes are moved to very different index levels and
+# volatilities (every price → base + (price − 25500) × k, ATR × k): the decisions must not change, because every rule
+# reads prices relative to the position's entry, confirmed swings, ATR and percentages — never a fixed number.
+PRICE_KEYS = {"o", "h", "l", "c", "price", "last_price", "poc", "vah", "val", "value"}
+
+
+def relocate(x: Any, base: float, k: float) -> Any:
+    if isinstance(x, dict):
+        return {key: (base + (v - 25500.0) * k if key in PRICE_KEYS and isinstance(v, (int, float)) and v > 10000
+                      else relocate(v, base, k)) for key, v in x.items()}  # fmt: skip
+    if isinstance(x, list):
+        return [relocate(v, base, k) for v in x]
+    return x
+
+
+LEVELS = [(18000.0, 0.7), (25500.0, 1.0), (34000.0, 1.4), (52000.0, 2.0)]
+
+
+@pytest.mark.parametrize(("base", "k"), LEVELS)
+def test_decisions_are_the_same_at_any_index_level_and_volatility(base: float, k: float) -> None:
+    def p(x: float) -> float:
+        return base + (x - 25500.0) * k
+
+    atr = ATR * k
+    opened = NOW - dt.timedelta(minutes=30)
+    # 1. a breakout with buying: HOLD (continuation)
+    v = relocate(view(UP), base, k)
+    m = new_position_state("CE", p(25540), p(25480), 60 * k, None, 4, "sweep_reversal", 2 * k, 40.0)
+    ds = new_dtme_state(p(25540), v, 110.0)
+    continuation("CE", v, m, ds, CFG, NOW, atr, None, 120.0, v["live"]["price"], 0.5)
+    d = decide(m, ds, CFG, side="CE", fut=v["live"]["price"], bid=120.0, atr=atr, now=NOW, hard_flat=HF, lots=4,
+               opened=opened, view=v)  # fmt: skip
+    assert ds["band"] in ("CONTINUATION", "STRONG_CONTINUATION")
+    assert d.kind in ("HOLD", "PROTECT")
+    # 2. the structural breakdown: CLOSE after hysteresis
+    bv, _, _ = _breakdown()
+    bv = relocate(bv, base, k)
+    bm = new_position_state("CE", p(25530), p(25400), 60 * k, None, 4, "sweep_reversal", 2 * k, 40.0)
+    bds = new_dtme_state(p(25530), bv, 110.0)
+    for _ in range(2):
+        continuation("CE", bv, bm, bds, CFG, NOW, atr, None, 85.0, bv["live"]["price"], 0.5)
+    bd = decide(bm, bds, CFG, side="CE", fut=bv["live"]["price"], bid=85.0, atr=atr, now=NOW, hard_flat=HF, lots=4,
+                opened=opened, view=bv)  # fmt: skip
+    assert bd.kind == "CLOSE"
+    assert bd.reason == "STRUCTURAL_INVALIDATION"
+    # 3. the structural trail sits at the latest higher low − 0.5 ATR, whatever the level
+    tm = new_position_state("CE", p(25500), p(25470), 100 * k, None, 4, "sweep_reversal", 2 * k, 40.0)
+    tm["be_done"], tm["stop_fut"] = True, p(25502)
+    cand, _ = structural_trail("CE", v, tm, CFG, atr, v["live"]["price"], opened)
+    _, lows = confirmed_swings(v["bars"], 3)
+    assert cand is not None
+    assert abs(cand - (lows[-1][1] - 0.5 * atr)) <= 0.05  # within one tick (rounded away from price)
