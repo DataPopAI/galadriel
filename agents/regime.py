@@ -62,7 +62,7 @@ def _mean(xs: Sequence[float | None]) -> float | None:
     return sum(v) / len(v) if v else None
 
 
-def regime_inputs(  # noqa: PLR0917, PLR0912
+def regime_inputs(  # noqa: PLR0917
     ctx: Mapping[str, Any],
     b1: Sequence[Mapping[str, Any]],
     b5: Sequence[Mapping[str, Any]],

@@ -53,19 +53,25 @@ HARD = {
     "ORB_ALREADY_TRADED_TODAY": "risk", "WAITING_FOR_PULLBACK_OR_BREAKOUT": "invalid setup (no trigger)",
     "EXTENDED_FROM_EMA9": "invalid setup (chasing)",
 }  # fmt: skip
-HARD_PREFIX = {"ORB_FAKEOUT_RISK": "strategy invalidation (fakeout checks)",
-               "ORB_DESK_CHECK": "strategy invalidation (desk checks)", "ROUTER": "prohibited by day type"}  # fmt: skip
-SOFT = {"TWO_SIDED_MARKET", "NO_INDEPENDENT_CONFIRMATION", "AGAINST_ONE_SIDED_MARKET", "AGAINST_CONFIRMED_BREAKOUT",
-        "REGIME_BALANCE_NO_CONTINUATION", "REGIME_TREND_DOWN_NO_CE", "REGIME_TREND_UP_NO_PE", "SHADOW_MODE"}  # fmt: skip
+HARD_PREFIX = {
+    "ORB_FAKEOUT_RISK": "strategy invalidation (fakeout checks)",
+    "ORB_DESK_CHECK": "strategy invalidation (desk checks)",
+    "ROUTER": "prohibited by day type",
+}
+SOFT = {
+    "TWO_SIDED_MARKET", "NO_INDEPENDENT_CONFIRMATION", "AGAINST_ONE_SIDED_MARKET", "AGAINST_CONFIRMED_BREAKOUT",
+    "REGIME_BALANCE_NO_CONTINUATION", "REGIME_TREND_DOWN_NO_CE", "REGIME_TREND_UP_NO_PE", "SHADOW_MODE",
+}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "SHADOW",
-    "weights": {"compat": 0.25, "signal": 0.20, "performance": 0.20, "orderflow": 0.15, "profit": 0.10,
-                "quality": 0.10},  # fmt: skip
+    "weights": {
+        "compat": 0.25, "signal": 0.20, "performance": 0.20, "orderflow": 0.15, "profit": 0.10, "quality": 0.10,
+    },
     "c_min": 0.35, "c_min_mixed": 0.45, "s_min": 55.0, "coverage_min": 0.60, "soft_penalty": 5.0,
     "opposite_penalty": 0.15, "conflict_margin": 5.0, "support_cap": 10.0, "rho_same_family": 0.9,
     "rho_cross_family": 0.6,
-}  # fmt: skip
+}
 GROUP = {"BREAKOUT": "DIRECTIONAL_MOVE", "CONTINUATION": "DIRECTIONAL_MOVE", "TREND_DAY": "DIRECTIONAL_MOVE",
          "REVERSAL": "FADE", "MAGNET": "MAGNET", "VOLATILITY": "VOLATILITY"}  # fmt: skip
 QUALITY = {"HIGH": 1.0, "MEDIUM": 0.7, "LOW": 0.4}
@@ -125,7 +131,7 @@ def _orderflow(side: str, reports: Mapping[str, Any], view: Mapping[str, Any]) -
 
 
 def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | None:
-    q = [QUALITY.get(str((reports.get(a) or {}).get("data_quality")), None) for a in ("orderbook", "options",
+    q = [QUALITY.get(str((reports.get(a) or {}).get("data_quality"))) for a in ("orderbook", "options",
                                                                                      "indicators")]  # fmt: skip
     vals = [x for x in q if x is not None]
     cov = _f(regime.get("coverage"))
@@ -134,7 +140,7 @@ def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | N
     return round(100 * sum(vals) / len(vals), 1) if vals else None
 
 
-def select(  # noqa: PLR0912, PLR0915, PLR0917
+def select(  # noqa: PLR0917
     plans: Sequence[Mapping[str, Any]],
     regime: Mapping[str, Any],
     matrix: Mapping[str, Mapping[str, Any]],
@@ -203,21 +209,21 @@ def select(  # noqa: PLR0912, PLR0915, PLR0917
     clusters: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for x in cands:
         clusters.setdefault((x["side"], x["group"]), []).append(x)
-    cl_out = []
+    cl_out: list[dict[str, Any]] = []
     for (side, grp), xs in clusters.items():
         xs.sort(key=lambda x: -x["score"])
-        prim = xs[0]
+        head = xs[0]
         sup = 0.0
         for o in xs[1:]:
-            rho = c["rho_same_family"] if o.get("family") == prim.get("family") else c["rho_cross_family"]
+            rho = c["rho_same_family"] if o.get("family") == head.get("family") else c["rho_cross_family"]
             sup += 1 - float(rho)
         bonus = min(float(c["support_cap"]), 10 * sup)
-        cl_out.append({"side": side, "group": grp, "primary": prim, "supporting": xs[1:],
-                       "support_bonus": round(bonus, 1), "score": prim["score"] + bonus})  # fmt: skip
+        cl_out.append({"side": side, "group": grp, "primary": head, "supporting": xs[1:],
+                       "support_bonus": round(bonus, 1), "score": head["score"] + bonus})  # fmt: skip
     for k in cl_out:  # soft disagreement from the other side
-        opp = [o["score"] for o in cl_out if o["side"] not in (k["side"], "BOTH") and k["side"] != "BOTH"]
-        k["opposite_best"] = round(max(opp), 1) if opp else None
-        k["final"] = round(k["score"] - float(c["opposite_penalty"]) * (max(opp) if opp else 0.0), 1)
+        opps = [o["score"] for o in cl_out if o["side"] not in (k["side"], "BOTH") and k["side"] != "BOTH"]
+        k["opposite_best"] = round(max(opps), 1) if opps else None
+        k["final"] = round(k["score"] - float(c["opposite_penalty"]) * (max(opps) if opps else 0.0), 1)
     cl_out.sort(key=lambda k: -k["final"])
     result, why = "NO_TRADE", None
     best = cl_out[0] if cl_out else None
@@ -236,7 +242,7 @@ def select(  # noqa: PLR0912, PLR0915, PLR0917
             why = f"unresolved conflict: {best['side']} {best['final']} vs {opp['side']} {opp['final']}"
         else:
             result = "SELECTED"
-    prim = best["primary"] if best and result == "SELECTED" else None
+    prim: dict[str, Any] | None = best["primary"] if best and result == "SELECTED" else None
     pl = (prim or {}).get("plan") or {}
     out = {
         "ts": now.isoformat(timespec="seconds"), "mode": c["mode"], "result": result, "no_trade_reason": why,
@@ -262,7 +268,14 @@ def select(  # noqa: PLR0912, PLR0915, PLR0917
         "soft_disagreements": [{"strategy": x["strategy"], "side": x["side"], "codes": x["soft"]}
                                for x in cands if x["soft"]],
     }  # fmt: skip
-    key = json.dumps([out["result"], (out["selected"] or {}).get("strategy"), (out["selected"] or {}).get("side"),
-                      sorted((x["strategy"], x["side"]) for x in cands), sorted(r["strategy"] for r in rejected)])
+    key = json.dumps(
+        [
+            out["result"],
+            (out["selected"] or {}).get("strategy"),
+            (out["selected"] or {}).get("side"),
+            sorted((x["strategy"], x["side"]) for x in cands),
+            sorted(r["strategy"] for r in rejected),
+        ]
+    )
     out["fingerprint"] = hashlib.sha1(key.encode()).hexdigest()[:12]  # noqa: S324 — a change detector, not security
     return out

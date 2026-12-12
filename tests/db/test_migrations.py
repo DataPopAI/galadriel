@@ -464,6 +464,15 @@ def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_
              "WHERE event = 'FULL_EXIT_TRIGGERED'") == "DYNAMIC_TRADE_MANAGEMENT_ENGINE"  # fmt: skip
     assert q("SELECT component_scores IS NOT NULL FROM galadriel.active_positions")
     assert q("SELECT value->>'structure' FROM galadriel.dtme_config WHERE key = 'weights'") == "0.25"
+    # the strategy selection engine (migration 0023): shadow history, its execution link, the seeded matrix
+    from agents.compat import COLUMNS, DEFAULTS
+
+    assert q("SELECT count(*) FROM galadriel.strategy_selection") >= 1
+    assert q("SELECT mode FROM galadriel.strategy_selection LIMIT 1") == "SHADOW"
+    assert q("SELECT count(*) FROM galadriel.strategy_selection_execution") >= 1
+    assert q("SELECT count(*) FROM galadriel.strategy_selection_outcomes") >= 1
+    assert q("SELECT count(*) FROM galadriel.strategy_regime_compat") == len(DEFAULTS) * len(COLUMNS)
+    assert q("SELECT value #>> '{}' FROM galadriel.selection_config WHERE key = 'mode'") == "SHADOW"
     assert store.flush() == 0  # exactly once
 
 

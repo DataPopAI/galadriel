@@ -45,28 +45,49 @@ ARCHETYPE_DEFAULTS: dict[str, tuple[float, ...]] = {
 # strategy id → (archetype, overrides by column, rationale)
 _S: dict[str, tuple[str, dict[str, float], str]] = {
     "flow_ofi_thin_book": ("CONTINUATION", {}, "order-flow imbalance into a thin book: continuation"),
-    "flow_queue_imbalance": ("CONTINUATION", dict.fromkeys(COLUMNS, 0.0),
-                             "registry: 'BLOCKED ENTIRELY until the tick-regime diagnostic resolves' (IDEA)"),
+    "flow_queue_imbalance": (
+        "CONTINUATION",
+        dict.fromkeys(COLUMNS, 0.0),
+        "registry: 'BLOCKED ENTIRELY until the tick-regime diagnostic resolves' (IDEA)",
+    ),
     "flow_jump_followthrough": ("CONTINUATION", {"vol_expansion": 0.9}, "a jump that follows through: expansion"),
-    "vp_value_area_acceptance": ("CONTINUATION", {"range": 0.4, "transition": 0.7},
-                                 "acceptance outside value: the balance → imbalance transition"),
+    "vp_value_area_acceptance": (
+        "CONTINUATION",
+        {"range": 0.4, "transition": 0.7},
+        "acceptance outside value: the balance → imbalance transition",
+    ),
     "vp_lvn_traversal": ("MAGNET", {}, "travel through a low-volume node to the next node"),
-    "vp_ib_extension": ("CONTINUATION", {"compression": 0.4},
-                        "registry: blocked before 10:15 (IB not formed); extension of the initial balance"),
+    "vp_ib_extension": (
+        "CONTINUATION",
+        {"compression": 0.4},
+        "registry: blocked before 10:15 (IB not formed); extension of the initial balance",
+    ),
     "day_extreme_breakout": ("BREAKOUT", {}, "registry: a decisive break of the session extreme"),
     "flow_surge_momentum": ("BREAKOUT", {}, "a volume-and-delta surge that carries on"),
     "fp_unfinished_auction_return": ("MAGNET", {}, "return to an unfinished auction"),
-    "fp_delta_divergence_reversal": ("REVERSAL", {"trend_with": 0.3, "trend_against": 0.0},
-                                     "registry: 'Blocked in a strong trend' (divergence_in_strong_trend)"),
+    "fp_delta_divergence_reversal": (
+        "REVERSAL",
+        {"trend_with": 0.3, "trend_against": 0.0},
+        "registry: 'Blocked in a strong trend' (divergence_in_strong_trend)",
+    ),
     "conf_absorption_at_naked_poc": ("REVERSAL", {}, "absorption at a naked POC: a fade"),
     "seas_intraday_momentum": ("CONTINUATION", dict.fromkeys(COLUMNS, 0.0), "RETIRED (M3: option proxy negative)"),
     "opt_oi_wall_break": ("CONTINUATION", {}, "an OI wall that breaks: writers forced to cover"),
-    "tf_trend_pullback": ("CONTINUATION", {"trend_with": 1.0, "range": 0.1},
-                          "registry: 'Requires auction_state IMBALANCE in the trade direction'"),
-    "mr_vwap_extension_reversion": ("REVERSAL", {"range": 0.3, "trend_against": 0.3, "vol_expansion": 0.5},
-                                    "registry: 'Blocked in BALANCE'; fades an extension in an imbalance"),
-    "opt_writer_squeeze": ("CONTINUATION", {"range": 0.1},
-                           "registry: 'Requires auction_state IMBALANCE in the trade direction'"),
+    "tf_trend_pullback": (
+        "CONTINUATION",
+        {"trend_with": 1.0, "range": 0.1},
+        "registry: 'Requires auction_state IMBALANCE in the trade direction'",
+    ),
+    "mr_vwap_extension_reversion": (
+        "REVERSAL",
+        {"range": 0.3, "trend_against": 0.3, "vol_expansion": 0.5},
+        "registry: 'Blocked in BALANCE'; fades an extension in an imbalance",
+    ),
+    "opt_writer_squeeze": (
+        "CONTINUATION",
+        {"range": 0.1},
+        "registry: 'Requires auction_state IMBALANCE in the trade direction'",
+    ),
     "absorption_breakout": ("CONTINUATION", {}, "book setup: absorption then a break"),
     "imbalance_at_extreme": ("REVERSAL", {}, "book setup: stacked imbalance at an extreme"),
     "divergence_reversal": ("REVERSAL", {"trend_against": 0.05}, "book setup: delta divergence at an extreme"),
@@ -109,7 +130,7 @@ def load_matrix(dsn: str | None) -> dict[str, dict[str, Any]]:
                 if sid in out and col in COLUMNS:
                     out[sid]["scores"][col] = float(score)
                     out[sid]["source"] = "database"
-    except Exception:  # noqa: BLE001 — the defaults stand; the caller shows the source
+    except Exception:
         return out
     return out
 

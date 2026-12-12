@@ -143,9 +143,12 @@ def decide(  # noqa: PLR0917
     plans: Sequence[Mapping[str, Any]],
     bias: MarketBias,
     now: dt.datetime,
+    selected: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One centralized decision. ``setup`` is the Strategies agent's validated output; ``plans`` the code's
-    trade plans of this snapshot."""
+    trade plans of this snapshot. ``selected``: the strategy selection engine's choice when it runs ACTIVE
+    (agents/selection.py) — then it is decided like a code-primary plan (specialist checks; the Strategies agent's
+    view recorded, not a veto)."""
     sid = snapshot.get("id")
     reasons: list[str] = []
     stages: dict[str, Any] = {}
@@ -189,6 +192,8 @@ def decide(  # noqa: PLR0917
     # event inside its own window), then the trend-day plan — each already passed the router and its own checks
     code = next((p for cid in (ORB_ID, TREND_ID) for p in plans if p.get("strategy") == cid and not p.get("blocked")),
                 None)  # fmt: skip
+    if selected is not None and selected.get("side") in ("CE", "PE"):
+        return _decide_trend(out, reports, s, selected, reasons, stages)
     if code is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, *CODE_PRIMARY)):
         return _decide_trend(out, reports, s, code, reasons, stages)
     plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)

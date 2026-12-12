@@ -274,7 +274,13 @@ def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset
                 if d in keep:
                     kept[d][n] = t
         hist.append(bars)
-    return {"period": [d0, d1], "stats": {n: stats(trades[n], nd) for n in names}, "named_days": kept, "trades": trades}
+    by_day: dict[str, dict[str, float]] = {n: defaultdict(float) for n in names}
+    for n in names:
+        for x in trades[n]:
+            by_day[n][x["t"][:10]] += x["pts"]
+    daily = {n: [by_day[n].get(d, 0.0) for d in days_seen] for n in names}
+    return {"period": [d0, d1], "stats": {n: stats(trades[n], nd) for n in names}, "named_days": kept,
+            "trades": trades, "daily": daily}
 
 
 def pbo_of(daily: dict[str, list[float]]) -> dict[str, Any] | None:
@@ -336,7 +342,8 @@ def main() -> int:
     st = out["stats"]
     ok = {k: s for k, s in st.items() if k in VARIANTS and (s.get("profit_factor") or 0) > 1 and s["trades"] >= 60}
     out["chosen_orb_on_train"] = max(ok, key=lambda k: ok[k]["t_stat"]) if ok else None
-    tok = {k: st[k] for k in TREND_VARIANTS if k in st and (st[k].get("profit_factor") or 0) > 1 and st[k]["trades"] >= 60}
+    tok = {k: st[k] for k in TREND_VARIANTS
+           if k in st and (st[k].get("profit_factor") or 0) > 1 and st[k]["trades"] >= 60}  # fmt: skip
     out["chosen_trend_on_train"] = max(tok, key=lambda k: tok[k]["t_stat"]) if tok else None
     print(json.dumps(out, indent=1, default=str))
     return 0

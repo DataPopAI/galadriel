@@ -30,22 +30,27 @@ import logging
 import os
 import queue
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
 from agents.approval import RiskApprover, review_structure
 from agents.broker import Broker
+from agents.compat import load_matrix
 from agents.daytype import ROUTER_RULES, bars5, context_from_db, day_type, direction_5m, route, session_vwap
 from agents.decision import SPECIALISTS, MarketBias, decide, specialist_score
 from agents.desks import DeskAgent
+from agents.direction import direction, live_extras
 from agents.facts import desk_facts
 from agents.memory_ctx import MemoryStore
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
+from agents.perf import strategy_stats
 from agents.plans import trade_plans
 from agents.protocol import make_snapshot
+from agents.regime import RegimeClassifier
 from agents.risk import PaperBook, RiskGuard, quote_for
+from agents.selection import DEFAULT_CONFIG, select
 from agents.settings import Settings
 from agents.store import Store
 from agents.straddle import STRATEGY_ID as STRADDLE_ID
@@ -59,7 +64,34 @@ from engine.risk.regime import regime_size_mult
 from engine.strat.arbitration import market_read
 from engine.strat.dtme import load_config_rows, merge_config
 
-__all__ = ["Orchestrator"]
+__all__ = ["Orchestrator", "load_selection_config", "regime6"]
+
+PERF_COLS = ("n", "win_rate", "expectancy_r", "shrunk_r", "profit_factor", "max_dd_r", "avg_r", "recent_r", "costs",
+             "slippage", "status")  # fmt: skip
+ORB_RANGE_BARS = 3  # owner 2026-12-12 16:13: the opening range is the first 15-minute candle (3 five-minute bars)
+_REGIME6 = {"IMBALANCE_UP": "STRONG_BULL", "IMBALANCE_DOWN": "STRONG_BEAR", "BALANCE": "RANGE"}
+
+
+def regime6(item: Mapping[str, Any]) -> str:
+    """A closed trade's regime in the six-regime scheme: its own label when recorded, else the auction-state regime
+    it was taken in (IMBALANCE_UP / DOWN → STRONG_BULL / BEAR, BALANCE → RANGE, the rest → TRANSITION)."""
+    if item.get("regime6"):
+        return str(item["regime6"])
+    return _REGIME6.get(str(item.get("regime") or ""), "TRANSITION")
+
+
+def load_selection_config(dsn: str | None) -> dict[str, Any]:
+    """galadriel.selection_config rows (key → JSON value); empty when unavailable (the code defaults stand)."""
+    if not dsn:
+        return {}
+    try:
+        import psycopg  # noqa: PLC0415
+
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as conn:
+            return {str(k): v for k, v in conn.execute("SELECT key, value FROM galadriel.selection_config")}
+    except Exception:
+        return {}
+
 
 log = logging.getLogger("galadriel.agents.orchestrator")
 
@@ -96,6 +128,15 @@ class Orchestrator:
         self.router: dict[str, Any] = {}
         self.orb_ctx: dict[str, Any] = {}
         self.orb_state: dict[str, Any] = {}
+        # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
+        self.regime_clf = RegimeClassifier()
+        self.regime: dict[str, Any] = {}
+        self.direction: dict[str, Any] = {}
+        self.compat: dict[str, Any] = load_matrix(None)
+        self.sel_cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
+        self.perf_stats: dict[str, Any] = {}
+        self.selection: dict[str, Any] = {}
+        self.sel_key: str | None = None
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -189,6 +230,7 @@ class Orchestrator:
             # daily context for the router / ORB: daily ATR, previous 5-minute closes, time-of-day volume
             self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
             self.orb_state = {}
+            self._load_selection(now)
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
             self.status = "MARKET_CLOSED"
@@ -225,6 +267,7 @@ class Orchestrator:
             "futures": view.get("fut_buildup"),
             "chain": chain_buildup(o.get("rows") or [], (o.get("desk") or {}).get("atm_strike")),
         }
+        self._select(plans, view, snap, now, failed, t_open, t_close, armed)
         if stopped:
             # owner 2026-12-12: without START (or after STOP) the data and the code's analysis keep running —
             # plans, buildup, S/R, memory — but no model is called and nothing is traded
@@ -304,7 +347,15 @@ class Orchestrator:
                 self.s.strategies_model,
                 now,
             )
-        dec = decide(snap, self.reports, setup, plans, self.bias, now)
+        chosen = None
+        if str(self.sel_cfg.get("mode")).upper() == "ACTIVE" and (self.selection.get("selected") or {}).get(
+                "strategy") and not self.selection["selected"].get("shadow_only"):  # fmt: skip
+            chosen = next((p for p in plans if p.get("strategy") == self.selection["selected"]["strategy"]), None)
+        dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
+        dec["selection"] = {k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")} | {
+            "selected": (self.selection.get("selected") or {}).get("strategy"),
+            "mode": self.sel_cfg.get("mode"),
+        }
         dec["decision_id"] = f"D{now:%Y%m%d-%H%M%S}-{snap['id'][-6:]}"
         self.decision = dec
         self.recent = [
@@ -344,6 +395,15 @@ class Orchestrator:
         dir5 = direction_5m(b5, vw, self.orb_ctx.get("prior_closes") or ())
         self.router = {"day_type": dtype, "dir5": dir5, "rules": ROUTER_RULES, "ctx_sessions":
                        self.orb_ctx.get("sessions"), "ctx_error": self.orb_ctx.get("error")}  # fmt: skip
+        # market direction (previous sessions + today, all desks) and the regime probabilities
+        ext = live_extras(view, self.reports, specialist_score(self.reports) if self.reports else None)
+        ext["or_bars"] = ORB_RANGE_BARS
+        self.direction = direction(self.orb_ctx, b5, vw, now, ext)
+        self.orb_ctx["dir_score"] = self.direction.get("score")
+        b1 = [b for b in raw if not b.get("forming")]
+        iv = ((view.get("options") or {}).get("desk") or {}).get("iv_atm")
+        self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
+                                             float(iv) if iv is not None else None)  # fmt: skip
         if tp is not None and not tp.get("blocked"):
             ok, why = route("TREND_DAY", str(tp["side"]), dtype, dir5)
             tp = {**tp, "router": why} if ok else {**tp, "blocked": f"ROUTER: {why}", "router": why}
@@ -526,6 +586,69 @@ class Orchestrator:
         self.status = "EXECUTED" if pos is not None else "EXECUTION_" + order.status
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
+    def _load_selection(self, now: dt.datetime) -> None:
+        """Daily: the compatibility matrix and selection config from the database (else the code defaults), and
+        the strategy × regime performance from every closed trade before today (no look-ahead)."""
+        dsn = os.environ.get("ENGINE_DSN")
+        self.compat = load_matrix(dsn)
+        self.sel_cfg = {**DEFAULT_CONFIG, **load_selection_config(dsn)}
+        try:
+            from engine.strat.learned import training_items  # noqa: PLC0415
+
+            items = [{**it, "regime6": regime6(it)} for it in training_items()]
+            self.perf_stats = strategy_stats(items, now.date())
+            if self.store is not None:
+                for cell, st in self.perf_stats.items():
+                    self.store.put("strategy_performance", {"asof": now.date().isoformat(), "cell": cell,
+                                                            **{k: st.get(k) for k in PERF_COLS}}, now)  # fmt: skip
+        except Exception:
+            log.exception("strategy performance load failed; performance is MISSING in the ranking")
+            self.perf_stats = {}
+
+    def _select(  # noqa: PLR0917
+        self,
+        plans: Sequence[Mapping[str, Any]],
+        view: Mapping[str, Any],
+        snap: Mapping[str, Any],
+        now: dt.datetime,
+        failed: set[str],
+        t_open: dt.time,
+        t_close: dt.time,
+        armed: bool,
+    ) -> None:
+        """The selection engine on this cycle's plans (shadow by default); a changed result is journalled."""
+        veto = None
+        if snap.get("stale"):
+            veto = f"snapshot stale ({snap.get('age_sec')} s)"
+        elif failed & {*SPECIALISTS, "strategies"}:
+            veto = "critical data failed: " + ", ".join(sorted(failed & {*SPECIALISTS, "strategies"}))
+        else:
+            block = self.entry_block(now, t_open, t_close)
+            if block:
+                veto = f"risk / session restriction: {block}"
+        try:
+            self.selection = select(plans, self.regime, self.compat, self.perf_stats, self.reports, view, now,
+                                    veto, self.sel_cfg)  # fmt: skip
+        except Exception:
+            log.exception("strategy selection failed")
+            self.selection = {"result": "ERROR"}
+            return
+        fp = self.selection.get("fingerprint")
+        if fp and fp != self.sel_key and self.store is not None:
+            self.sel_key = fp
+            sel = self.selection.get("selected") or {}
+            self.store.put("strategy_selection", {
+                "decision_key": f"SEL{now:%Y%m%d-%H%M%S}-{fp}", "ts": now.isoformat(), "snapshot_id": snap.get("id"),
+                "session_date": now.date().isoformat(), "mode": self.selection.get("mode"),
+                "regime": self.selection.get("regime"), "regime_probs": self.selection.get("regime_probabilities"),
+                "regime_report": {k: v for k, v in self.regime.items() if k != "parts"},
+                "direction": self.direction, "result": self.selection.get("result"),
+                "no_trade_reason": self.selection.get("no_trade_reason"), "selected_strategy": sel.get("strategy"),
+                "side": sel.get("side"), "score": sel.get("score"), "signal_quality": sel.get("signal_quality"),
+                "candidates": self.selection.get("candidates"), "rejected": self.selection.get("rejected"),
+                "clusters": self.selection.get("clusters"),
+            }, now)  # fmt: skip
+
     def _proposal(  # noqa: PLR0917
         self,
         dec: Mapping[str, Any],
@@ -536,6 +659,17 @@ class Orchestrator:
         trade_id: str | None,
         now: dt.datetime,
     ) -> None:
+        if self.store is not None and dec.get("decision_id"):
+            sel = dec.get("selection") or {}
+            st = (execution or {}).get("status") or ("RISK_" + str(risk.get("verdict")) if risk else
+                                                    dec.get("decision"))  # fmt: skip
+            self.store.put("strategy_selection_execution", {
+                "exec_key": f"{dec['decision_id']}:{st}", "decision_id": dec["decision_id"],
+                "ts": now.isoformat(), "selection_fingerprint": sel.get("fingerprint"),
+                "selection_result": sel.get("result"), "selected_strategy": sel.get("selected"),
+                "selection_mode": sel.get("mode"), "actual_decision": dec.get("decision"),
+                "actual_strategy": dec.get("strategy"), "execution_status": st, "trade_id": trade_id,
+            }, now)  # fmt: skip
         if self.store is None or not (setup or {}).get("strategy"):
             return
         side = (dec.get("plan") or {}).get("side") or dec.get("side")
@@ -647,6 +781,9 @@ class Orchestrator:
             "entry_gate": self.gate or None,
             "trend": self.trend or None,
             "router": self.router or None,
+            "regime": self.regime or None,
+            "direction": self.direction or None,
+            "selection": self.selection or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
