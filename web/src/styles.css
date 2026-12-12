@@ -2346,3 +2346,70 @@ table.health td {
   color: var(--pull);
   border-color: var(--pull);
 }
+
+/* day trend: three dimensions (agents/trend_lifecycle.py) */
+.trenddim {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  background: var(--panel);
+}
+.trenddim .small {
+  font-size: 11px;
+}
+.td-dir {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 4px 0;
+}
+.td-cell {
+  text-align: center;
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.td-cell.on.bullish {
+  background: rgba(34, 197, 94, 0.15);
+  color: var(--buy);
+  border-color: var(--buy);
+}
+.td-cell.on.bearish {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--sell);
+  border-color: var(--sell);
+}
+.td-cell.on.neutral {
+  color: var(--text);
+  border-color: var(--text);
+}
+.td-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 3px 0;
+}
+.td-chip {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.td-chip.on {
+  color: var(--acc);
+  border-color: var(--acc);
+}
+.td-chip.on.h-exhausted,
+.td-chip.on.h-reversing,
+.td-chip.on.h-fading {
+  color: var(--pull);
+  border-color: var(--pull);
+}
+.td-chip.on.h-accelerating {
+  color: var(--buy);
+  border-color: var(--buy);
+}

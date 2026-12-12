@@ -134,6 +134,7 @@ interface Orch {
   regime?: Obj | null;
   direction?: Obj | null;
   selection?: Obj | null;
+  trend_lifecycle?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -523,6 +524,7 @@ export function TradingSystemPanel({
           </div>
         ) : null}
         {o?.router ? <RouterLine r={o.router} /> : null}
+        {o?.trend_lifecycle ? <TrendDimensions t={o.trend_lifecycle} /> : null}
         {o?.selection ? (
           <SelectionBlock
             sel={o.selection}
@@ -1117,6 +1119,119 @@ function SelectionBlock({
             <span className="muted">{v.no_trade_reason ?? "—"}</span>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The day's trend in three independent dimensions (5-/15-minute structure) and the immediate 1-minute pressure,
+ * shown apart so a fast counter-move reads as a pullback, not a new trend (agents/trend_lifecycle.py). */
+interface LifeView {
+  day?: {
+    direction?: string;
+    strength?: string;
+    health?: string;
+    score?: number | null;
+    er5?: number;
+    coverage?: number;
+    levels?: {
+      last_5m_swing_low?: number | null;
+      last_5m_swing_high?: number | null;
+    };
+  };
+  immediate?: {
+    pressure?: string;
+    score?: number | null;
+    relation_to_day?: string;
+  };
+  summary?: string;
+}
+const STRENGTHS = ["VERY_STRONG", "STRONG", "MODERATE", "WEAK", "NONE"];
+const HEALTHS = [
+  "ACCELERATING",
+  "CONTINUING",
+  "SLOWING",
+  "FADING",
+  "EXHAUSTED",
+  "REVERSING",
+  "CONSOLIDATING",
+];
+const nice = (x: string) =>
+  x.charAt(0) + x.slice(1).toLowerCase().replace(/_/g, " ");
+
+function TrendDimensions({ t }: { t: Obj }) {
+  const v = t as unknown as LifeView;
+  const d = v.day ?? {};
+  const im = v.immediate ?? {};
+  const rel = im.relation_to_day ?? "";
+  return (
+    <div className="trenddim">
+      <div className="muted small">DAY TREND (5- and 15-minute structure)</div>
+      <div className="td-dir">
+        {(["BULLISH", "NEUTRAL", "BEARISH"] as const).map((x) => (
+          <span
+            key={x}
+            className={`td-cell ${x.toLowerCase()} ${d.direction === x ? "on" : ""}`}
+          >
+            {x === "BULLISH" ? "↗" : x === "BEARISH" ? "↘" : "⇆"} {nice(x)}
+          </span>
+        ))}
+      </div>
+      <div className="td-row">
+        <span className="muted small">Strength</span>
+        {STRENGTHS.map((x) => (
+          <span key={x} className={`td-chip ${d.strength === x ? "on" : ""}`}>
+            {x === "NONE" ? "No directional strength" : nice(x)}
+          </span>
+        ))}
+      </div>
+      <div className="td-row">
+        <span className="muted small">Health</span>
+        {HEALTHS.map((x) => (
+          <span
+            key={x}
+            className={`td-chip h-${x.toLowerCase()} ${d.health === x ? "on" : ""}`}
+          >
+            {nice(x)}
+          </span>
+        ))}
+      </div>
+      <div className="muted small">
+        score {s(d.score)} · efficiency {s(d.er5)} · coverage {s(d.coverage)} ·
+        5-min swing low {s(d.levels?.last_5m_swing_low)} / high{" "}
+        {s(d.levels?.last_5m_swing_high)}
+      </div>
+      <div>
+        Immediate (1-minute order flow):{" "}
+        <b
+          className={
+            im.pressure === "BUYING"
+              ? "pos"
+              : im.pressure === "SELLING"
+                ? "neg"
+                : ""
+          }
+        >
+          {im.pressure ?? "—"}
+        </b>{" "}
+        (score {s(im.score)}) ·{" "}
+        <span
+          className={
+            rel === "COUNTER_TREND_THREAT"
+              ? "neg"
+              : rel === "PULLBACK"
+                ? "muted"
+                : ""
+          }
+        >
+          {rel ? nice(rel) : "—"}
+        </span>
+        {rel === "PULLBACK" ? (
+          <span className="muted small">
+            {" "}
+            — against the day trend, 5-/15-minute structure intact
+          </span>
+        ) : null}
       </div>
     </div>
   );
