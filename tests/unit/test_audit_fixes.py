@@ -121,3 +121,56 @@ def test_tracer_percentiles() -> None:
     assert pct(xs, 95) == 95.0
     assert pct(xs, 99) == 99.0
     assert pct([], 50) is None
+
+
+def test_m3_exit_costs_do_not_charge_the_spread_twice(tmp_path: Path) -> None:
+    """M3: a PAPER sell fills at the bid (the spread is in the price); the booked cost is the fee schedule only."""
+    from agents.risk import Quote
+    from engine.opt.economics import round_trip_cost
+    from tests.unit.test_agents import runtime
+
+    now = dt.datetime(2026, 12, 14, 10, 0, tzinfo=IST)
+    rt = runtime(tmp_path)
+    sup = rt.orch.supervisor
+    pos = {"trade_id": "T1", "symbol": "NSE:NIFTY-CE", "side": "CE", "strike": 25500.0, "lots": 1, "units": 65,
+           "entry": 100.0, "stop": 80.0, "target": 130.0, "opened": now.isoformat(),
+           "mgmt": {"state": "OPEN"}}  # fmt: skip
+    rt.book.st["position"] = pos
+    rt.broker.st["positions"]["NSE:NIFTY-CE"] = 65  # the broker holds what the book holds
+    q = Quote("NSE:NIFTY-CE", 25500.0, "CE", bid=109.0, ask=111.0, ltp=110.0, age_sec=0.0, ask_qty5=5000)
+    sup._sell(pos, 1, "TARGET", q, now)
+    t = rt.book.st["trades_today"][-1]
+    assert t["exit"] == 109.0
+    assert t["costs"] == pytest.approx(round_trip_cost(100.0, 109.0, 65, 0.0, rt.guard.cost), abs=0.01)
+
+
+def test_h1_slow_analysis_cycle_decides_no_trade(tmp_path: Path, monkeypatch: Any) -> None:
+    """H1: when the analysis cycle takes longer than decision_max_cycle_sec the entry becomes NO_TRADE and nothing
+    is queued for risk approval (stale evidence never reaches execution)."""
+    from dataclasses import replace
+
+    from tests.unit.test_agents import brief_reply, runtime
+    from tests.unit.test_daytype_orb import _orb_view
+
+    def reply(m: str, system: str, u: str) -> dict[str, Any]:
+        if "STRATEGIES AGENT" in system:
+            return {"setup_valid": False, "strategy": None, "direction": "NEUTRAL", "confidence": 30, "quality": "C",
+                    "mandatory_conditions": [], "supporting_evidence": [], "contradictory_evidence": [],
+                    "contradiction_explanation": None, "thesis": "no level setup"}  # fmt: skip
+        return brief_reply(m, system, u)
+
+    now = dt.datetime(2026, 12, 14, 9, 35, 20, tzinfo=IST)
+    rt = runtime(tmp_path, reply)
+    rt.orch.s = replace(rt.orch.s, decision_max_cycle_sec=0.0)  # every cycle is "too slow"
+    rt.orch.day = now.date()
+    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:30": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
+                       "sessions": 14}  # fmt: skip
+    rt.view = _orb_view(now)
+    rt.think(now)
+    rt.tick(now)
+    dec = rt.orch.decision or {}
+    assert dec.get("decision") == "NO_TRADE"
+    assert dec.get("rejected_decision") == "LONG"
+    assert rt.book.position is None
+    assert rt.orch.tracer.counters["decisions_rejected_slow_cycle"] == 1
+    assert rt.orch.tracer.counters.get("decisions_enqueued", 0) == 0

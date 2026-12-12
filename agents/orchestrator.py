@@ -408,6 +408,13 @@ class Orchestrator:
             chosen = next((p for p in plans if p.get("strategy") == self.selection["selected"]["strategy"]), None)
         with tr.span("decision", timing):
             dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen)
+        took = time.perf_counter() - t_cycle
+        if took > float(self.s.decision_max_cycle_sec) and dec.get("decision") in ("LONG", "SHORT", "STRADDLE"):
+            tr.count("decisions_rejected_slow_cycle")
+            dec = {**dec, "decision": "NO_TRADE", "rejected_decision": dec.get("decision"),
+                   "reasoning": [*(dec.get("reasoning") or []),
+                                 f"stage 1: analysis took {took:.0f} s > {self.s.decision_max_cycle_sec:.0f} s — "
+                                 "evidence too old at decision time"]}  # fmt: skip
         dec["selection"] = {k: self.selection.get(k) for k in ("result", "fingerprint", "no_trade_reason")} | {
             "selected": (self.selection.get("selected") or {}).get("strategy"),
             "mode": self.sel_cfg.get("mode"),

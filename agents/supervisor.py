@@ -439,8 +439,9 @@ class Supervisor:
                 self.alert(now, "EXIT_PENDING", f"{reason}: sell refused ({o.reason}); retrying every second")
             return
         self.exit_attempts = 0
-        spread = 0.0 if q is None or q.ask is None or q.bid is None else q.ask - q.bid
-        cost = self.guard.costs(float(pos["entry"]), float(o.avg_price), o.filled, spread)
+        # PAPER fills already cross the spread (buy at the ask, sell at the bid): the fees only, no second spread
+        # charge — as the straddle legs and the comparison arm already did (audit 2026-12-12, finding M3)
+        cost = self.guard.costs(float(pos["entry"]), float(o.avg_price), o.filled, 0.0)
         sold = o.filled // self.lot
         dec = decision or Decision("PARTIAL_EXIT" if part else "CLOSE", reason, lots=lots)
         audit = {**self._audit(pos, dec, now), "filled_lots": sold, "fill_price": float(o.avg_price),

@@ -39,6 +39,10 @@ class Settings:
     strategies_max_tokens: int = 6000
     entry_cycle_min_gap_sec: float = 45.0  # entry cycles (3 specialists + strategies) at most this often
     report_ttl_sec: float = 180.0  # a specialist report is usable this long (agents/protocol.py)
+    # an entry cycle whose analysis (specialists + Strategies agent) took longer than this decides NO_TRADE: its
+    # evidence describes a market that has moved on (audit 2026-12-12, finding H1; brief: "excessive latency or stale
+    # information results in a safe NO-TRADE decision"). Starting value: ~4× a normal cycle (15–25 s)
+    decision_max_cycle_sec: float = 90.0
     # 2026-12-04 live: grok-4.7 desk answers p50 10.5 s, p90 16.7 s, max 19.8 s; 6/122 hit the old 20 s
     # read timeout. 60 s + one retry on a timeout; a slow answer never delays a stop (agent thread).
     timeout_sec: float = 60.0
