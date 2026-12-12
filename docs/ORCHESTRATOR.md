@@ -586,6 +586,25 @@ handled by the close-beyond rule plus the fakeout checks; the re-break and the S
 shown, not enforced. 7 / 8 Dec: no 15-minute ORB trade (8 Dec 09:30 CE: relative volume 0.77 < 1.2, direction +0.62
 passed; 7 Dec 09:35 CE: relative volume 0.65 and the previous high 25,919 within 1 R).
 
+**Completed per the owner's SOE note (2026-12-12 16:56; deployed 81383b8).**
+* Memory → ranking: the Memory store computes the strategy × regime performance every session and hands the ranking
+  engine each candidate's record, performance by regime and the lessons / mistakes written about it
+  (`MemoryStore.strategy_evidence`); the performance component comes from it. Memory never selects or vetoes.
+* Breakout / breakdown behaviour Bk (share of the last three 5-minute closes accepted beyond the opening range or
+  yesterday's high / low) feeds the regime classifier: VOL_EXPANSION + 1.5·Bk·(1 − B), RANGE × (1 − ½Bk),
+  COMPRESSION × (1 − Bk).
+* Portfolio level: risk allocation risk_fraction = max(0.5, min(1, 0.5 + 0.5·(S − 55)/45)) × 0.75 when mixed — a
+  multiplier on the EXISTING risk limit (never above it), applied to sizing only when the engine runs ACTIVE; exposure
+  limit one open position, so independent opportunities (other clusters ≥ 55) are listed as QUEUED, never stacked.
+* Performance adds trade frequency (trades per session) and signal reliability (mean predicted win probability −
+  realised win rate, once trades carry a prediction).
+* Claude explains, code decides: the Strategies agent receives the engine's ranking (`selection_engine`) and must
+  explain where it agrees or disagrees (prompt rule 7); neither out-votes the other.
+* Live strategy selection monitor on the Dashboard: detected regime and its probability, all six probabilities, the
+  market direction, a leaderboard of every strategy this cycle (score bar, status SELECTED / SUPPORTING / ELIGIBLE /
+  INELIGIBLE, the reason or the six component scores, soft disagreements, coverage) and the final engine decision
+  with its risk fraction, queued alternatives and "risk approval still required".
+
 **Not built / limits.** Signal-correlation from co-firing history (the rule-based family ρ is used: too few recorded
 sessions); performance by regime for the 22 non-code strategies (only a handful of recorded sessions — their
 performance component is MISSING, explicitly); live-only desk evidence has no history. Shadow-mode results of the
