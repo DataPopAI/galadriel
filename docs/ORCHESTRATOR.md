@@ -107,8 +107,8 @@ Options and Strategies agents.
 
 ## 6. Not built (honest list; also §10)
 
-* LIVE broker path (Fyers orders, broker-side SL orders, real reconciliation): LIVE stays locked; the
-  Broker interface has a PAPER implementation only.
+* ~~LIVE broker path~~ — Fyers orders, fill checks and position reconciliation built 2026-12-12 behind locks
+  (`agents/live_broker.py`, §22); never enabled. Not built: broker-side stop orders (stops stay in code).
 * ~~Options-buying hedges~~ — the long ATM straddle is BUILT (2026-12-12, §12). Not built: the strangle and a
   protective opposite leg on an open single-leg position.
 * Agent-performance weights calibration: rows are recorded; weights are NOT refitted automatically (brief:
@@ -168,7 +168,7 @@ position``) changes the dashboard's bias and the next ENTRY, never the open posi
 
 ## 10. Remaining limitations
 
-* LIVE trading is not built (broker-side stop orders, Fyers order / position reconciliation); PAPER only.
+* LIVE trading is locked (§22: the Fyers order path is built but never enabled; no broker-side stop orders); PAPER only.
 * Hedged structures: only the long ATM straddle is built (§12); strangles and protective legs are not.
 * The whole-system replay (§13) gives the models no wall-clock delay (data time stands still while a model
   answers), uses the memory / rules tables and naked-POC status as they are NOW (not as of the replayed day),
