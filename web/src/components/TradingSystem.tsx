@@ -15,6 +15,15 @@ import { ModeSwitch } from "./ModeSwitch";
 /** The fields this page reads, declared so they read as plain properties; anything else stays reachable. */
 type Field =
   | "action"
+  | "regime"
+  | "strength"
+  | "parts"
+  | "er"
+  | "t"
+  | "above_vwap"
+  | "entry_due"
+  | "block"
+  | "live_plans"
   | "dtme"
   | "components"
   | "events"
@@ -120,6 +129,8 @@ interface Orch {
   buildup?: { futures?: Obj | null; chain?: Obj | null } | null;
   recent_decisions?: Obj[];
   rules?: string[] | null;
+  trend?: Obj | null;
+  entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
   cycles_today?: number;
@@ -475,6 +486,37 @@ export function TradingSystemPanel({
         </span>
         {o?.supervisor_error ? (
           <span className="neg"> · RECONCILE: {o.supervisor_error}</span>
+        ) : null}
+        {o?.trend ? (
+          <div>
+            Trend regime{" "}
+            <b
+              className={cls(
+                String(o.trend.regime)
+                  .replace("TREND_UP", "LONG")
+                  .replace("TREND_DOWN", "SHORT"),
+              )}
+            >
+              {s(o.trend.regime)}
+            </b>{" "}
+            score {s(o.trend.score)} ({s(o.trend.strength)}) · ER{" "}
+            {s((o.trend.parts as Obj | undefined)?.er)} · t{" "}
+            {s((o.trend.parts as Obj | undefined)?.t)} ·{" "}
+            {s((o.trend.parts as Obj | undefined)?.above_vwap)} of bars above
+            VWAP
+            {o.entry_gate && !o.entry_gate.entry_due ? (
+              <span className="muted">
+                {" "}
+                · no entry cycle:{" "}
+                {s(
+                  o.entry_gate.block ??
+                    (o.entry_gate.live_plans
+                      ? "waiting for a new plan"
+                      : "no live plan"),
+                )}
+              </span>
+            ) : null}
+          </div>
         ) : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
