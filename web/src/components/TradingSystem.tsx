@@ -130,6 +130,7 @@ interface Orch {
   recent_decisions?: Obj[];
   rules?: string[] | null;
   trend?: Obj | null;
+  router?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -518,6 +519,7 @@ export function TradingSystemPanel({
             ) : null}
           </div>
         ) : null}
+        {o?.router ? <RouterLine r={o.router} /> : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
           in; START arms trading, STOP halts it and closes every open position
@@ -787,6 +789,94 @@ export function TradingSystemPanel({
         </table>
         {rp.length === 0 ? <div className="muted">no replays yet</div> : null}
       </div>
+    </div>
+  );
+}
+
+/** Day-type router, 5-minute direction and the confirmed ORB (agents/daytype.py, agents/orb.py). */
+interface RouterCheck {
+  check: string;
+  desk?: string;
+  value?: unknown;
+  ok: boolean;
+  on?: boolean;
+}
+interface RouterView {
+  day_type?: {
+    type?: string;
+    prior?: string;
+    or_low?: number;
+    or_high?: number;
+    er5?: number;
+  };
+  dir5?: { dir?: number };
+  ctx_error?: string | null;
+  orb?: {
+    side?: string;
+    bar_t?: string;
+    blocked?: string | null;
+    orb?: { checks?: RouterCheck[] };
+    desk_checks?: RouterCheck[];
+  } | null;
+}
+
+function RouterLine({ r }: { r: Obj }) {
+  const v = r as unknown as RouterView;
+  const dt = v.day_type ?? {};
+  const dir = v.dir5?.dir ?? 0;
+  const orb = v.orb ?? null;
+  const checks: RouterCheck[] = [
+    ...(orb?.orb?.checks ?? []).filter((c) => c.on),
+    ...(orb?.desk_checks ?? []),
+  ];
+  const t = dt.type ?? "—";
+  return (
+    <div>
+      Day type{" "}
+      <b
+        className={cls(
+          t.replace("TREND_UP", "LONG").replace("TREND_DOWN", "SHORT"),
+        )}
+      >
+        {t}
+      </b>
+      {dt.prior === "WIDE_OPEN" ? (
+        <span className="neg"> (wide open)</span>
+      ) : null}{" "}
+      · opening range {s(dt.or_low)}–{s(dt.or_high)} · ER₅ {s(dt.er5)} · 5-min
+      direction{" "}
+      <b className={dir > 0 ? "pos" : dir < 0 ? "neg" : ""}>
+        {dir > 0 ? "UP" : dir < 0 ? "DOWN" : "NONE"}
+      </b>
+      {v.ctx_error ? (
+        <span className="neg"> · context: {v.ctx_error}</span>
+      ) : null}
+      {orb ? (
+        <div>
+          ORB {s(orb.side)} at {s(orb.bar_t)}:{" "}
+          {orb.blocked ? (
+            <span className={orb.blocked === "SHADOW_MODE" ? "muted" : "neg"}>
+              {orb.blocked}
+            </span>
+          ) : (
+            <b className="pos">LIVE</b>
+          )}
+          <div className="muted">
+            {checks.map((c, i) => (
+              <span key={i} className={c.ok ? "pos" : "neg"}>
+                {c.ok ? "✓" : "✗"} {c.desk ? `${c.desk}: ` : ""}
+                {c.check}
+                {c.value !== undefined && c.value !== null
+                  ? ` ${JSON.stringify(c.value)}`
+                  : ""}
+                {i < checks.length - 1 ? " · " : ""}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <span className="muted"> · ORB: no breakout close yet</span>
+      )}
     </div>
   );
 }
