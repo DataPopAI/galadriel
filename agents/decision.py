@@ -182,6 +182,12 @@ def decide(  # noqa: PLR0917
         return out
     # stage 5 first needs the setup's side; without a valid setup nothing else matters
     s = setup or {}
+    # trend days (agents/trend.py; owner 2026-12-12 11:02): when the code's trend engine has a live trend-following
+    # plan and the Strategies agent did not choose another valid setup, the trend is decided from the price path
+    # with the specialists as checks — a level's two-sided tape no longer vetoes a two-hour trend on its own
+    trend = next((p for p in plans if p.get("strategy") == TREND_ID and not p.get("blocked")), None)
+    if trend is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, TREND_ID)):
+        return _decide_trend(out, reports, s, trend, reasons, stages)
     plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)
     side = None if plan is None else str(plan.get("side"))
     mand: list[str] = []
@@ -297,6 +303,72 @@ def decide(  # noqa: PLR0917
         f"stage 7: {out['decision']} {plan['strategy']} — consensus {score:+.2f} ≥ {need:.2f}, "
         f"supporting {', '.join(out['supporting_agents'])}"
     )
+    return out
+
+
+TREND_ID = "trend_day_momentum"
+TREND_SPECIALIST_MIN = -0.10  # the specialists' weighted view may be neutral or mildly against, not broadly against
+PLAN_KEYS = ("strategy", "side", "strike", "symbol", "expiry", "entry_premium", "stop_premium", "target_premium",
+             "paid_premium", "reward_risk", "invalidation", "nifty_fut", "time_stop_min", "delta", "management",
+             "archetype", "at_level", "signal_ts", "legs", "structure")  # fmt: skip
+
+
+def _decide_trend(  # noqa: PLR0917
+    out: dict[str, Any],
+    reports: Mapping[str, Mapping[str, Any]],
+    s: Mapping[str, Any],
+    plan: Mapping[str, Any],
+    reasons: list[str],
+    stages: dict[str, Any],
+) -> dict[str, Any]:
+    """A trend-day entry. Primary evidence = the code's trend engine (efficiency ratio, trend t-stat, VWAP
+    persistence, swing structure, delta — agents/trend.py). Checks: the Indicators agent may not be against at
+    confidence ≥ CRITICAL_CONF (it reads trend and momentum), and the three specialists together may not be broadly
+    against (weighted score ≥ TREND_SPECIALIST_MIN). The Strategies agent's view is recorded, not a veto."""
+    side = str(plan["side"])
+    st = plan.get("trend") or {}
+    out.update(strategy=TREND_ID, side=side, setup_valid=True)
+    num = den = 0.0
+    for a in SPECIALISTS:
+        r = reports.get(a) or {}
+        sg = _sign(r.get("direction"), side)
+        num += WEIGHTS[a] * sg * float(r.get("confidence") or 0) / 100 * QUALITY.get(str(r.get("data_quality")), 0.4)
+        den += WEIGHTS[a]
+        key = "supporting_agents" if sg > 0 else "contradicting_agents" if sg < 0 else "neutral_agents"
+        out[key].append(a)
+    spec = round(num / den, 3) if den else 0.0
+    strength = abs(float(st.get("score") or 0))
+    out["consensus_score"] = round(0.5 * strength + 0.5 * max(spec, 0.0), 3)
+    agrees = bool(s.get("setup_valid")) and s.get("strategy") == TREND_ID
+    thesis = str(s.get("thesis") or "no setup")[:120]
+    advisory = "agrees" if agrees else f"did not choose it ({thesis})"
+    stages["5_trend"] = {"regime": st.get("regime"), "score": st.get("score"), "parts": st.get("parts"),
+                         "trigger": plan.get("trigger"), "strategies_agent": advisory}  # fmt: skip
+    stages["2_4_alignment"] = {
+        "specialists_score": spec,
+        "supporting": out["supporting_agents"],
+        "contradicting": out["contradicting_agents"],
+        "neutral": out["neutral_agents"],
+    }
+    ind = reports.get("indicators") or {}
+    if (_sign(ind.get("direction"), side) < 0 and float(ind.get("confidence") or 0) >= CRITICAL_CONF
+            and ind.get("data_quality") in ("HIGH", "MEDIUM")):  # fmt: skip
+        stages["6_critical"] = f"indicators {ind.get('direction')} {ind.get('confidence')}"
+        reasons.append(f"stage 6: the Indicators agent reads against the trend ({ind.get('direction')} "
+                       f"{ind.get('confidence')}) — no trend entry")  # fmt: skip
+        return out
+    if spec < TREND_SPECIALIST_MIN:
+        stages["6_critical"] = f"specialists {spec:+.2f}"
+        reasons.append(f"stage 6: the specialists together are against ({spec:+.2f} < {TREND_SPECIALIST_MIN})")
+        return out
+    stages["6_critical"] = "NONE"
+    out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
+               mandatory_conditions_met=True, plan={k: plan.get(k) for k in PLAN_KEYS})  # fmt: skip
+    reasons.append(
+        f"stage 5: {st.get('regime')} (score {st.get('score')}, ER {(st.get('parts') or {}).get('er')}, "
+        f"t {(st.get('parts') or {}).get('t')}) — {plan.get('trigger')}; Strategies agent {advisory}"
+    )
+    reasons.append(f"stage 7: {out['decision']} {TREND_ID} — specialists {spec:+.2f} ≥ {TREND_SPECIALIST_MIN}")
     return out
 
 

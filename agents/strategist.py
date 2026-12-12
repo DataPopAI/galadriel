@@ -49,6 +49,11 @@ STRATEGIES_SYSTEM = (
     "valid only with direction NEUTRAL, when the reports show NO side (two-sided, no specialist strongly "
     "directional), its catalyst holds (a scheduled release or a compression coil) and IV is cheap — a move either "
     "way must outrun two premiums' decay. Prefer a single leg whenever the evidence has a direction.\n"
+    "6. trend_day_momentum is the code's trend-day plan (price-path regime: efficiency ratio, trend t-stat, VWAP "
+    "persistence, rising swing lows / falling swing highs, delta): judge it on STRUCTURE — a lower low in an uptrend, "
+    "a close back through VWAP, momentum gone — not on one level's two-sided tape (absorption at a level, a minute of "
+    "opposite OFI are normal inside a trend). The code decides trend entries from the price path; your view is "
+    "recorded beside it.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '

@@ -49,6 +49,8 @@ from agents.straddle import STRATEGY_ID as STRADDLE_ID
 from agents.straddle import straddle_plan
 from agents.strategist import MemoryAgent, StrategiesAgent
 from agents.supervisor import Supervisor, open_structure
+from agents.trend import STRATEGY_ID as TREND_ID
+from agents.trend import trend_plan, trend_state
 from engine.opt.buildup import chain_buildup
 from engine.risk.regime import regime_size_mult
 from engine.strat.arbitration import market_read
@@ -85,6 +87,8 @@ class Orchestrator:
         self.supervisor = Supervisor(cfg, s, guard, book, broker, store, lot, alert)
         self.supervisor.reports = lambda: self.reports  # evidence for the trade-management engine, never orders
         self.gate: dict[str, Any] = {}
+        self.trend: dict[str, Any] = {}
+        self.trend_entries: list[dt.datetime] = []
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -311,7 +315,14 @@ class Orchestrator:
         plans = trade_plans(view, self.reg, self.cfg, now)
         fut = view.get("orderbook", {}).get("last_price") if isinstance(view.get("orderbook"), Mapping) else None
         sp = straddle_plan(view, self.cfg, now, market_read(view, None if fut is None else float(fut)))
-        return [*plans, sp] if sp is not None else plans
+        if sp is not None:
+            plans = [*plans, sp]
+        # the trend-day engine (agents/trend.py): the session's regime from the price path, and its plan
+        self.trend = trend_state(view, view.get("orderbook", {}).get("atr_1m") if isinstance(
+            view.get("orderbook"), Mapping) else None)  # fmt: skip
+        today = [t for t in self.trend_entries if t.date() == now.date()]
+        tp = trend_plan(view, self.cfg, now, self.trend, today)
+        return [*plans, tp] if tp is not None else plans
 
     def _execute_structure(  # noqa: PLR0917
         self,
@@ -473,6 +484,8 @@ class Orchestrator:
         pos = None
         if order.filled > 0 and not order.duplicate:
             pos = self.supervisor.open_from(order, risk, dec, setup, item.get("reports") or {}, snap, q, now)
+            if pos is not None and dec.get("strategy") == TREND_ID:
+                self.trend_entries.append(now)  # cooldown and the day's cap of trend entries
         self.status = "EXECUTED" if pos is not None else "EXECUTION_" + order.status
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
@@ -595,6 +608,7 @@ class Orchestrator:
             "recent_decisions": self.recent[-12:],
             "rules": [r["text"] for r in self.memory.rules] or None,
             "entry_gate": self.gate or None,
+            "trend": self.trend or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
