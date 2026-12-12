@@ -348,3 +348,47 @@ sets; calibration needs the PAPER month. The comparison arm's exits are marked a
   load any older fills idempotently (ran 2026-12-12: 0 trades in the file).
 * **Real time.** Agents state every 3 s, the live view on its own stream, Journal and Risk & Settings every 15 s
   (they loaded once before), IT desk every 15 s, PAPER/LIVE mode every 60 s, replays every 60 s.
+
+## 16. Big trend days: why 7 / 8 Dec were missed, what was built, what the evidence says (owner 2026-12-12 11:02)
+
+**The two days (Nifty futures, IST).** 8 Dec: gap to 26,034, a steady climb of higher highs / higher lows above VWAP to
+26,300 at 11:32 (+266 pts), fade to 26,095. 7 Dec: opening drive 25,780 → 25,916 by 09:45, chop until 14:45, late
+breakout 25,890 → 26,013 by 15:07.
+
+**Whole-system replays on the coordinated architecture (real models, PAPER, no DB writes).**
+| Day | Entry cycles | Agents' trades | Why none | Code-only simulation on the same plans | Model cost |
+|---|---|---|---|---|---|
+| 7 Dec | 53 | 0 | every cycle: "stage 5: strategies agent: no valid setup" | 6 trades, 3 won, −₹3,402 | $3.07 (513 calls) |
+| 8 Dec | 20 (all 09:33–10:06) | 0 | every cycle: no valid setup — the agent cited opposing order flow at the level (R1 26,100 offers absorbed 441 vs 28, OFI −4,810, CVD −6,305, "breakout not yet") | 6 trades, 5 won, +₹5,999 | $1.38 (359 calls) |
+The Strategies agent's veto saved money on 7 Dec and cost it on 8 Dec: two days cannot say whether the veto is too
+strict. After 10:06 on 8 Dec no entry cycle ran; the replay now records the entry gate step by step
+(`live_plan_but_no_cycle`, dashboard "no entry cycle: …") to show which condition held it.
+
+**Built (code, deterministic; agents/trend.py, tests/unit/test_trend.py).** A trend-day engine — regime from the price
+path: Kaufman efficiency ratio (30 bars), OLS trend t-statistic, VWAP persistence and σ distance, confirmed swing
+structure, aggressor-delta share (left out, renormalised, when absent); a trend-following plan `trend_day_momentum`
+(pullback to the 9-bar EMA holding the 20-bar EMA / VWAP then resumption, or continuation breakout; never > 1.5 ATR
+beyond the 9-bar EMA; structural index stop 1.5–5 ATR; T1 1.5 R partial, runner managed by the trade-management
+engine; ≤ 3 a day, 15 min apart, 09:30–14:45); a decision path where the trend is decided from the price path with the
+specialists as checks (Indicators against at ≥ 60, or the three together ≤ −0.30, stop it; the Strategies agent's view
+is recorded, not a veto); risk approval on the trend's confidence. The dashboard shows the regime live.
+
+**Evidence (archived 1-minute Nifty futures; train 2024-06-01 … 2025-05-31, test 2025-06-01 … 2026-12-11).**
+* `tools/trend_study.py` — does the regime predict the next 30 / 60 min? Test: hit 50 %, mean +0.05 ATR (30 min)
+  vs a −0.03 ATR baseline; per-day mean t −3.6 (slight mean reversion most days, a few large trend days). No edge.
+* `tools/trend_backtest.py` — entry + the engine's exits, costs 2 pts / trade, entry next bar + 0.5 pt:
+  baseline train 483 trades, PF 0.95, −0.06 R; test 726 trades, PF 0.86, −0.11 R, −1,670 pts; on 49 big-move days
+  (|close − open| ≥ 1 %) it captured ~7 % of the move. 7 Dec: one PE at 10:14 into the chop (−47 pts); 8 Dec: one CE
+  at 11:17 near the top (−40 pts).
+* Seven variants declared before running, judged on TRAIN only: strong regime 0.70 (PF 0.89), breakout-only (1 trade),
+  pullback-only (0.95), trend-day session ER ≥ 0.35 (1.06, 57 trades, t 0.2), morning only (0.91), wide 3-ATR stop +
+  3-ATR chandelier (1.00). The only train PF > 1 (session ER) was run once on TEST: 81 trades, PF 0.83, −0.19 R.
+
+**Verdict.** On 1-minute Nifty futures none of these trend-following rules has positive expectancy out of sample, so
+the trend engine runs in **SHADOW** (`AGENTS_TREND_MODE`, default SHADOW): its regime and signals are computed and
+shown, never traded. Switching it to ACTIVE before evidence would have lost money on both test periods. Not tried yet
+(research directions that are testable on the same data): option-premium-aware exits (the backtest is in index
+points), 5-minute bars for the regime (owner rule: 1 and 5 minute bars only), first-half-hour → last-half-hour
+intraday momentum (Gao, Han, Li & Zhou 2018), volatility-breakout from the opening range scaled by the prior day's
+range, and letting the code's level plans through with the Strategies agent advisory (needs many more sessions of
+the live simulation to judge — 7 + 8 Dec: −₹3,402 / +₹5,999).

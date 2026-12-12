@@ -190,7 +190,14 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 - AI budget per day: $25 (AGENTS_DAILY_BUDGET_USD default; owner 2026-12-12 09:12 confirmed "cap each day's live budget to $25"); replays use the same cap per replayed day.
 - All research defaults — calibrate on separate training / validation / out-of-sample sessions after the PAPER month.
 
+## Trend-day engine values (2026-12-12; agents/trend.py — SHADOW, not traded)
+- Regime: window 30 closed 1-min bars (≥ 20 bars); S = 0.25 ER part (ER 0.2 → 0, 0.5 → 1) + 0.25 t part (|t| 6 = full) + 0.20 VWAP persistence + 0.15 structure + 0.15 delta (|delta share| 0.15 = full; renormalised without delta); TREND when |S| ≥ 0.55, ER ≥ 0.30, price on the right side of VWAP.
+- Plan: pullback to EMA9 ± 0.5 ATR holding EMA20 / VWAP + resumption bar, or close beyond the 20-bar extreme; ≤ 1.5 ATR beyond EMA9; stop at swing / pullback extreme ∓ 0.5 ATR, 1.5–5 ATR; T1 1.5 R, T2 4 R; time stop 45 min unpaid; ≤ 3 a day, 15 min apart, 09:30–14:45; Δ 0.45–0.65.
+- Decision: specialists ≥ −0.30 and Indicators not against at ≥ 60.
+- Evidence: test PF 0.86 (baseline), 0.83 (best train variant) → SHADOW. Switch with AGENTS_TREND_MODE=ACTIVE only after a variant shows test PF > 1 and avg R > 0.
+
 ## Needs an owner decision
+- The Strategies agent's veto on level plans: it refused all 73 entry cycles on 7 / 8 Dec (code-only simulation: −₹3,402 / +₹5,999). Options: keep it; make it advisory (code plans decided like trend plans); or keep it and judge after ~20 sessions of the live simulation beside it (recorded daily).
 - Risk §13 remaining (defaults in force until answered): GOAL_ACHIEVED_MULT 0 (stop on goal), month-end taper on, calendar-month goals, no manual trading assumed, PERF_MAX 1.5 (unused under AFFORD).
 - opt.MIN_STRIKE_OI: keep 8,500 lots (data-based, provisional) or restore the spec's 50,000.
 - ~~Trades per day~~ — **6** (owner brief 2026-12-12; was 10 from 2026-12-07 18:07). ~~Stop-noise review~~ — done 2026-12-12: stops moved to the index (above).
