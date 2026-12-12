@@ -29,6 +29,7 @@ from typing import Any
 from agents import trend as tr
 from engine.strat.dtme import confirmed_swings
 
+VARIANT: dict[str, Any] = {}  # set by --variant: triggers, regime_min, session_er_min, last_entry, chandelier_atr
 COST_PTS = 2.0
 SLIP_PTS = 0.5
 HARD_FLAT = dt.time(15, 15)
@@ -88,7 +89,9 @@ def manage(bars: list[dict[str, Any]], i: int, side: str, stop: float, atr: floa
             cur = (max(cur * up, e + COST_PTS)) * up
         if (best - entry) * up >= r:
             cur = (max(cur * up, e + COST_PTS)) * up
-        if half_done or (best - entry) * up >= r:
+        if VARIANT.get("chandelier_atr") and (half_done or (best - entry) * up >= r):
+            cur = max(cur * up, best * up - float(VARIANT["chandelier_atr"]) * atr) * up
+        elif half_done or (best - entry) * up >= r:
             hs, ls = confirmed_swings(bars[: j + 1], 3)
             sw = [x for x in (ls if up > 0 else hs) if _ist(x[0]) > t_in]
             if sw:
@@ -133,13 +136,23 @@ def run_day(bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         vw = pv / vol if vol else b["c"]
         win = bars[max(0, i - 119) : i + 1]
-        st = tr.trend_state({"bars": win, "indicators": {"vwap": vw}}, atr)
+        st = tr.trend_state({"bars": win, "indicators": {"vwap": vw}}, atr,
+                            regime_min=float(VARIANT.get("regime_min", tr.REGIME_MIN)))  # fmt: skip
         if st["regime"] not in ("TREND_UP", "TREND_DOWN"):
             continue
+        if VARIANT.get("last_entry") and t.time() > dt.time.fromisoformat(VARIANT["last_entry"]):
+            continue
+        if VARIANT.get("session_er_min"):  # a trend DAY: the session's own path efficiency since the open
+            sc = [x["c"] for x in bars[: i + 1]]
+            ser = abs(sc[-1] - bars[0]["o"]) / (sum(abs(sc[k] - sc[k - 1]) for k in range(1, len(sc))) or 1e-9)
+            if ser < float(VARIANT["session_er_min"]):
+                continue
         side = "CE" if st["regime"] == "TREND_UP" else "PE"
         cb = [{"t": x["t"], "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"], "v": x["v"], "d": 0.0} for x in win]
         sig = tr.trend_signal(win, cb, vw, atr, side)
         if sig.get("blocked"):
+            continue
+        if VARIANT.get("triggers") and sig["trigger"] not in VARIANT["triggers"]:
             continue
         res = manage(bars, i + 1, side, float(sig["stop_fut"]), atr)
         res.update(t=t.strftime("%Y-%m-%d %H:%M"), side=side, trigger=sig["trigger"], score=st["score"])
@@ -185,8 +198,50 @@ def stats(trades: list[dict[str, Any]], days: dict[str, list[dict[str, Any]]]) -
     }  # fmt: skip
 
 
+# declared BEFORE any variant was run (2026-12-12 11:25 IST); each is judged on TRAIN only
+VARIANTS: dict[str, dict[str, Any]] = {
+    "V0_baseline": {},
+    "V1_strong_regime_0.70": {"regime_min": 0.70},
+    "V2_breakout_only": {"triggers": ["CONTINUATION_BREAKOUT"]},
+    "V3_pullback_only": {"triggers": ["PULLBACK_RESUMPTION"]},
+    "V4_trend_day_session_er_0.35": {"session_er_min": 0.35},
+    "V5_morning_only_12:00": {"last_entry": "12:00"},
+    "V6_wide_stop_3atr_chandelier_3atr": {"stop_min_atr": 3.0, "chandelier_atr": 3.0},
+}
+
+
+def sweep(dsn: str, d0: str, d1: str) -> dict[str, Any]:
+    """Every declared variant on one period (the train period)."""
+    days = load(dsn, d0, d1)
+    out = {}
+    stop0 = tr.STOP_MIN_ATR
+    for name, v in VARIANTS.items():
+        VARIANT.clear()
+        VARIANT.update(v)
+        tr.STOP_MIN_ATR = float(v.get("stop_min_atr", stop0))
+        trades = [x for d in sorted(days) for x in run_day(days[d])]
+        out[name] = stats(trades, days)
+    tr.STOP_MIN_ATR = stop0
+    VARIANT.clear()
+    return out
+
+
 def main() -> int:
     dsn = os.environ["ENGINE_DSN"]
+    if sys.argv[1] == "--sweep":  # --sweep <train from> <train to>
+        print(json.dumps(sweep(dsn, sys.argv[2], sys.argv[3]), indent=1, default=str))
+        return 0
+    if sys.argv[1] == "--variant":  # --variant <name> <test from> <test to> [days…]
+        VARIANT.update(VARIANTS[sys.argv[2]])
+        tr.STOP_MIN_ATR = float(VARIANT.get("stop_min_atr", tr.STOP_MIN_ATR))
+        days = load(dsn, sys.argv[3], sys.argv[4])
+        trades = [x for d in sorted(days) for x in run_day(days[d])]
+        res: dict[str, Any] = {"variant": sys.argv[2], "test": stats(trades, days)}
+        if len(sys.argv) > 5:
+            nd = load(dsn, min(sys.argv[5:]), max(sys.argv[5:]))
+            res["days"] = {d: run_day(nd[d]) for d in sys.argv[5:] if d in nd}
+        print(json.dumps(res, indent=1, default=str))
+        return 0
     out: dict[str, Any] = {}
     for name, (d0, d1) in {"train": sys.argv[1:3], "test": sys.argv[3:5]}.items():
         days = load(dsn, d0, d1)
