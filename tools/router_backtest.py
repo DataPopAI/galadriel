@@ -279,8 +279,13 @@ def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset
         for x in trades[n]:
             by_day[n][x["t"][:10]] += x["pts"]
     daily = {n: [by_day[n].get(d, 0.0) for d in days_seen] for n in names}
-    return {"period": [d0, d1], "stats": {n: stats(trades[n], nd) for n in names}, "named_days": kept,
-            "trades": trades, "daily": daily}
+    return {
+        "period": [d0, d1],
+        "stats": {n: stats(trades[n], nd) for n in names},
+        "named_days": kept,
+        "trades": trades,
+        "daily": daily,
+    }
 
 
 WHY_VARIANT = "F2_F1_direction"
@@ -301,7 +306,9 @@ def main() -> int:
     a = sys.argv[1:]
     if a[0] == "--why":  # WHY_VARIANT env (default F2): every check's reading, direction and room included
         global WHY_VARIANT  # noqa: PLW0603
-        WHY_VARIANT = os.environ.get("WHY_VARIANT", "F2_F1_direction")  # --why <day>…: every 5-minute breakout close of the day with each check's reading
+        WHY_VARIANT = os.environ.get(
+            "WHY_VARIANT", "F2_F1_direction"
+        )  # --why <day>…: every 5-minute breakout close of the day with each check's reading
         res: dict[str, Any] = {}
         hist: deque[list[dict[str, Any]]] = deque(maxlen=14)
         for d, bars in sessions(dsn, min(a[1:]), max(a[1:])):

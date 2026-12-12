@@ -95,7 +95,7 @@ _S: dict[str, tuple[str, dict[str, float], str]] = {
     "sweep_reversal": ("REVERSAL", {}, "liquidity setup: a sweep of a level reclaimed"),
     "retest_entry": ("CONTINUATION", {"range": 0.3}, "liquidity setup: a broken level retested and held"),
     "trend_day_momentum": ("TREND_DAY", {}, "code plan agents/trend.py"),
-    "orb_5m_confirmed": ("BREAKOUT", {"range": 0.2, "compression": 0.7}, "code plan agents/orb.py"),
+    "orb_15m_confirmed": ("BREAKOUT", {"range": 0.2, "compression": 0.7}, "code plan agents/orb.py"),
     "long_straddle": ("VOLATILITY", {}, "code plan agents/straddle.py"),
 }
 

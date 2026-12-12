@@ -155,7 +155,9 @@ def _orb_view(now: dt.datetime) -> dict[str, Any]:
 
     v = aview(now, bid=100.0, ask=101.0)
     t0 = now.replace(hour=9, minute=15, second=0, microsecond=0)
-    path = [25502.0, 25506, 25500, 25505, 25504, 25506, 25508, 25510, 25512, 25516]  # OR 25499 … 25507
+    # 15-minute OR 25499 … 25507 (09:15–09:30), then the 09:30 bar closes 25516 beyond it
+    path = [25502.0, 25506, 25500, 25505, 25504, 25503, 25505, 25501, 25504, 25502, 25503, 25505, 25504, 25503, 25504,
+            25506, 25508, 25510, 25512, 25516]
     out, prev = [], path[0]
     for i, c in enumerate(path):
         out.append({"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": prev, "h": max(prev, c) + 1,
@@ -195,11 +197,11 @@ def test_end_to_end_confirmed_orb_enters_with_all_desks_and_holds_to_close(tmp_p
                     "contradiction_explanation": None, "thesis": "no level setup"}  # fmt: skip
         return brief_reply(m, system, u)
 
-    now = dt.datetime(2026, 12, 14, 9, 25, 20, tzinfo=IST)
+    now = dt.datetime(2026, 12, 14, 9, 35, 20, tzinfo=IST)
     rt = runtime(tmp_path, reply)
     assert rt.orch.s.orb_mode == "ACTIVE"
     rt.orch.day = now.date()  # skip the daily DB load; context as the archive would give it
-    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:20": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
+    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:30": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
                        "sessions": 14}  # fmt: skip
     rt.view = _orb_view(now)
     plans = rt.orch._plans(rt.view, now)

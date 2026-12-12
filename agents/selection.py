@@ -59,17 +59,35 @@ HARD_PREFIX = {
     "ROUTER": "prohibited by day type",
 }
 SOFT = {
-    "TWO_SIDED_MARKET", "NO_INDEPENDENT_CONFIRMATION", "AGAINST_ONE_SIDED_MARKET", "AGAINST_CONFIRMED_BREAKOUT",
-    "REGIME_BALANCE_NO_CONTINUATION", "REGIME_TREND_DOWN_NO_CE", "REGIME_TREND_UP_NO_PE", "SHADOW_MODE",
+    "TWO_SIDED_MARKET",
+    "NO_INDEPENDENT_CONFIRMATION",
+    "AGAINST_ONE_SIDED_MARKET",
+    "AGAINST_CONFIRMED_BREAKOUT",
+    "REGIME_BALANCE_NO_CONTINUATION",
+    "REGIME_TREND_DOWN_NO_CE",
+    "REGIME_TREND_UP_NO_PE",
+    "SHADOW_MODE",
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "SHADOW",
     "weights": {
-        "compat": 0.25, "signal": 0.20, "performance": 0.20, "orderflow": 0.15, "profit": 0.10, "quality": 0.10,
+        "compat": 0.25,
+        "signal": 0.20,
+        "performance": 0.20,
+        "orderflow": 0.15,
+        "profit": 0.10,
+        "quality": 0.10,
     },
-    "c_min": 0.35, "c_min_mixed": 0.45, "s_min": 55.0, "coverage_min": 0.60, "soft_penalty": 5.0,
-    "opposite_penalty": 0.15, "conflict_margin": 5.0, "support_cap": 10.0, "rho_same_family": 0.9,
+    "c_min": 0.35,
+    "c_min_mixed": 0.45,
+    "s_min": 55.0,
+    "coverage_min": 0.60,
+    "soft_penalty": 5.0,
+    "opposite_penalty": 0.15,
+    "conflict_margin": 5.0,
+    "support_cap": 10.0,
+    "rho_same_family": 0.9,
     "rho_cross_family": 0.6,
 }
 GROUP = {"BREAKOUT": "DIRECTIONAL_MOVE", "CONTINUATION": "DIRECTIONAL_MOVE", "TREND_DAY": "DIRECTIONAL_MOVE",

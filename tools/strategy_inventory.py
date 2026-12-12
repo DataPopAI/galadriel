@@ -21,7 +21,7 @@ from engine.strat.arbitration import ARCHETYPE
 ROOT = Path(__file__).resolve().parents[1]
 CODE_PLANS = {
     "trend_day_momentum": ("agents/trend.py", "Trend-day momentum (code)", "WITH", "trend_following"),
-    "orb_5m_confirmed": ("agents/orb.py", "Opening-range breakout, confirmed (code)", "WITH", "price"),
+    "orb_15m_confirmed": ("agents/orb.py", "15-minute opening-range breakout, confirmed (code)", "WITH", "price"),
     "long_straddle": ("agents/straddle.py", "Long ATM straddle (code)", "PER_TRADE", "options"),
 }
 

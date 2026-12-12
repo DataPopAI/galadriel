@@ -1,12 +1,19 @@
-"""Confirmed 5-minute opening-range breakout (owner 2026-12-12 15:22: "While the ORB breakout is about to take place
-check orderflow, options data (whether it's call writers waiting or put writers waiting around the range breakout levels
-and levels above it), volume of breakout, delta, check for fakeout, indicators etc. … after closing of candle out of
-opening/closing range of first 5 minute candle with high confidence and proof backed by data then only trade ORB
-setup. Take entries backed by data analysis from all desks.").
+"""Confirmed 15-minute opening-range breakout, entered on 5-minute closes (owner 2026-12-12 15:22 and 16:13:
+"While the ORB breakout is about to take place check orderflow, options data (whether it's call writers waiting or put
+writers waiting around the range breakout levels and levels above it), volume of breakout, delta, check for fakeout,
+indicators etc. … after closing of candle out of opening/closing range of first 5 minute candle with high confidence and proof backed by data then only trade ORB
+setup. Take entries backed by data analysis from all desks."; 16:13: "use 15 minutes candle to mark opening range.
+Decide direction, analyze data from all other desks, check if the breakout is powerful … if there is any resistance or
+support right around breakout").
 
-The setup (plan ``orb_5m_confirmed``, archetype BREAKOUT), evaluated only when a 5-minute bar CLOSES:
-* opening range (OR) = the first 5-minute bar, 09:15–09:20 (agents/daytype.py);
-* trigger = the FIRST 5-minute close beyond the OR high (CE) or low (PE), 09:20–11:00, one ORB trade a day;
+The setup (plan ``orb_15m_confirmed``, archetype BREAKOUT; ``orb_5m_confirmed`` before 2026-12-12 17:30), evaluated
+only when a 5-minute bar CLOSES:
+* opening range (OR) = the first 15 minutes, 09:15–09:30 (three 5-minute bars);
+* trigger = the FIRST 5-minute close beyond the OR high (CE) or low (PE), 09:30–11:30, one ORB trade a day;
+* market direction (agents/direction.py: previous sessions, the open, VWAP, 5-minute EMAs, the OR, delta, options and
+  futures OI buildup, book, the desks) must be ≥ +0.25 for a CE / ≤ −0.25 for a PE;
+* support / resistance within 1 R beyond the entry (previous high / low / close / value area / POC, week high / low)
+  unless the breakout bar is powerful (relative volume ≥ 2, close location ≥ 0.8): computed and shown, not enforced;
 * routing (agents/daytype.py ``route``): day type EARLY or TREND in this direction, never RANGE / WIDE_OPEN, and the
   5-minute direction filter agreeing — computed and shown, NOT enforced: neither improved the ORB in the history test
   (``LIVE_CHECKS``);
@@ -27,7 +34,7 @@ Desk checks at the moment of the close (LIVE ONLY — there is no option-chain o
 recordings of 2026-12-02, so these gates are designed from the research, run in paper, and logged for measurement;
 they are not part of the historical test):
 * OPTIONS — writers around the level: summed OI of the trade-expiry CE strikes from the breakout level to +150 pts
-  (CE) compared with the same strikes at the OR close (09:20 baseline): falling = call writers covering (fuel),
+  (CE) compared with the same strikes at the OR close (09:30 baseline): falling = call writers covering (fuel),
   rising > 5 % = call writers defending → BLOCK; put strikes from the level to −150: rising = put writers adding
   support (fuel), falling > 5 % = puts unwinding → BLOCK; mirrored for a PE. A CE-OI wall (≥ 1.5 × the median CE OI
   of the near strikes) within 1 R above the entry → BLOCK (no room to the first target). No fresh chain → BLOCK.
@@ -53,13 +60,16 @@ from agents.plans import MIN_STOP_FRAC, _pick_strike
 
 __all__ = ["STRATEGY_ID", "live_checks", "orb_plan", "orb_signal"]
 
-STRATEGY_ID = "orb_5m_confirmed"
-# the checks the out-of-sample test chose (tools/router_backtest.py, R1: train 2019–2022 PF 1.09, test 2023-01 …
-# 2026-12-08 PF 1.23, +0.11 R a trade). The 5-minute direction filter (R2, train PF 1.11 / t 0.67 vs R1's t 0.69) and
-# the day-type router (R3, train PF 0.86) did not improve it: they are computed, shown and logged (``on`` False), not
-# enforced, until paper outcomes say otherwise
-LIVE_CHECKS = ("clv", "relvol", "flow", "risk")
-LAST_ENTRY = dt.time(11, 0)
+STRATEGY_ID = "orb_15m_confirmed"  # was orb_5m_confirmed (5-minute range, R1) until 2026-12-12 17:30
+# owner 2026-12-12 16:13: the opening range is the FIRST 15-MINUTE candle (09:15–09:30); the market's direction from
+# the previous sessions + today (agents/direction.py) must agree. Out-of-sample test (tools/router_backtest.py, variants
+# F0–F6 declared 16:45 IST): F2 = fakeout checks + direction, chosen on train 2019–2022 (PF 1.36, +0.167 R, t 1.91), run
+# once on test 2023-01-01 … 2026-12-08: 237 trades, PF 1.30, +0.158 R, t 1.58, every year positive. The support /
+# resistance room check (F3, train PF 1.35) and the re-break after a fakeout (F4 / F5) did not improve it: shown, not
+# enforced.
+LIVE_CHECKS = ("clv", "relvol", "flow", "risk", "dir")
+OR_BARS = 3
+LAST_ENTRY = dt.time(11, 30)
 CLV_MIN = 0.6
 RELVOL_MIN = 1.2
 BUY_SHARE_MIN = 0.55
@@ -223,7 +233,7 @@ def _oi_sum(
 
 
 def oi_baseline(view: Mapping[str, Any]) -> dict[str, float]:
-    """The trade-expiry chain's OI per leg at this moment (taken once, at the OR close)."""
+    """The trade-expiry chain's OI per leg at this moment (taken once, when the opening range is complete)."""
     out: dict[str, float] = {}
     for r in (view.get("options") or {}).get("rows") or []:
         oi = _f(r.get("oi"))
@@ -324,12 +334,12 @@ def orb_plan(
     b5 = bars5(b1, now)
     if not b5:
         return None
-    if b5[0]["t"].time() == dt.time(9, 15) and not state.get("base_oi"):
+    if len(b5) >= OR_BARS and b5[0]["t"].time() == dt.time(9, 15) and not state.get("base_oi"):
         bo = oi_baseline(view)
         if bo:
             state["base_oi"], state["base_ts"] = bo, now.isoformat(timespec="seconds")
     vw = _f(((view.get("ind_live") or {}).get("vwap") or {}).get("value")) or session_vwap(raw)
-    sig = orb_signal(b5, ctx, vw)
+    sig = orb_signal(b5, ctx, vw, LIVE_CHECKS, OR_BARS, LAST_ENTRY)
     if sig.get("trigger") is None:  # the breakout bar stays the last closed bar for 5 minutes: the plan lives that long
         return None
     last = b5[-1]
@@ -337,7 +347,7 @@ def orb_plan(
     side = str(sig["side"])
     fut = _f((view.get("orderbook") or {}).get("last_price")) or _f((view.get("live") or {}).get("price"))
     plan: dict[str, Any] = {
-        "strategy": STRATEGY_ID, "name": "5-minute ORB, confirmed (code)", "side": side, "archetype": "BREAKOUT",
+        "strategy": STRATEGY_ID, "name": "15-minute ORB, confirmed (code)", "side": side, "archetype": "BREAKOUT",
         "signal_ts": last["t"].isoformat(), "bar_t": sig["bar_t"], "nifty_fut": fut, "trigger": sig["trigger"],
         "orb": {k: sig.get(k) for k in ("or_high", "or_low", "level", "stop_fut", "risk_pts", "close", "checks",
                                         "day_type", "dir5")},

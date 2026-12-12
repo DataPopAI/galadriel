@@ -19,7 +19,7 @@ GOOD_REPORTS = {a: {"direction": "LONG", "confidence": 70, "data_quality": "HIGH
 
 def regime(top: str, p: float = 0.7, mixed: bool = False) -> dict[str, Any]:
     rest = (1 - p) / 5
-    probs = {r: rest for r in ("STRONG_BULL", "STRONG_BEAR", "RANGE", "VOL_EXPANSION", "COMPRESSION", "TRANSITION")}
+    probs = dict.fromkeys(("STRONG_BULL", "STRONG_BEAR", "RANGE", "VOL_EXPANSION", "COMPRESSION", "TRANSITION"), rest)
     probs[top] = p
     return {"regime": "TRANSITION" if mixed else top, "held_regime": top, "probabilities": probs,
             "confidence": p, "mixed": mixed, "coverage": 0.9, "direction": "UP", "direction_score": 0.5}  # fmt: skip
@@ -121,7 +121,8 @@ def test_9_uncertain_regime_lowers_confidence_and_eligibility() -> None:
     ok = select(fade, regime("VOL_EXPANSION", 0.3), MATRIX, {}, GOOD_REPORTS, view(), NOW)
     assert ok["candidates"]  # C ≈ 0.43 ≥ 0.35: eligible in a clear regime
     r = select(fade, regime("VOL_EXPANSION", 0.3, mixed=True), MATRIX, {}, GOOD_REPORTS, view(), NOW)
-    assert r["rejected"] and "mixed" in r["rejected"][0]["reason"]  # < 0.45 when the regime is mixed
+    assert r["rejected"]
+    assert "mixed" in r["rejected"][0]["reason"]  # < 0.45 when the regime is mixed
 
 
 def _items(sid: str, r: float, n: int, regime6: str = "STRONG_BULL") -> list[dict[str, Any]]:
@@ -159,7 +160,9 @@ def test_small_samples_never_drive_performance() -> None:
 def test_matrix_covers_every_entry_strategy_and_is_side_aware() -> None:
     import yaml
 
-    reg = yaml.safe_load(open("spec/strategy_registry.yaml"))
+    from pathlib import Path
+
+    reg = yaml.safe_load(Path("spec/strategy_registry.yaml").read_text())
     entries = {s["id"] for s in reg["strategies"] if s["auction_relation"] != "NOT_AN_ENTRY"}
     assert entries <= set(DEFAULTS)
     assert set(NON_ENTRY) == {s["id"] for s in reg["strategies"]} - entries

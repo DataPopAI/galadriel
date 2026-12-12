@@ -315,7 +315,7 @@ def decide(  # noqa: PLR0917
 
 
 TREND_ID = "trend_day_momentum"
-ORB_ID = "orb_5m_confirmed"
+ORB_ID = "orb_15m_confirmed"
 CODE_PRIMARY = (ORB_ID, TREND_ID)
 TREND_SPECIALIST_MIN = -0.30  # one specialist strongly against (e.g. Orderbook 65 ≈ −0.26) is not a veto; two are
 # the ORB needs every desk broadly WITH it (owner: "entries backed by data analysis from all desks"): the weighted
