@@ -137,7 +137,8 @@ def main() -> int:
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
-                             "status": collections.Counter(), "held": collections.Counter()}  # fmt: skip
+                             "status": collections.Counter(), "held": collections.Counter(),
+                             "sel": [], "sel_fp": None, "sel_steps": collections.Counter()}  # fmt: skip
     feed = lv._feed
     t_wall = time.monotonic()
 
@@ -149,6 +150,18 @@ def main() -> int:
         rt.view = lv.payload(now, 0.0, lv.health(now, rec_ns=ns))
         rt.think(now)
         state["status"][rt.orch.status] += 1
+        sel = rt.orch.selection or {}
+        if sel.get("result"):
+            pick = sel.get("selected") or {}
+            state["sel_steps"][f"{pick.get('strategy')} {pick.get('direction')}" if pick else "NO_TRADE"] += 1
+            if sel.get("fingerprint") != state["sel_fp"]:
+                state["sel_fp"] = sel.get("fingerprint")
+                state["sel"].append({"ts": now.strftime("%H:%M:%S"), "result": sel["result"],
+                                     "selected": pick.get("strategy"), "direction": pick.get("direction"),
+                                     "score": pick.get("score"), "why": sel.get("no_trade_reason"),
+                                     "regime": sel.get("regime"), "dir": sel.get("direction_score"),
+                                     "candidates": [(c["strategy"], c["side"], c["score"]) for c in
+                                                    sel.get("candidates") or []][:6]})  # fmt: skip
         g = rt.orch.gate
         if g and g.get("live_plans") and not g.get("entry_due"):
             why = g.get("block") or ("STALE_SNAPSHOT" if g.get("stale_snapshot") else
@@ -213,6 +226,9 @@ def main() -> int:
                                 for a in t.get("exit_audits") or []]} for t in trades],
         },
         "trade_management": dtme,
+        "selection_shadow": {"steps": dict(state["sel_steps"].most_common(12)), "changes": len(state["sel"]),
+                             "selected_changes": [x for x in state["sel"] if x["result"] == "SELECTED"][:40],
+                             "first_changes": state["sel"][:25]},
         "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),
                      "pnl_net": sim.get("pnl_net")},
         "model_calls": len([c for c in calls if c.get("in") is not None]),
