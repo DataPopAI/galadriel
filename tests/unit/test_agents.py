@@ -565,6 +565,10 @@ def test_no_agent_sees_a_stale_price() -> None:
     v["opt_depth"] = {SYM: {"bid": 100.0, "ask": 100.2, "valid": True, "age_sec": 1.0, "ask_qty5": 650}}
     v["live"]["data_ts"] = NOW.isoformat()
     ce = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}[(25500, "CE")]
+    # a book with no fresh socket / chain quote to check it against is not trusted (audit 2026-12-13)
+    assert ce["stale"]
+    v["quotes"][SYM].update(ts=(NOW - dt.timedelta(seconds=2)).isoformat(), bid=100.0, ask=100.3)
+    ce = {(q["strike"], q["type"]): q for q in near_atm_quotes(v, 2, NOW)}[(25500, "CE")]
     assert not ce["stale"]
     assert ce["price_src"] == "depth"
     assert ce["book"]["ask"] == 100.2
@@ -726,3 +730,28 @@ def test_a_trap_reversal_needs_a_major_level() -> None:
     v["key_levels"][0]["sources"] = ["prev-day low", "today HVN"]
     (q,) = trade_plans(v, reg, CFG, NOW)
     assert q.get("blocked") != "NOT_AT_KEY_LEVEL"
+
+
+def test_leg_quote_rejects_depth_book_that_disagrees_with_socket_and_chain():
+    """Trade-price audit 2026-12-13: a depth book carrying another strike's price (age 0) must not price a leg."""
+    import datetime as _dt
+
+    from agents.facts import leg_quote
+
+    now = _dt.datetime.fromisoformat("2026-12-08T10:30:01+05:30")
+    sym = "NSE:NIFTY26D1526100CE"
+    row = {"symbol": sym, "bid": 245.65, "ask": 246.3, "ltp": 246.0}
+    view = {
+        "live": {"data_ts": "2026-12-08T10:30:00+05:30"},
+        "opt_depth": {sym: {"bid": 270.15, "ask": 271.0, "age_sec": 0.0, "valid": True}},
+        "quotes": {sym: {"bid": 245.65, "ask": 246.3, "ltp": 246.0, "ts": "2026-12-08T10:29:59+05:30"}},
+        "options": {"snapshot_ts": "2026-12-08T10:29:58+05:30"},
+    }
+    q = leg_quote(view, row, now)
+    assert q["src"] == "quote"
+    assert q["ask"] == 246.3
+    assert q["depth_check"].startswith("DISAGREES")
+    view["opt_depth"][sym] = {"bid": 245.7, "ask": 246.2, "age_sec": 0.0, "valid": True}
+    q = leg_quote(view, row, now)
+    assert q["src"] == "depth"
+    assert q["depth_check"] == "AGREES"

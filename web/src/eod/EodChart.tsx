@@ -329,6 +329,17 @@ function SignalCard({
               </td>
             </tr>
           ) : null}
+          <tr>
+            <td>Prices</td>
+            <td>
+              {s.legs !== undefined && s.legs.length > 1
+                ? "Exit is the lot-weighted average of the exits above. "
+                : ""}
+              Paper fills buy at the ask and sell at the bid of this contract at
+              that second; Fyers candles plot the last traded price, so they can
+              differ by the spread.
+            </td>
+          </tr>
           {s.runner_view ? (
             <tr>
               <td>Runner</td>

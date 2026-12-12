@@ -94,15 +94,43 @@ def leg_quote(view: Mapping[str, Any], row: Mapping[str, Any], now: dt.datetime)
     if ca is not None:
         cands.append(("chain", ca, row.get("bid"), row.get("ask"), row.get("ltp"), None))
     priced = [c for c in cands if c[2] is not None and c[3] is not None]
+    # the option's own depth book is used only while it AGREES with a fresh socket / chain quote of the same symbol
+    # (trade-price audit 2026-12-13: after the recorder re-centred the ATM depth subscription, books carried another
+    # strike's / a frozen price with age 0 — 8 Dec 10:30 "26100 CE" book 270.15 / 271.00 vs socket and chain
+    # 245.65 / 246.30 — and PAPER fills were booked on them). Tolerance: half the reference spread + 0.5 % of its mid,
+    # at least 2 ticks.
+    depth_check = None
+    if priced and priced[0][0] == "depth":
+        refs = [c for c in priced[1:] if c[1] <= PRICE_MAX_AGE_SEC]
+        d = priced[0]
+        if not refs:
+            depth_check = "UNVERIFIED_NO_FRESH_REFERENCE"
+        else:
+            r = refs[0]
+            dm, rm = (float(d[2]) + float(d[3])) / 2, (float(r[2]) + float(r[3])) / 2
+            tol = max(0.10, 0.5 * (float(r[3]) - float(r[2])) + 0.005 * rm)
+            depth_check = "AGREES" if abs(dm - rm) <= tol else f"DISAGREES ({dm:.2f} vs {r[0]} {rm:.2f})"
+        if depth_check != "AGREES":
+            priced = priced[1:]
     if not priced:
-        return {"src": None, "age_sec": None, "bid": None, "ask": None, "ltp": None, "fresh": False, "book": None}
+        return {
+            "src": None,
+            "age_sec": None,
+            "bid": None,
+            "ask": None,
+            "ltp": None,
+            "fresh": False,
+            "book": None,
+            "depth_check": depth_check,
+        }
     # priority, not newest stamp: the book and the socket push only on change, so a quiet but current price
     # carries an older stamp than the chain's 3-s poll; each is used only while within PRICE_MAX_AGE_SEC
     fresh = [c for c in priced if c[1] <= PRICE_MAX_AGE_SEC]
     best = fresh[0] if fresh else min(priced, key=lambda c: c[1])
     ltp = best[4] if best[4] is not None else next((c[4] for c in priced if c[4] is not None), None)
     return {"src": best[0], "age_sec": round(max(best[1], 0.0), 1), "bid": float(best[2]), "ask": float(best[3]),
-            "ltp": ltp, "fresh": best[1] <= PRICE_MAX_AGE_SEC, "book": best[5]}  # fmt: skip
+            "ltp": ltp, "fresh": best[1] <= PRICE_MAX_AGE_SEC, "book": best[5],
+            "depth_check": depth_check}  # fmt: skip
 
 
 def near_atm_quotes(view: Mapping[str, Any], width: int = 3, now: dt.datetime | None = None) -> list[dict[str, Any]]:
