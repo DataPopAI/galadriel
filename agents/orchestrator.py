@@ -36,10 +36,13 @@ from typing import Any
 
 from agents.approval import RiskApprover, review_structure
 from agents.broker import Broker
+from agents.daytype import ROUTER_RULES, bars5, context_from_db, day_type, direction_5m, route, session_vwap
 from agents.decision import SPECIALISTS, MarketBias, decide, specialist_score
 from agents.desks import DeskAgent
 from agents.facts import desk_facts
 from agents.memory_ctx import MemoryStore
+from agents.orb import STRATEGY_ID as ORB_ID
+from agents.orb import orb_plan
 from agents.plans import trade_plans
 from agents.protocol import make_snapshot
 from agents.risk import PaperBook, RiskGuard, quote_for
@@ -89,6 +92,10 @@ class Orchestrator:
         self.gate: dict[str, Any] = {}
         self.trend: dict[str, Any] = {}
         self.trend_entries: list[dt.datetime] = []
+        # day-type router + 5-minute direction (agents/daytype.py) and the confirmed ORB (agents/orb.py)
+        self.router: dict[str, Any] = {}
+        self.orb_ctx: dict[str, Any] = {}
+        self.orb_state: dict[str, Any] = {}
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -179,6 +186,9 @@ class Orchestrator:
             self.seen_plans = set()
             # trade-management weights / bands / mode from galadriel.dtme_config (else the code's defaults)
             self.supervisor.dtme_cfg = merge_config(load_config_rows(os.environ.get("ENGINE_DSN")))
+            # daily context for the router / ORB: daily ATR, previous 5-minute closes, time-of-day volume
+            self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
+            self.orb_state = {}
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
             self.status = "MARKET_CLOSED"
@@ -324,9 +334,32 @@ class Orchestrator:
             view.get("orderbook"), Mapping) else None)  # fmt: skip
         today = [t for t in self.trend_entries if t.date() == now.date()]
         tp = trend_plan(view, self.cfg, now, self.trend, today)
+        # the day-type router and the 5-minute direction filter (owner 2026-12-12 15:22): the day type decides which
+        # strategy families may speak; the 5-minute direction decides the side; 1-minute bars only time entries
+        raw = view.get("bars") or []
+        b5 = bars5(raw, now)
+        vw = (((view.get("ind_live") or {}).get("vwap") or {}).get("value")) or session_vwap(raw)
+        vw = None if vw is None else float(vw)
+        dtype = day_type(b5, vw, self.orb_ctx.get("atr_d")) if b5 else {"type": "NO_DATA"}
+        dir5 = direction_5m(b5, vw, self.orb_ctx.get("prior_closes") or ())
+        self.router = {"day_type": dtype, "dir5": dir5, "rules": ROUTER_RULES, "ctx_sessions":
+                       self.orb_ctx.get("sessions"), "ctx_error": self.orb_ctx.get("error")}  # fmt: skip
+        if tp is not None and not tp.get("blocked"):
+            ok, why = route("TREND_DAY", str(tp["side"]), dtype, dir5)
+            tp = {**tp, "router": why} if ok else {**tp, "blocked": f"ROUTER: {why}", "router": why}
         if tp is not None and str(self.s.trend_mode).upper() != "ACTIVE" and not tp.get("blocked"):
             tp = {**tp, "blocked": "SHADOW_MODE", "shadow_signal": True}  # shown and logged, never decided
-        return [*plans, tp] if tp is not None else plans
+        for p in plans:  # level / reversal strategies: the router's verdict is logged, not enforced (untested)
+            if p.get("side") in ("CE", "PE"):
+                ok, why = route("LEVEL", str(p["side"]), dtype, dir5)
+                p["router_shadow"] = "allowed" if ok else f"would block: {why}"
+        op = orb_plan(view, self.cfg, now, self.orb_ctx, self.orb_state) if self.orb_ctx.get("atr_d") else None
+        if op is not None and str(self.s.orb_mode).upper() != "ACTIVE" and not op.get("blocked"):
+            op = {**op, "blocked": "SHADOW_MODE", "shadow_signal": True}
+        self.router["orb"] = None if op is None else {k: op.get(k) for k in (
+            "side", "bar_t", "blocked", "orb", "desk_checks", "at_level", "strike", "entry_premium")}  # fmt: skip
+        extra = [x for x in (op, tp) if x is not None]
+        return [*plans, *extra]
 
     def _execute_structure(  # noqa: PLR0917
         self,
@@ -488,6 +521,8 @@ class Orchestrator:
             pos = self.supervisor.open_from(order, risk, dec, setup, item.get("reports") or {}, snap, q, now)
             if pos is not None and dec.get("strategy") == TREND_ID:
                 self.trend_entries.append(now)  # cooldown and the day's cap of trend entries
+            if pos is not None and dec.get("strategy") == ORB_ID:
+                self.orb_state["taken"] = True  # one ORB trade a day
         self.status = "EXECUTED" if pos is not None else "EXECUTION_" + order.status
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
 
@@ -611,6 +646,7 @@ class Orchestrator:
             "rules": [r["text"] for r in self.memory.rules] or None,
             "entry_gate": self.gate or None,
             "trend": self.trend or None,
+            "router": self.router or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

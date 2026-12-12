@@ -82,6 +82,13 @@ def _pullback_path() -> list[float]:
     return [*p, top - 2, top - 5, top - 6, top - 1]
 
 
+def _session_path() -> list[float]:
+    # the same trend from the 09:15 open (the day-type router needs the opening range): 60 bars before, then the
+    # pullback path — 104 bars ending at NOW (11:00)
+    pre = [25440 - 2.5 * (60 - i) + (1.5 if i % 2 else 0) for i in range(60)]
+    return [*pre, *_pullback_path()]
+
+
 def test_pullback_resumption_in_a_trend_makes_a_plan_with_a_structural_stop() -> None:
     v = _tview(_pullback_path())
     st = trend_state(v, 6.0)
@@ -165,7 +172,7 @@ def test_end_to_end_the_runtime_enters_the_trend_when_the_strategies_agent_decli
 
     rt = runtime(tmp_path, reply)
     rt.s = rt.orch.s = replace(rt.s, trend_mode="ACTIVE")
-    v = _tview(_pullback_path())
+    v = _tview(_session_path())
     v["live"]["data_ts"] = NOW.isoformat()
     v["strategies"]["eval_ts"] = NOW.isoformat()
     rt.view = v
@@ -188,8 +195,20 @@ def test_shadow_mode_shows_the_trend_signal_but_never_trades(tmp_path: Any) -> N
 
     rt = runtime(tmp_path)
     assert rt.orch.s.trend_mode == "SHADOW"  # the default until out-of-sample evidence says otherwise
-    v = _tview(_pullback_path())
+    v = _tview(_session_path())
     v["live"]["data_ts"] = NOW.isoformat()
     tp = next(p for p in rt.orch._plans(v, NOW) if p["strategy"] == STRATEGY_ID)
     assert tp["blocked"] == "SHADOW_MODE"
     assert tp["shadow_signal"] is True
+
+
+def test_router_blocks_the_trend_plan_without_a_trend_day(tmp_path: Any) -> None:
+    from tests.unit.test_agents import runtime
+
+    rt = runtime(tmp_path)
+    rt.s = rt.orch.s = replace(rt.s, trend_mode="ACTIVE")
+    v = _tview(_pullback_path())  # bars from 10:15 only: no opening range, no day type
+    v["live"]["data_ts"] = NOW.isoformat()
+    tp = next(p for p in rt.orch._plans(v, NOW) if p["strategy"] == STRATEGY_ID)
+    assert str(tp["blocked"]).startswith("ROUTER:")
+    assert rt.orch.router["day_type"]["type"] == "NO_OPENING_RANGE"

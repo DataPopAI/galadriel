@@ -15,7 +15,8 @@ closed only when its last minute has closed. Daily context (ATR, the previous cl
 Formulas
 * Opening range (OR) = the first 5-minute bar, 09:15–09:20 (high, low, width W).
 * Session efficiency ER₅ = |C − O_open| / Σ|ΔC| over today's closed 5-minute closes (Kaufman).
-* VWAP side share = share of today's closed 5-minute closes above (below) the session VWAP.
+* VWAP side share = share of today's closed 5-minute closes above (below) the session VWAP as it stood at that bar
+  (running VWAP from the 5-minute bars' typical price × volume).
 * Direction filter (5-minute): +1 when close > VWAP and EMA9₅ > EMA21₅; −1 when close < VWAP and EMA9₅ < EMA21₅;
   else 0. EMAs run over the previous session's last 5-minute closes + today's (warm-up, no gap reset).
 * Day type at each closed 5-minute bar:
@@ -114,6 +115,7 @@ def bars5(bars: Sequence[Mapping[str, Any]], now: dt.datetime | None = None) -> 
             if bvc is not None:
                 x["bvc_buy"] = (x["bvc_buy"] or 0.0) + bvc
         last_t = t if last_t is None or t > last_t else last_t
+    now = _ts(now) if now is not None else None
     res = []
     for k in sorted(out):
         end = k + dt.timedelta(minutes=5)
@@ -174,7 +176,16 @@ def day_type(b5: Sequence[Mapping[str, Any]], vwap: float | None, atr_d: float |
     c = [float(b["c"]) for b in b5]
     path = sum(abs(c[i] - c[i - 1]) for i in range(1, len(c))) + abs(c[0] - float(orb["o"]))
     er = abs(c[-1] - float(orb["o"])) / path if path > 0 else 0.0
-    above = None if vwap is None else sum(1 for x in c if x > vwap) / len(c)
+    # the share of closes above the VWAP AS IT STOOD AT EACH BAR (running, from the 5-minute bars' typical price ×
+    # volume); against today's final VWAP a steady trend would show only ~50 % (VWAP lags to the middle)
+    pv = vv = 0.0
+    hits = 0
+    for b in b5:
+        pv += (float(b["h"]) + float(b["l"]) + float(b["c"])) / 3 * float(b["v"])
+        vv += float(b["v"])
+        ref = pv / vv if vv else vwap
+        hits += ref is not None and float(b["c"]) > ref
+    above = hits / len(c) if (vv or vwap is not None) else None
     out.update(er5=round(er, 3), above_vwap=None if above is None else round(above, 2), bars=len(b5))
     now_t = b5[-1]["t"].time()
     up_through = any(float(b["h"]) > hi for b in after)

@@ -70,6 +70,9 @@ class Settings:
     # ACTIVE = trend entries are decided. SHADOW until a variant has positive out-of-sample expectancy
     # (tools/trend_backtest.py, 2026-12-12: baseline test PF 0.86, −0.11 R a trade)
     trend_mode: str = "SHADOW"
+    # confirmed 5-minute ORB (agents/orb.py): SHADOW until tools/router_backtest.py's chosen variant passes the
+    # out-of-sample bar (test PF > 1 and average R > 0); the live-only desk checks are measured in paper
+    orb_mode: str = "SHADOW"
     max_trades_day: int = 6  # owner 2026-12-12 brief: 6 a day or the daily loss limit, whichever first (was 10)
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)

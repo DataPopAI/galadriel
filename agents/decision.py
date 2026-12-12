@@ -185,9 +185,12 @@ def decide(  # noqa: PLR0917
     # trend days (agents/trend.py; owner 2026-12-12 11:02): when the code's trend engine has a live trend-following
     # plan and the Strategies agent did not choose another valid setup, the trend is decided from the price path
     # with the specialists as checks — a level's two-sided tape no longer vetoes a two-hour trend on its own
-    trend = next((p for p in plans if p.get("strategy") == TREND_ID and not p.get("blocked")), None)
-    if trend is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, TREND_ID)):
-        return _decide_trend(out, reports, s, trend, reasons, stages)
+    # code-primary plans (owner 2026-12-12 15:22, day-type routing): the confirmed 5-minute ORB first (a bar-close
+    # event inside its own window), then the trend-day plan — each already passed the router and its own checks
+    code = next((p for cid in (ORB_ID, TREND_ID) for p in plans if p.get("strategy") == cid and not p.get("blocked")),
+                None)  # fmt: skip
+    if code is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, *CODE_PRIMARY)):
+        return _decide_trend(out, reports, s, code, reasons, stages)
     plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)
     side = None if plan is None else str(plan.get("side"))
     mand: list[str] = []
@@ -307,7 +310,14 @@ def decide(  # noqa: PLR0917
 
 
 TREND_ID = "trend_day_momentum"
+ORB_ID = "orb_5m_confirmed"
+CODE_PRIMARY = (ORB_ID, TREND_ID)
 TREND_SPECIALIST_MIN = -0.30  # one specialist strongly against (e.g. Orderbook 65 ≈ −0.26) is not a veto; two are
+# the ORB needs every desk broadly WITH it (owner: "entries backed by data analysis from all desks"): the weighted
+# specialist score ≥ 0 and no specialist against at confidence ≥ CRITICAL_CONF
+ORB_SPECIALIST_MIN = 0.0
+SOURCE = {True: "code ORB (agents/orb.py)", False: "code trend engine (agents/trend.py)"}
+ORB_STRENGTH = 0.75  # confidence 75 once every check passed; to be replaced by a calibrated P(win) (meta-label)
 PLAN_KEYS = ("strategy", "side", "strike", "symbol", "expiry", "entry_premium", "stop_premium", "target_premium",
              "paid_premium", "reward_risk", "invalidation", "nifty_fut", "time_stop_min", "delta", "management",
              "archetype", "at_level", "signal_ts", "legs", "structure")  # fmt: skip
@@ -326,8 +336,14 @@ def _decide_trend(  # noqa: PLR0917
     confidence ≥ CRITICAL_CONF (it reads trend and momentum), and the three specialists together may not be broadly
     against (weighted score ≥ TREND_SPECIALIST_MIN). The Strategies agent's view is recorded, not a veto."""
     side = str(plan["side"])
+    sid = str(plan.get("strategy") or TREND_ID)
+    orb = sid == ORB_ID
     st = plan.get("trend") or {}
-    out.update(strategy=TREND_ID, side=side, setup_valid=True)
+    if orb:  # every fakeout and desk check passed (else the plan is blocked): a fixed strength until outcomes exist
+        st = {"regime": ((plan.get("orb") or {}).get("day_type") or {}).get("type"), "score": ORB_STRENGTH,
+              "parts": {}}  # fmt: skip
+    smin = ORB_SPECIALIST_MIN if orb else TREND_SPECIALIST_MIN
+    out.update(strategy=sid, side=side, setup_valid=True)
     num = den = 0.0
     for a in SPECIALISTS:
         r = reports.get(a) or {}
@@ -339,7 +355,7 @@ def _decide_trend(  # noqa: PLR0917
     spec = round(num / den, 3) if den else 0.0
     strength = abs(float(st.get("score") or 0))
     out["consensus_score"] = round(0.5 * strength + 0.5 * max(spec, 0.0), 3)
-    agrees = bool(s.get("setup_valid")) and s.get("strategy") == TREND_ID
+    agrees = bool(s.get("setup_valid")) and s.get("strategy") == sid
     thesis = str(s.get("thesis") or "no setup")[:120]
     advisory = "agrees" if agrees else f"did not choose it ({thesis})"
     stages["5_trend"] = {"regime": st.get("regime"), "score": st.get("score"), "parts": st.get("parts"),
@@ -350,16 +366,17 @@ def _decide_trend(  # noqa: PLR0917
         "contradicting": out["contradicting_agents"],
         "neutral": out["neutral_agents"],
     }
-    ind = reports.get("indicators") or {}
-    if (_sign(ind.get("direction"), side) < 0 and float(ind.get("confidence") or 0) >= CRITICAL_CONF
-            and ind.get("data_quality") in ("HIGH", "MEDIUM")):  # fmt: skip
-        stages["6_critical"] = f"indicators {ind.get('direction')} {ind.get('confidence')}"
-        reasons.append(f"stage 6: the Indicators agent reads against the trend ({ind.get('direction')} "
-                       f"{ind.get('confidence')}) — no trend entry")  # fmt: skip
-        return out
-    if spec < TREND_SPECIALIST_MIN:
+    for a in SPECIALISTS if orb else ("indicators",):  # the ORB: no desk strongly against; trend: Indicators
+        r = reports.get(a) or {}
+        if (_sign(r.get("direction"), side) < 0 and float(r.get("confidence") or 0) >= CRITICAL_CONF
+                and r.get("data_quality") in ("HIGH", "MEDIUM")):  # fmt: skip
+            stages["6_critical"] = f"{a} {r.get('direction')} {r.get('confidence')}"
+            reasons.append(f"stage 6: the {a.capitalize()} agent reads against it ({r.get('direction')} "
+                           f"{r.get('confidence')}) — no {sid} entry")  # fmt: skip
+            return out
+    if spec < smin:
         stages["6_critical"] = f"specialists {spec:+.2f}"
-        reasons.append(f"stage 6: the specialists together are against ({spec:+.2f} < {TREND_SPECIALIST_MIN})")
+        reasons.append(f"stage 6: the specialists together are not with it ({spec:+.2f} < {smin})")
         return out
     stages["6_critical"] = "NONE"
     out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
@@ -367,20 +384,24 @@ def _decide_trend(  # noqa: PLR0917
     # the setup that risk approval, the supervisor and the journal see: the code's trend engine (confidence = its
     # score × 100), with the Strategies agent's own answer attached beside it by the orchestrator
     out["code_setup"] = {
-        "setup_valid": True, "strategy": TREND_ID, "direction": out["decision"],
+        "setup_valid": True, "strategy": sid, "direction": out["decision"],
         "confidence": round(100 * strength), "quality": "A" if strength >= 0.7 else "B",
-        "thesis": str(plan.get("at_level") or "")[:200], "source": "code trend engine (agents/trend.py)",
+        "thesis": str(plan.get("at_level") or "")[:200], "source": SOURCE[orb],
         "mandatory_conditions": [
-            {"condition": f"{st.get('regime')} score ≥ 0.55 (now {st.get('score')})", "met": True},
+            {"condition": f"day type {st.get('regime')}" if orb else
+             f"{st.get('regime')} score ≥ 0.55 (now {st.get('score')})", "met": True},
             {"condition": f"trigger {plan.get('trigger')}", "met": True},
-            {"condition": f"specialists ≥ {TREND_SPECIALIST_MIN} (now {spec:+.2f})", "met": True},
+            {"condition": f"specialists ≥ {smin} (now {spec:+.2f})", "met": True},
+            *([{"condition": f"{r['check']} ({r.get('value')})", "met": True}
+               for r in ((plan.get("orb") or {}).get("checks") or []) if r.get("on")]
+              + [{"condition": f"{r['desk']}: {r['check']}", "met": True} for r in plan.get("desk_checks") or []]),
         ],
     }  # fmt: skip
     reasons.append(
         f"stage 5: {st.get('regime')} (score {st.get('score')}, ER {(st.get('parts') or {}).get('er')}, "
         f"t {(st.get('parts') or {}).get('t')}) — {plan.get('trigger')}; Strategies agent {advisory}"
     )
-    reasons.append(f"stage 7: {out['decision']} {TREND_ID} — specialists {spec:+.2f} ≥ {TREND_SPECIALIST_MIN}")
+    reasons.append(f"stage 7: {out['decision']} {sid} — specialists {spec:+.2f} ≥ {smin}")
     return out
 
 
