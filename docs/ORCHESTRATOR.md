@@ -763,3 +763,26 @@ metrics; VOC; the counterfactual simulation (ask entry, bid exit, stop sequencin
 policy (statistical veto blocks, the agent's refusal alone never blocks, desk conflict → confirmation); vetoed selection
 → next alternative; nothing in shadow. DB test: counterfactual_ledger rows land in Postgres. 1,168 tests pass.
 
+**Replays of 7 / 8 Dec on 9279c1d (finished 22:51 IST; walk-forward model: 8 outcomes / 2 sessions for 7 Dec, 14 / 3
+for 8 Dec — `tools/veto_compare.py`, `/var/lib/galadriel/replays/VETO_COMPARE.json`).** Per lot net of costs unless stated.
+
+| Mechanism | Trades | Won | Net ₹ | Expectancy ₹ (95 % CI) | PF | Max DD ₹ | Vetoed: missed winners / prevented losers | VOC ₹ | False-veto rate |
+|---|---|---|---|---|---|---|---|---|---|
+| A unrestricted veto (7c246a6) | 1 | 1 | +522 | — | — | 0 | 6 (+8,315) / 4 (−5,576) | **+2,738** | 0.60 |
+| B statistical veto (new) | 12 | 6 | **+4,666** | +389 (−672 … +1,450) | 1.84 | 4,229 | 1 (+1,891) / 4 (−1,722) not traded; 0 statistical vetoes | +169 | 0.20 |
+| C advisory-only | = B (no statistical veto fired) | | | | | | | | |
+| D code simulation (no agent, tracker gates; position-sized) | 12 | 8 | +5,134 | +428 (−2,215 … +3,071) | 1.30 | 15,108 | — | — | — |
+
+B by day: 7 Dec 6 trades +₹2,785 (flow_ofi_thin_book PE +1,869 TARGET; retest_entry CE −1,224 TIME_STOP and +985;
+trapped_reversal CE +1,281 TRAIL; absorption_breakout PE −63 / −63); 8 Dec 6 trades +₹1,881 (absorption_breakout CE
++2,156 TARGET and +3,644 TARGET2; flow_ofi_thin_book CE +310 / −920; vp_value_area_acceptance CE −2,800 TIME_STOP;
+trend_day_momentum CE −509). Candidates: 7 Dec RISK_APPROVE 5, NOT_SELECTED 3, RISK_REQUEST_MODIFICATION 1; 8 Dec
+RISK_APPROVE 4, RISK_REQUEST_MODIFICATION 1. Risk kept the final word (2 modification requests, no order).
+
+The Strategies agent's refusals on the new candidate set, had they been absolute: 12 refused, 5 winners (+₹5,417), 7
+losers (−₹6,078), **VOC −₹660** (they would have saved money here), false-veto rate 0.42 — the opposite sign of the
+earlier run (+₹2,738). Two days, 12–14 candidates: no conclusion either way; the agent's calibration accumulates in
+the ledger and earns weight only out of sample.
+
+Reading: B made 12 trades vs 1 and +₹4,666 vs +₹522, with a far smaller drawdown than the code simulation (₹4,229 vs
+₹15,108). The expectancy interval includes zero (n 12): not evidence of edge. Thresholds were not tuned on these days.
