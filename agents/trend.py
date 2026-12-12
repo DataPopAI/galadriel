@@ -23,10 +23,11 @@ time-series momentum on the intraday scale (Moskowitz, Ooi & Pedersen 2012; Gao,
 momentum; Kaufman 1995 for ER): in a trend regime the next move is more likely WITH the path than against it.
 
 The entry (plan ``trend_day_momentum``, archetype TREND_DAY) only in a trend regime, on a closed-bar trigger:
-* **pullback resumption** — in the last 6 bars price came back to within 0.5 ATR of the 20-bar EMA (or VWAP), and the
-  last bar closed above the previous bar's high and above the 9-bar EMA (mirror for shorts);
+* **pullback resumption** — in the last 6 bars price came back to the 9-bar EMA (within 0.5 ATR) without closing
+  through the 20-bar EMA / VWAP, and the last bar closed above the previous bar's high and above the 9-bar EMA
+  (mirror for shorts);
 * **continuation breakout** — the last bar closed beyond the previous 20 bars' extreme with delta in its direction;
-* never chasing: not more than 2.5 ATR beyond the 20-bar EMA. Stop on the index below the latest confirmed swing low /
+* never chasing: not more than 1.5 ATR beyond the 9-bar EMA. Stop on the index below the latest confirmed swing low /
   the pullback low − 0.5 ATR (at least 1.5 ATR, at most 5 ATR away); T1 = 1.5 R (partial), T2 = 4 R — the trade-
   management engine keeps the runner beyond T2 while continuation holds. At most 3 trend entries a day, 15 min apart.
 
@@ -46,7 +47,7 @@ from agents.facts import near_atm_quotes
 from agents.plans import MIN_STOP_FRAC, _pick_strike
 from engine.strat.dtme import confirmed_swings
 
-__all__ = ["STRATEGY_ID", "trend_plan", "trend_state"]
+__all__ = ["STRATEGY_ID", "trend_plan", "trend_signal", "trend_state"]
 
 STRATEGY_ID = "trend_day_momentum"
 WINDOW = 30
@@ -56,7 +57,7 @@ ER_MIN = 0.30
 T_FULL = 6.0
 EMA_FAST, EMA_SLOW = 9, 20
 PULLBACK_ATR = 0.5
-CHASE_MAX_ATR = 2.5
+CHASE_MAX_ATR = 1.5  # beyond the 9-bar EMA (the 20-bar EMA lags a steady trend by ~2–3 ATR by itself)
 BREAKOUT_BARS = 20
 STOP_BUFFER_ATR = 0.5
 STOP_MIN_ATR, STOP_MAX_ATR = 1.5, 5.0
@@ -209,42 +210,12 @@ def trend_plan(
     if entries_today and (now - max(entries_today)).total_seconds() < COOLDOWN_MIN * 60:
         plan["blocked"] = "TREND_COOLDOWN"
         return plan
-    c = [b["c"] for b in cb]
-    ema_f, ema_s = _ema(c[-60:], EMA_FAST), _ema(c[-60:], EMA_SLOW)
-    vw = float(st["parts"]["vwap"])
-    ext = (last["c"] - ema_s) * up / atr
-    plan.update(ema9=round(ema_f, 1), ema20=round(ema_s, 1), extension_atr=round(ext, 2))
-    recent = cb[-6:]
-    anchor = max(ema_s, vw) if up > 0 else min(ema_s, vw)
-    pulled = (min(b["l"] for b in recent) <= anchor + PULLBACK_ATR * atr) if up > 0 else \
-             (max(b["h"] for b in recent) >= anchor - PULLBACK_ATR * atr)  # fmt: skip
-    resumed = ((last["c"] - cb[-2]["h"]) * up > 0 if up > 0 else (cb[-2]["l"] - last["c"]) > 0) and \
-              (last["c"] - ema_f) * up > 0  # fmt: skip
-    prior = cb[-1 - BREAKOUT_BARS : -1]
-    edge = max(b["h"] for b in prior) if up > 0 else min(b["l"] for b in prior)
-    broke = (last["c"] - edge) * up > 0 and last["d"] * up > 0
-    trigger = "PULLBACK_RESUMPTION" if pulled and resumed else "CONTINUATION_BREAKOUT" if broke else None
-    plan["trigger"] = trigger
-    if trigger is None:
-        plan["blocked"] = "WAITING_FOR_PULLBACK_OR_BREAKOUT"
+    sig = trend_signal(view.get("bars") or [], cb, float(st["parts"]["vwap"]), atr, side)
+    plan.update({k: v for k, v in sig.items() if k not in ("blocked",)})
+    if sig.get("blocked"):
+        plan["blocked"] = sig["blocked"]
         return plan
-    if ext > CHASE_MAX_ATR:
-        plan["blocked"] = "EXTENDED_FROM_EMA20"
-        return plan
-    # the index stop: beyond the latest confirmed swing (or the pullback extreme), volatility-buffered
-    highs, lows = confirmed_swings(view.get("bars") or [], 3)
-    sw = (lows[-1][1] if lows else None) if up > 0 else (highs[-1][1] if highs else None)
-    pull_x = min(b["l"] for b in recent) if up > 0 else max(b["h"] for b in recent)
-    ref = pull_x if sw is None else (min(sw, pull_x) if up > 0 else max(sw, pull_x))
-    stop_fut = ref - up * STOP_BUFFER_ATR * atr
-    stop_pts = (fut - stop_fut) * up
-    if stop_pts < STOP_MIN_ATR * atr:
-        stop_pts = STOP_MIN_ATR * atr
-        stop_fut = fut - up * stop_pts
-    if stop_pts > STOP_MAX_ATR * atr:
-        plan.update(invalidation=round(stop_fut, 2), points_to_invalidation=round(stop_pts, 1))
-        plan["blocked"] = "STOP_TOO_FAR_FROM_PRICE"
-        return plan
+    trigger, stop_fut, stop_pts, ref = sig["trigger"], sig["stop_fut"], sig["stop_pts"], sig["ref"]
     leg = _pick_strike([q for q in near_atm_quotes(view, 4, now) if q.get("type") == side], DELTA_BAND)
     if leg is None:
         plan["blocked"] = "NO_LIQUID_STRIKE"
@@ -281,3 +252,52 @@ def trend_plan(
     elif (ask - bid) / ask > float(cfg.opt.SPREAD_HARD_MAX):
         plan["blocked"] = "SPREAD_TOO_WIDE"
     return plan
+
+
+def trend_signal(
+    raw_bars: Sequence[Mapping[str, Any]], cb: list[dict[str, float]], vw: float, atr: float, side: str
+) -> dict[str, Any]:
+    """The entry trigger and the index stop on closed bars ``cb`` (shared by live plans and the backtest,
+    tools/trend_backtest.py): pullback resumption or continuation breakout, the chase guard, the structural stop."""
+    up = 1.0 if side == "CE" else -1.0
+    last = cb[-1]
+    c = [b["c"] for b in cb]
+    ema_f, ema_s = _ema(c[-60:], EMA_FAST), _ema(c[-60:], EMA_SLOW)
+    ext = (last["c"] - ema_f) * up / atr
+    out: dict[str, Any] = {"ema9": round(ema_f, 1), "ema20": round(ema_s, 1), "extension_atr": round(ext, 2),
+                           "extension_ema20_atr": round((last["c"] - ema_s) * up / atr, 2)}  # fmt: skip
+    recent = cb[-6:]
+    floor = min(ema_s, vw) if up > 0 else max(ema_s, vw)
+    if up > 0:
+        pulled = min(b["l"] for b in recent) <= ema_f + PULLBACK_ATR * atr and \
+                 min(b["c"] for b in recent) >= floor - PULLBACK_ATR * atr  # fmt: skip
+        resumed = last["c"] > cb[-2]["h"] and last["c"] > ema_f
+    else:
+        pulled = max(b["h"] for b in recent) >= ema_f - PULLBACK_ATR * atr and \
+                 max(b["c"] for b in recent) <= floor + PULLBACK_ATR * atr  # fmt: skip
+        resumed = last["c"] < cb[-2]["l"] and last["c"] < ema_f
+    prior = cb[-1 - BREAKOUT_BARS : -1]
+    edge = max(b["h"] for b in prior) if up > 0 else min(b["l"] for b in prior)
+    broke = (last["c"] - edge) * up > 0 and (last["d"] * up > 0 or not any(b["d"] for b in cb[-30:]))
+    trigger = "PULLBACK_RESUMPTION" if pulled and resumed else "CONTINUATION_BREAKOUT" if broke else None
+    out["trigger"] = trigger
+    if trigger is None:
+        out["blocked"] = "WAITING_FOR_PULLBACK_OR_BREAKOUT"
+        return out
+    if ext > CHASE_MAX_ATR:
+        out["blocked"] = "EXTENDED_FROM_EMA9"
+        return out
+    highs, lows = confirmed_swings(raw_bars, 3)
+    sw = (lows[-1][1] if lows else None) if up > 0 else (highs[-1][1] if highs else None)
+    pull_x = min(b["l"] for b in recent) if up > 0 else max(b["h"] for b in recent)
+    ref = pull_x if sw is None else (min(sw, pull_x) if up > 0 else max(sw, pull_x))
+    stop_fut = ref - up * STOP_BUFFER_ATR * atr
+    stop_pts = (last["c"] - stop_fut) * up
+    if stop_pts < STOP_MIN_ATR * atr:
+        stop_pts = STOP_MIN_ATR * atr
+        stop_fut = last["c"] - up * stop_pts
+    out.update(stop_fut=round(stop_fut, 2), stop_pts=round(stop_pts, 2), ref=round(ref, 2))
+    if stop_pts > STOP_MAX_ATR * atr:
+        out.update(invalidation=round(stop_fut, 2), points_to_invalidation=round(stop_pts, 1))
+        out["blocked"] = "STOP_TOO_FAR_FROM_PRICE"
+    return out

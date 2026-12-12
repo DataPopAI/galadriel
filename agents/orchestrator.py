@@ -303,6 +303,8 @@ class Orchestrator:
         ][-20:]
         if self.store is not None:
             self.store.decision(dec, now)
+        if dec.get("code_setup"):  # a trend-day entry: the setup is the code's trend engine, the agent's view kept
+            setup = {**dec["code_setup"], "strategies_agent": dict(setup or {})}
         if dec["decision"] in ("LONG", "SHORT", "STRADDLE"):
             self.status = "PENDING_RISK_APPROVAL"
             self.queue.put({"decision": dec, "setup": setup, "reports": dict(self.reports), "snapshot": snap})
@@ -444,9 +446,7 @@ class Orchestrator:
         if dec.get("decision") == "STRADDLE":
             self._execute_structure(dec, setup, snap, now, view, armed, t_open, t_close)
             return
-        plan_now = next(
-            (x for x in trade_plans(view, self.reg, self.cfg, now) if x["strategy"] == p.get("strategy")), None
-        )
+        plan_now = next((x for x in self._plans(view, now) if x["strategy"] == p.get("strategy")), None)
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
         risk = self.approver.review(
             dec,

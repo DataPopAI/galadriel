@@ -307,7 +307,7 @@ def decide(  # noqa: PLR0917
 
 
 TREND_ID = "trend_day_momentum"
-TREND_SPECIALIST_MIN = -0.10  # the specialists' weighted view may be neutral or mildly against, not broadly against
+TREND_SPECIALIST_MIN = -0.30  # one specialist strongly against (e.g. Orderbook 65 ≈ −0.26) is not a veto; two are
 PLAN_KEYS = ("strategy", "side", "strike", "symbol", "expiry", "entry_premium", "stop_premium", "target_premium",
              "paid_premium", "reward_risk", "invalidation", "nifty_fut", "time_stop_min", "delta", "management",
              "archetype", "at_level", "signal_ts", "legs", "structure")  # fmt: skip
@@ -364,6 +364,18 @@ def _decide_trend(  # noqa: PLR0917
     stages["6_critical"] = "NONE"
     out.update(decision="LONG" if side == "CE" else "SHORT", risk_approval_required=True,
                mandatory_conditions_met=True, plan={k: plan.get(k) for k in PLAN_KEYS})  # fmt: skip
+    # the setup that risk approval, the supervisor and the journal see: the code's trend engine (confidence = its
+    # score × 100), with the Strategies agent's own answer attached beside it by the orchestrator
+    out["code_setup"] = {
+        "setup_valid": True, "strategy": TREND_ID, "direction": out["decision"],
+        "confidence": round(100 * strength), "quality": "A" if strength >= 0.7 else "B",
+        "thesis": str(plan.get("at_level") or "")[:200], "source": "code trend engine (agents/trend.py)",
+        "mandatory_conditions": [
+            {"condition": f"{st.get('regime')} score ≥ 0.55 (now {st.get('score')})", "met": True},
+            {"condition": f"trigger {plan.get('trigger')}", "met": True},
+            {"condition": f"specialists ≥ {TREND_SPECIALIST_MIN} (now {spec:+.2f})", "met": True},
+        ],
+    }  # fmt: skip
     reasons.append(
         f"stage 5: {st.get('regime')} (score {st.get('score')}, ER {(st.get('parts') or {}).get('er')}, "
         f"t {(st.get('parts') or {}).get('t')}) — {plan.get('trigger')}; Strategies agent {advisory}"
