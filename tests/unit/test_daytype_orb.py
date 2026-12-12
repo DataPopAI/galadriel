@@ -156,8 +156,28 @@ def _orb_view(now: dt.datetime) -> dict[str, Any]:
     v = aview(now, bid=100.0, ask=101.0)
     t0 = now.replace(hour=9, minute=15, second=0, microsecond=0)
     # 15-minute OR 25499 … 25507 (09:15–09:30), then the 09:30 bar closes 25516 beyond it
-    path = [25502.0, 25506, 25500, 25505, 25504, 25503, 25505, 25501, 25504, 25502, 25503, 25505, 25504, 25503, 25504,
-            25506, 25508, 25510, 25512, 25516]
+    path = [
+        25502.0,
+        25506,
+        25500,
+        25505,
+        25504,
+        25503,
+        25505,
+        25501,
+        25504,
+        25502,
+        25503,
+        25505,
+        25504,
+        25503,
+        25504,
+        25506,
+        25508,
+        25510,
+        25512,
+        25516,
+    ]
     out, prev = [], path[0]
     for i, c in enumerate(path):
         out.append({"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": prev, "h": max(prev, c) + 1,

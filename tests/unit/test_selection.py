@@ -158,9 +158,9 @@ def test_small_samples_never_drive_performance() -> None:
 
 
 def test_matrix_covers_every_entry_strategy_and_is_side_aware() -> None:
-    import yaml
-
     from pathlib import Path
+
+    import yaml
 
     reg = yaml.safe_load(Path("spec/strategy_registry.yaml").read_text())
     entries = {s["id"] for s in reg["strategies"] if s["auction_relation"] != "NOT_AN_ENTRY"}
