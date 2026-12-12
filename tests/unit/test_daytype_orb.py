@@ -148,3 +148,71 @@ def test_no_chain_or_baseline_blocks_and_absorption_at_the_level_blocks() -> Non
     ob = {"last_price": 26007.0, "absorption": [{"side": "ask", "price": 26006.0}]}
     rows = live_checks({"options": {"rows": _chain(1e6, 1e6)}, "orderbook": ob}, _sig(), base, now)
     assert not next(r for r in rows if "absorption" in r["check"])["ok"]
+
+
+def _orb_view(now: dt.datetime) -> dict[str, Any]:
+    from tests.unit.test_agents import view as aview
+
+    v = aview(now, bid=100.0, ask=101.0)
+    t0 = now.replace(hour=9, minute=15, second=0, microsecond=0)
+    path = [25502.0, 25506, 25500, 25505, 25504, 25506, 25508, 25510, 25512, 25516]  # OR 25499 … 25507
+    out, prev = [], path[0]
+    for i, c in enumerate(path):
+        out.append({"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": prev, "h": max(prev, c) + 1,
+                    "l": min(prev, c) - 1, "c": c, "v": 1000.0, "delta": 600.0 if c >= prev else -100.0,
+                    "forming": False})  # fmt: skip
+        prev = c
+    v["bars"] = out
+    v["orderbook"].update(last_price=25516.0, atr_1m=5.0)
+    v["live"].update(price=25516.0, data_ts=now.isoformat())
+    v["strategies"] = {"eval_ts": now.isoformat(), "eligible": [], "candidates": [], "ineligible": {}}
+    return v
+
+
+def test_hold_to_close_exits_only_at_stop_backstop_loss_or_flat() -> None:
+    from agents.supervisor import hold_to_close
+
+    m = {"stop_fut": 25499.0}
+    pos = {"side": "CE", "lots": 2, "management": {"style": "HOLD_TO_CLOSE", "backstop_premium": 65.0}}
+    now = dt.datetime.combine(D, dt.time(11, 0))
+    assert hold_to_close(m, pos, 25560.0, 120.0, now, dt.time(15, 15), False).kind == "HOLD"
+    assert hold_to_close(m, pos, 25498.0, 90.0, now, dt.time(15, 15), False).reason == "INDEX_STOP"
+    assert hold_to_close(m, pos, 25520.0, 60.0, now, dt.time(15, 15), False).reason == "PREMIUM_BACKSTOP"
+    assert hold_to_close(m, pos, 25520.0, 99.0, now, dt.time(15, 15), True).reason == "DAILY_LOSS_LIMIT"
+    late = dt.datetime.combine(D, dt.time(15, 15))
+    assert hold_to_close(m, pos, 25560.0, 120.0, late, dt.time(15, 15), False).reason == "HARD_FLAT"
+
+
+def test_end_to_end_confirmed_orb_enters_with_all_desks_and_holds_to_close(tmp_path: Any) -> None:
+    from agents.orb import STRATEGY_ID
+    from engine.plumbing.clock import IST
+    from tests.unit.test_agents import brief_reply, runtime
+
+    def reply(m: str, system: str, u: str) -> dict[str, Any]:
+        if "STRATEGIES AGENT" in system:
+            return {"setup_valid": False, "strategy": None, "direction": "NEUTRAL", "confidence": 30, "quality": "C",
+                    "mandatory_conditions": [], "supporting_evidence": [], "contradictory_evidence": [],
+                    "contradiction_explanation": None, "thesis": "no level setup"}  # fmt: skip
+        return brief_reply(m, system, u)
+
+    now = dt.datetime(2026, 12, 14, 9, 25, 20, tzinfo=IST)
+    rt = runtime(tmp_path, reply)
+    assert rt.orch.s.orb_mode == "ACTIVE"
+    rt.orch.day = now.date()  # skip the daily DB load; context as the archive would give it
+    rt.orch.orb_ctx = {"atr_d": 200.0, "slot_vol": {"09:20": 2000.0}, "prior_closes": [], "sigma_1m": 4.0,
+                       "sessions": 14}  # fmt: skip
+    rt.view = _orb_view(now)
+    plans = rt.orch._plans(rt.view, now)
+    op = next(p for p in plans if p["strategy"] == STRATEGY_ID)
+    assert not op.get("blocked"), (op.get("blocked"), op.get("desk_checks"), op["orb"]["checks"])
+    assert op["management"]["style"] == "HOLD_TO_CLOSE"
+    assert op["invalidation"] == pytest.approx(25499.0)
+    rt.think(now)
+    rt.tick(now)
+    dec = rt.orch.decision or {}
+    assert dec.get("strategy") == STRATEGY_ID, dec.get("reasoning")
+    assert dec.get("decision") == "LONG"
+    pos = rt.book.position
+    assert pos is not None
+    assert pos["strategy"] == STRATEGY_ID
+    assert rt.orch.orb_state.get("taken") is True

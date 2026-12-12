@@ -233,7 +233,8 @@ class Supervisor:
             ds = pos["dtme"] = new_dtme_state(float(m.get("entry_fut") or fut or 0), view, bid)
         delta = None if q is None or q.delta is None else float(q.delta)
         self._evaluate(pos, ds, view, now, atr, bid, fut, delta or pos.get("delta"))
-        dm = m if active else pos.setdefault("dtme_mgmt", copy.deepcopy(m))
+        hold = (pos.get("management") or {}).get("style") == "HOLD_TO_CLOSE"
+        dm = m if active and not hold else pos.setdefault("dtme_mgmt", copy.deepcopy(m))
         dec = dtme_decide(
             dm, ds, cfg, side=str(pos["side"]), fut=fut, bid=bid, atr=atr, now=now, hard_flat=hard_flat,
             lots=int(pos["lots"]), opened=opened, view=view, hard_loss=hard, time_stop_min=pos.get("time_stop_min"),
@@ -242,7 +243,11 @@ class Supervisor:
         if dec.rejected_stop is not None:
             self._event(pos, "STOP_MODIFICATION_REJECTED", dec, now, {"proposed": dec.rejected_stop,
                                                                      "current": dm.get("stop_fut")})  # fmt: skip
-        if active:
+        if hold:  # the tested ORB exit (tools/router_backtest.py R1): index stop, premium backstop, hard flat only
+            act = hold_to_close(m, pos, fut, bid, now, hard_flat, hard)
+            if dec.kind != "HOLD":
+                self._event(pos, "SHADOW_RECOMMENDATION", dec, now)
+        elif active:
             act = dec
             self._legacy_shadow(pos, fut, bid, atr, now, opened, hard_flat, hard)
         else:
@@ -636,6 +641,35 @@ class Supervisor:
 
 def _leg_quotes(view: Mapping[str, Any], pos: Mapping[str, Any], now: dt.datetime) -> dict[str, Quote | None]:
     return {str(lg["side"]): quote_for(view, str(lg["side"]), float(lg["strike"]), now) for lg in pos["legs"]}
+
+
+def hold_to_close(  # noqa: PLR0917
+    m: Mapping[str, Any],
+    pos: Mapping[str, Any],
+    fut: float | None,
+    bid: float | None,
+    now: dt.datetime,
+    hard_flat: dt.time,
+    hard_loss: bool,
+) -> Decision:
+    """HOLD_TO_CLOSE management (the confirmed ORB, agents/orb.py): out only at the index stop (the other side of the
+    opening range), the premium backstop, the daily loss limit or the hard flat — no partial, no trail, no time stop.
+    That is the exit the out-of-sample test measured (R1: PF 1.23 on 2023-01 … 2026-12; the managed exits R4 / R5 were
+    worse on train). The trade-management engine still runs beside it and its recommendations are logged."""
+    lots = int(pos.get("lots") or 0)
+    if hard_loss:
+        return Decision("CLOSE", "DAILY_LOSS_LIMIT", lots=lots)
+    if now.time() >= hard_flat:
+        return Decision("CLOSE", "HARD_FLAT", lots=lots)
+    stop = m.get("stop_fut")
+    if fut is not None and stop is not None:
+        up = str(pos.get("side")) == "CE"
+        if (up and fut <= float(stop)) or (not up and fut >= float(stop)):
+            return Decision("CLOSE", "INDEX_STOP", lots=lots)
+    back = (pos.get("management") or {}).get("backstop_premium")
+    if bid is not None and back is not None and bid <= float(back):
+        return Decision("CLOSE", "PREMIUM_BACKSTOP", lots=lots)
+    return Decision("HOLD", "HOLD_TO_CLOSE", lots=0)
 
 
 def open_structure(  # noqa: PLR0917

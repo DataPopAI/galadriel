@@ -237,6 +237,26 @@ def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset
 def main() -> int:
     dsn = os.environ["ENGINE_DSN"]
     a = sys.argv[1:]
+    if a[0] == "--why":  # --why <day>…: every 5-minute breakout close of the day with each check's reading
+        res: dict[str, Any] = {}
+        hist: deque[list[dict[str, Any]]] = deque(maxlen=14)
+        for d, bars in sessions(dsn, min(a[1:]), max(a[1:])):
+            if d in a[1:] and len(hist) >= 10:
+                ctx = context_from_days(list(hist))
+                b1 = [{**b, "bvc_buy": (bvc_buy_share(b["o"], b["c"], ctx.get("sigma_1m")) or 0.5) * b["v"]}
+                      for b in bars]  # fmt: skip
+                full = bars5(b1)
+                rows = []
+                for k in range(1, len(full)):
+                    sub = bars[: (k + 1) * 5]
+                    vw = sum((x["h"] + x["l"] + x["c"]) / 3 * x["v"] for x in sub) / (sum(x["v"] for x in sub) or 1)
+                    sg = orb_signal(full[: k + 1], ctx, vw, checks=VARIANTS["R1_fakeout_checks"]["checks"])
+                    if sg.get("trigger"):
+                        rows.append({k2: sg.get(k2) for k2 in ("bar_t", "side", "level", "close", "passed", "checks")})
+                res[d] = {"or": [full[0]["l"], full[0]["h"]], "atr_d": ctx.get("atr_d"), "breakouts": rows}
+            hist.append(bars)
+        print(json.dumps(res, indent=1, default=str))
+        return 0
     if a[0] == "--variant":  # --variant <name> <from> <to> [named days…]
         name, d0, d1, *named = a[1:]
         names = [n for n in [*VARIANTS, *TREND_VARIANTS] if n.startswith(name)]

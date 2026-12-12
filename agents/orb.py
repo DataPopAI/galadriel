@@ -8,7 +8,11 @@ The setup (plan ``orb_5m_confirmed``, archetype BREAKOUT), evaluated only when a
 * opening range (OR) = the first 5-minute bar, 09:15–09:20 (agents/daytype.py);
 * trigger = the FIRST 5-minute close beyond the OR high (CE) or low (PE), 09:20–11:00, one ORB trade a day;
 * routing (agents/daytype.py ``route``): day type EARLY or TREND in this direction, never RANGE / WIDE_OPEN, and the
-  5-minute direction filter agreeing.
+  5-minute direction filter agreeing — computed and shown, NOT enforced: neither improved the ORB in the history test
+  (``LIVE_CHECKS``);
+* exit (management style HOLD_TO_CLOSE, agents/supervisor.py ``hold_to_close``): the other side of the OR on the
+  index, the premium backstop, the daily loss limit or 15:15 — the exit the test measured (the managed exits with
+  partial / trail / time stop were worse on train).
 
 Fakeout checks on the breakout bar (price / volume — measured on history, tools/router_backtest.py):
 * close location: (C − L)/(H − L) ≥ 0.6 for a CE (≤ 0.4 for a PE) — a close near the bar's extreme, not a wick;
@@ -50,13 +54,17 @@ from agents.plans import MIN_STOP_FRAC, _pick_strike
 __all__ = ["STRATEGY_ID", "live_checks", "orb_plan", "orb_signal"]
 
 STRATEGY_ID = "orb_5m_confirmed"
+# the checks the out-of-sample test chose (tools/router_backtest.py, R1: train 2019–2022 PF 1.09, test 2023-01 …
+# 2026-12-08 PF 1.23, +0.11 R a trade). The 5-minute direction filter (R2, train PF 1.11 / t 0.67 vs R1's t 0.69) and
+# the day-type router (R3, train PF 0.86) did not improve it: they are computed, shown and logged (``on`` False), not
+# enforced, until paper outcomes say otherwise
+LIVE_CHECKS = ("clv", "relvol", "flow", "risk")
 LAST_ENTRY = dt.time(11, 0)
 CLV_MIN = 0.6
 RELVOL_MIN = 1.2
 BUY_SHARE_MIN = 0.55
 RISK_MIN_ATR_D, RISK_MAX_ATR_D = 0.08, 0.6
 T1_R, T2_R = 1.5, 4.0
-TIME_STOP_MIN = 45.0
 DELTA_BAND = (0.45, 0.65)
 OI_BAND_PTS = 150.0
 OI_CHANGE_BLOCK = 0.05
@@ -76,7 +84,7 @@ def orb_signal(
     b5: Sequence[Mapping[str, Any]],
     ctx: Mapping[str, Any],
     vwap: float | None,
-    checks: Sequence[str] = ("clv", "relvol", "flow", "risk", "dir5", "daytype"),
+    checks: Sequence[str] = LIVE_CHECKS,
 ) -> dict[str, Any]:
     """The ORB verdict at the LAST closed 5-minute bar of ``b5`` (today's closed 5-minute bars). ``checks`` selects
     which pre-declared fakeout / routing checks apply (the backtest's variants switch them; live uses all).
@@ -294,7 +302,7 @@ def orb_plan(
         "signal_ts": last["t"].isoformat(), "bar_t": sig["bar_t"], "nifty_fut": fut, "trigger": sig["trigger"],
         "orb": {k: sig.get(k) for k in ("or_high", "or_low", "level", "stop_fut", "risk_pts", "close", "checks",
                                         "day_type", "dir5")},
-        "time_stop_min": TIME_STOP_MIN, "delta_band": list(DELTA_BAND),
+        "time_stop_min": None, "delta_band": list(DELTA_BAND),
         "why": [f"5-minute close {sig['close']} beyond the opening range {sig['or_low']}–{sig['or_high']}"],
     }  # fmt: skip
     if state.get("taken"):
@@ -335,11 +343,11 @@ def orb_plan(
         "management": {
             "stop_fut": round(stop_fut, 2), "risk_pts": round(stop_pts, 2), "t1_pts": round(t1_pts, 2),
             "t2_pts": round(T2_R * stop_pts, 2), "breakeven_at_r": 1.0,
-            "partial_at_t1": "half (2+ lots); the runner stays while continuation holds",
-            "trail": "structural: last confirmed higher low − 0.5 ATR (trade-management engine)",
-            "backstop_premium": round(ask * (1 - max_stop), 2), "time_stop_min": TIME_STOP_MIN,
-            "full_exit": ["other side of the opening range", "structural invalidation", "T2 without continuation",
-                          "time stop unpaid", "hard flat", "daily loss limit"],
+            "style": "HOLD_TO_CLOSE", "partial_at_t1": "none (the tested exit holds the whole position)",
+            "trail": "none — the trade-management engine's recommendations are logged beside it",
+            "backstop_premium": round(ask * (1 - max_stop), 2), "time_stop_min": None,
+            "full_exit": ["other side of the opening range (index)", "premium backstop", "hard flat 15:15",
+                          "daily loss limit"],
         },
     })  # fmt: skip
     if not plan.get("blocked"):
