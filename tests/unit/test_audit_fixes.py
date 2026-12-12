@@ -220,10 +220,10 @@ def test_veto_scorecard_matches_simulated_trades_to_agent_cycles(tmp_path: Path)
         {"kind": "SIGNAL", "strategy": "x", "signal_ts": "2026-12-08T14:00:00+05:30", "status": "OPEN"},
     ]  # fmt: skip
     out, card = veto_scorecard(items, tr)
-    assert [o["agents_verdict"] for o in out] == ["VETOED", "TAKEN", "NOT_EVALUATED"]
+    assert [o["agents_verdict"] for o in out] == ["VETOED", "DECIDED_ENTRY", "NOT_EVALUATED"]
     assert card["vetoed_winners"] == 1
     assert card["vetoed_winners_pnl"] == 3000.0
-    assert card["taken"] == 1
+    assert card["decided_entry"] == 1
     assert card["not_evaluated"] == 1
     assert out[0]["source"] == "LIVE_SIM"
     assert "no valid setup" in out[0]["agents_reason"]

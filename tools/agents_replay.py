@@ -112,7 +112,8 @@ def trade_management_metrics(closed: list[dict[str, Any]]) -> dict[str, Any]:
 
 def veto_scorecard(items: list[dict[str, Any]], trace: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Each closed code-simulated trade, matched to the agents' entry cycles that had its strategy live within ±5 min
-    of its signal: TAKEN (the agents traded it), VETOED (a cycle saw it and decided NO_TRADE — the reason kept) or
+    of its signal: DECIDED_ENTRY (the agents decided LONG / SHORT on it — risk approval may still
+    have refused), VETOED (a cycle saw it and decided NO_TRADE — the reason kept) or
     NOT_EVALUATED (no entry cycle saw it). Vetoed winners are missed opportunities; vetoed losers are avoided false
     signals. Descriptive only: two days are not evidence."""
     cyc: list[tuple[dt.datetime, list[str], str, str]] = []
@@ -127,7 +128,7 @@ def veto_scorecard(items: list[dict[str, Any]], trace: Path) -> tuple[list[dict[
             cyc.append((dt.datetime.fromisoformat(e["ts"]), list(e.get("live_plans") or []),
                         str(d.get("decision")), "; ".join(d.get("why") or [])))  # fmt: skip
     out: list[dict[str, Any]] = []
-    card = {"vetoed_winners": 0, "vetoed_losers": 0, "taken": 0, "not_evaluated": 0,
+    card = {"vetoed_winners": 0, "vetoed_losers": 0, "decided_entry": 0, "not_evaluated": 0,
             "vetoed_winners_pnl": 0.0, "vetoed_losers_pnl": 0.0}  # fmt: skip
     for o in items:
         if o.get("kind") != "SIGNAL" or o.get("status") in (None, "OPEN"):
@@ -139,8 +140,8 @@ def veto_scorecard(items: list[dict[str, Any]], trace: Path) -> tuple[list[dict[
         seen = [c for c in cyc if o.get("strategy") in c[1] and abs((c[0] - t).total_seconds()) <= 300]
         pnl = float(o.get("pnl_net") or 0)
         if any(c[2] in ("LONG", "SHORT", "STRADDLE") for c in seen):
-            verdict, why = "TAKEN", ""
-            card["taken"] += 1
+            verdict, why = "DECIDED_ENTRY", ""
+            card["decided_entry"] += 1
         elif seen:
             verdict, why = "VETOED", seen[0][3]
             key = "vetoed_winners" if pnl > 0 else "vetoed_losers"
