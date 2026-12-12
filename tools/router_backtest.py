@@ -71,7 +71,7 @@ def sessions(dsn: str, d0: str, d1: str) -> Iterator[tuple[str, list[dict[str, A
     start = (dt.date.fromisoformat(d0) - dt.timedelta(days=45)).isoformat()
     cur_d: str | None = None
     cur: list[dict[str, Any]] = []
-    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor(name="rb") as c:
+    with psycopg.connect(dsn) as conn, conn.cursor(name="rb") as c:  # a server-side cursor needs a transaction
         c.itersize = 20000
         c.execute("SELECT session_date, ts, open, high, low, close, coalesce(volume, 0) FROM galadriel.candles_1m "
                   "WHERE instrument = 'FUT' AND session_date BETWEEN %s AND %s ORDER BY session_date, ts",
