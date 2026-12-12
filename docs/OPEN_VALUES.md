@@ -180,14 +180,14 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 - Decision: STRADDLE_MAX_LEAN 0.25, STRADDLE_STRONG 70.
 - Management (combined bid): TP +30 %, SL −20 %, breakeven at +15 %, trail 10 % from best, time stop 30 min unless ≥ +10 %.
 - Sizing: equal lots, AFFORD on the pair premium, capped by the thinner leg's top-5 ask depth.
-- Replays: flat review every 60 s of data time, 5 s in a position; model budget $15 / replayed day.
+- Replays (tools/agents_replay.py): flat review every 60 s of data time, 5 s in a position; each replayed day is capped at the live daily AI cap (AGENTS_DAILY_BUDGET_USD, $25 runaway guard); measured spend is in each replay summary.
 
 ## Needs an owner decision
 - Risk §13 remaining (defaults in force until answered): GOAL_ACHIEVED_MULT 0 (stop on goal), month-end taper on, calendar-month goals, no manual trading assumed, PERF_MAX 1.5 (unused under AFFORD).
 - opt.MIN_STRIKE_OI: keep 8,500 lots (data-based, provisional) or restore the spec's 50,000.
 - ~~Trades per day~~ — **6** (owner brief 2026-12-12; was 10 from 2026-12-07 18:07). ~~Stop-noise review~~ — done 2026-12-12: stops moved to the index (above).
 - ~~Options-buying hedges~~ — long ATM straddle built 2026-12-12 (owner: "divide the capital as suitable"): equal lots, sized on the pair premium, capital split by premium (docs/ORCHESTRATOR.md §12). Strangle / protective leg: not built.
-- AI budget: the xAI account offers only grok-4.6 / grok-4.7 ($2 / $0.50 / $6 per M). Measured ≈ $0.033 per full round → ≈ $1.8/day at the widened cadence, inside the caps ($2/day, $40/month). Owner may raise the caps (`AGENTS_DAILY_BUDGET_USD`, `AGENTS_MONTHLY_BUDGET_USD`) or enable a cheaper model on the xAI console.
+- ~~AI budget~~ — answered 2026-12-04 10:04 ("consume credits as required"): caps $25/day, $500/month as a runaway guard (AI section above).
 
 ## Phase 10 exit gate — status
 - Done: Execution §16 15–24 and Risk §12 tests; zero broker calls for a scripted PAPER entry → protective → scale-out → exit; journal round trip through the WAL.
