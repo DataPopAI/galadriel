@@ -336,7 +336,7 @@ def main() -> int:
     st = out["stats"]
     ok = {k: s for k, s in st.items() if k in VARIANTS and (s.get("profit_factor") or 0) > 1 and s["trades"] >= 60}
     out["chosen_orb_on_train"] = max(ok, key=lambda k: ok[k]["t_stat"]) if ok else None
-    tok = {k: st[k] for k in TREND_VARIANTS if (st[k].get("profit_factor") or 0) > 1 and st[k]["trades"] >= 60}
+    tok = {k: st[k] for k in TREND_VARIANTS if k in st and (st[k].get("profit_factor") or 0) > 1 and st[k]["trades"] >= 60}
     out["chosen_trend_on_train"] = max(tok, key=lambda k: tok[k]["t_stat"]) if tok else None
     print(json.dumps(out, indent=1, default=str))
     return 0
