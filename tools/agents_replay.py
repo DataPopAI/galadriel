@@ -110,6 +110,49 @@ def trade_management_metrics(closed: list[dict[str, Any]]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def veto_scorecard(items: list[dict[str, Any]], trace: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Each closed code-simulated trade, matched to the agents' entry cycles that had its strategy live within ±5 min
+    of its signal: TAKEN (the agents traded it), VETOED (a cycle saw it and decided NO_TRADE — the reason kept) or
+    NOT_EVALUATED (no entry cycle saw it). Vetoed winners are missed opportunities; vetoed losers are avoided false
+    signals. Descriptive only: two days are not evidence."""
+    cyc: list[tuple[dt.datetime, list[str], str, str]] = []
+    try:
+        ev = [json.loads(x) for x in trace.read_text().splitlines()]
+    except (OSError, ValueError):
+        ev = []
+    dec = {e.get("trace_id"): e for e in ev if e.get("kind") == "DECISION"}
+    for e in ev:
+        if e.get("kind") == "CYCLE":
+            d = dec.get(e.get("trace_id")) or {}
+            cyc.append((dt.datetime.fromisoformat(e["ts"]), list(e.get("live_plans") or []),
+                        str(d.get("decision")), "; ".join(d.get("why") or [])))  # fmt: skip
+    out: list[dict[str, Any]] = []
+    card = {"vetoed_winners": 0, "vetoed_losers": 0, "taken": 0, "not_evaluated": 0,
+            "vetoed_winners_pnl": 0.0, "vetoed_losers_pnl": 0.0}  # fmt: skip
+    for o in items:
+        if o.get("kind") != "SIGNAL" or o.get("status") in (None, "OPEN"):
+            continue
+        try:
+            t = dt.datetime.fromisoformat(str(o.get("signal_ts") or o.get("ts")))
+        except ValueError:
+            continue
+        seen = [c for c in cyc if o.get("strategy") in c[1] and abs((c[0] - t).total_seconds()) <= 300]
+        pnl = float(o.get("pnl_net") or 0)
+        if any(c[2] in ("LONG", "SHORT", "STRADDLE") for c in seen):
+            verdict, why = "TAKEN", ""
+            card["taken"] += 1
+        elif seen:
+            verdict, why = "VETOED", seen[0][3]
+            key = "vetoed_winners" if pnl > 0 else "vetoed_losers"
+            card[key] += 1
+            card[key + "_pnl"] = round(card[key + "_pnl"] + pnl, 2)
+        else:
+            verdict, why = "NOT_EVALUATED", "no entry cycle saw it"
+            card["not_evaluated"] += 1
+        out.append({**o, "source": "LIVE_SIM", "agents_verdict": verdict, "agents_reason": why[:200]})
+    return out, card
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
     day = dt.date.fromisoformat(sys.argv[1])
@@ -226,6 +269,7 @@ def main() -> int:
     closed = [t for t in trades if t.get("status") not in (None, "OPEN")]
     sim = lv.opps.summary()
     dtme = trade_management_metrics(closed)
+    sim_items, scorecard = veto_scorecard(list(lv.opps.items), out_dir / f"{day}.trace" / f"{day}.jsonl")
     summary = {
         "day": day.isoformat(), "session_type": stype, "commit": _commit(),
         "ran_at": dt.datetime.now(IST).isoformat(timespec="seconds"),
@@ -251,13 +295,19 @@ def main() -> int:
         "market_state_shadow": {"steps": dict(state["ms_states"].most_common(15)), "changes": len(state["ms"]),
                                 "timeline": state["ms"][:80]},
         "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),
-                     "pnl_net": sim.get("pnl_net")},
+                     "pnl_net": sim.get("pnl_net"), "trades": [{k: o.get(k) for k in (
+                         "signal_ts", "strategy", "side", "strike", "entry_premium", "lots", "status", "pnl_net",
+                         "exit_reason", "agents_verdict", "agents_reason")} for o in sim_items]},
+        # every code-simulated setup against what the agents decided in the cycles that saw it (audit 2026-12-12)
+        "veto_scorecard": scorecard,
         "model_calls": len([c for c in calls if c.get("in") is not None]),
         "model_errors": len([c for c in calls if c.get("error")]),
         "cost_usd": round(sum(float(c.get("usd") or 0) for c in calls), 3),
     }  # fmt: skip
     (out_dir / f"{day}.json").write_text(json.dumps(summary, indent=1, default=str))
-    (out_dir / f"{day}.signals.json").write_text(json.dumps(trades, default=str))
+    # the chart: the agents' trades (REPLAY) and the code simulation's trades (LIVE_SIM, drawn "SIM" when the agents
+    # took none — engine/plumbing/opportunities.trade_tags), each simulated trade marked with the agents' verdict
+    (out_dir / f"{day}.signals.json").write_text(json.dumps([*trades, *sim_items], default=str))
     os.chmod(out_dir / f"{day}.json", 0o644)
     os.chmod(out_dir / f"{day}.signals.json", 0o644)
     print(json.dumps({k: summary[k] for k in ("day", "agents", "code_sim", "cost_usd", "wall_min")}, default=str))

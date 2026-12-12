@@ -194,3 +194,36 @@ def test_h2_unreadable_command_queue_blocks_entries_without_flattening(tmp_path:
     rt.set_armed(True, now + dt.timedelta(seconds=10))  # readable again, START still newest
     assert rt.armed is True
     assert rt.book.position is pos
+
+
+def test_veto_scorecard_matches_simulated_trades_to_agent_cycles(tmp_path: Path) -> None:
+    import json
+
+    from tools.agents_replay import veto_scorecard
+
+    tr = tmp_path / "t.jsonl"
+    ev = [
+        {"ts": "2026-12-08T09:40:00+05:30", "kind": "CYCLE", "trace_id": "S1", "live_plans": ["sweep_reversal"]},
+        {"ts": "2026-12-08T09:40:01+05:30", "kind": "DECISION", "trace_id": "S1", "decision": "NO_TRADE",
+         "why": ["stage 5: strategies agent: no valid setup"]},
+        {"ts": "2026-12-08T11:00:00+05:30", "kind": "CYCLE", "trace_id": "S2", "live_plans": ["retest_entry"]},
+        {"ts": "2026-12-08T11:00:01+05:30", "kind": "DECISION", "trace_id": "S2", "decision": "LONG", "why": []},
+    ]  # fmt: skip
+    tr.write_text("\n".join(json.dumps(e) for e in ev))
+    items = [
+        {"kind": "SIGNAL", "strategy": "sweep_reversal", "signal_ts": "2026-12-08T09:41:00+05:30", "status": "TARGET",
+         "pnl_net": 3000.0},
+        {"kind": "SIGNAL", "strategy": "retest_entry", "signal_ts": "2026-12-08T11:01:00+05:30", "status": "STOP",
+         "pnl_net": -1200.0},
+        {"kind": "SIGNAL", "strategy": "vp_ib_extension", "signal_ts": "2026-12-08T13:00:00+05:30", "status": "STOP",
+         "pnl_net": -800.0},
+        {"kind": "SIGNAL", "strategy": "x", "signal_ts": "2026-12-08T14:00:00+05:30", "status": "OPEN"},
+    ]  # fmt: skip
+    out, card = veto_scorecard(items, tr)
+    assert [o["agents_verdict"] for o in out] == ["VETOED", "TAKEN", "NOT_EVALUATED"]
+    assert card["vetoed_winners"] == 1
+    assert card["vetoed_winners_pnl"] == 3000.0
+    assert card["taken"] == 1
+    assert card["not_evaluated"] == 1
+    assert out[0]["source"] == "LIVE_SIM"
+    assert "no valid setup" in out[0]["agents_reason"]
