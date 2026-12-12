@@ -248,3 +248,69 @@ Built in `agents/straddle.py`, `agents/risk.py` (`RiskGuard.check_structure`), `
   dashboard shows a banner and clears the query. A forged or expired state still gets a 400 page. When the
   dashboard session has expired, the login keeps the `?fyers=` query (`next=` now carries it) and only accepts
   a same-site path.
+
+## 14. Dynamic Trade Management Engine (owner brief 2026-12-12 09:12)
+
+**Inspection first (what existed).** The position supervisor (agents/supervisor.py) already managed every PAPER
+position from code only — no agent's opinion reached it (test `test_an_agent_flipping_never_closes_the_position`).
+The premature exits came from the RULES: a 1-lot position closed in full at T1, T2 was a fixed ceiling, the trail was
+k × ATR from the best price (not structure), and a full exit that filled only partly was recorded as fully closed.
+Reused, not duplicated: the supervisor, PaperBook / PaperBroker, the agents' reports (as evidence), active_positions,
+the WAL journal. There is no separate "Risk agent" or "Execution agent" process to call: risk is code
+(RiskGuard, RiskApprover) and execution is the broker module; the DTME sits inside the supervisor between them.
+
+**Built** (`engine/strat/dtme.py`, wired in `agents/supervisor.py`; migration 0022; 17 tests in
+`tests/unit/test_dtme.py` covering the brief's tests 1–15, DB check in `tests/db/test_migrations.py`):
+
+* **A. Trend Continuation Engine** — six component scores in [−100, +100], each relative to the position's direction,
+  each with a data-quality status: futures structure (confirmed swing highs / lows — a swing needs 3 closed 1-min bars
+  on each side, so no look-ahead —, displacement in ATR, pullback depth, acceptance beyond the broken swing, close
+  beyond the protective swing), live order flow (EXECUTED aggressor imbalance 45 %, executions at rows near price
+  25 %, absorption with the price response 15 %, PENDING book imbalance only 10 %, the Orderbook report 5 %),
+  delta / CVD (5-bar delta share, acceleration, delta during pullbacks, CVD slope; divergence = warning −25 only),
+  volume profile (acceptance outside the previous value area, rejection back into it, price vs developing POC, POC
+  migration since entry, LVN = fast discovery), options (chain buildup lean, the held option's premium efficiency
+  vs Δ × index move — the option's own profitability kept apart from the thesis —, IV change since entry, the Options
+  report), indicators (VWAP side and slope, the Indicators report). An agent report that is FAILED, expired
+  (valid_until) or stale is not evidence. A component without data is MISSING and leaves the weighted sum —
+  `H = Σ wᵢSᵢ / Σ wᵢ (present)` — with the coverage reported beside it; coverage < 0.60 = LOW quality, which cannot
+  confirm a structural exit.
+* **Bands** STRONG ≥ +60, CONTINUATION ≥ +25, NEUTRAL ≥ −24, WEAKENING ≥ −59, else REVERSAL; **hysteresis**: upgrades
+  at once; a drop of more than one band or into a negative band needs 2 consecutive evaluations and ≥ 2 independent
+  components at ≤ −25 (else held at NEUTRAL). Evaluated every 15 s and at once on each newly closed bar; never a model
+  call. Hard stops, the daily loss limit and the hard flat have NO delay.
+* **B. Profit-taking** — stage 1: breakeven (+costs) at +1R; stage 2: at T1 sell floor(lots × 0.5) (≥ 1, leaving ≥ 1)
+  and move to breakeven; one lot with continuation confirmed (≥ +25), a trap-reversal runner or breakout mode keeps
+  running; stage 3: the runner has no ceiling — T2 closes only if continuation is no longer ≥ +25 and no breakout
+  mode; on confirmed WEAKENING in profit (≥ 1R, ≥ 2 lots) one more partial is booked once.
+* **Structural trail** — latest confirmed higher low − 0.5 × ATR (long) / lower high + 0.5 × ATR (short), only swings
+  confirmed after entry, only when the latest swing is a higher low (lower high), never within 0.5 × ATR of price,
+  rounded away from price to the 0.05 tick, moves only to reduce risk; a wider proposal is refused and logged
+  (STOP_MODIFICATION_REJECTED); never beyond the approved stop0. The premium backstop (35 %) stays the option-side
+  catastrophe stop: the index stop is not used as a premium stop.
+* **C. Exit decisions** — precedence: hard flat → hard loss (emergency) → approved index stop → premium backstop →
+  STRUCTURAL_INVALIDATION (close beyond the protective swing AND hysteresis-confirmed REVERSAL ≤ −60 AND executed flow
+  ≤ −25 AND delta ≤ −25 AND quality not LOW) → T1 (partial / runner) → T2 without continuation → weakening partial →
+  protection → the strategy's time stop (unpaid) → HOLD. The score alone never closes; one agent never closes.
+* **Mode** ACTIVE (manages the PAPER position; default, `galadriel.dtme_config.mode`) or SHADOW (records
+  recommendations while the previous rules manage). In ACTIVE the previous rules run beside it on a copy as the
+  comparison arm; at the exit both results are journalled (DTME_COMPARE) and shown on the chart.
+* **Execution safety** — every sell order of a trade has its own key (`trade:EXIT|T1|PART:seq`), the position changes
+  only by the broker-confirmed fill, a partial fill of a full exit books what filled and retries the REMAINING quantity
+  as a new order; one lock per position serialises ticks and the owner's STOP (test 15). Bug fixed on the way: a
+  retry after a partial fill reused an order key, and the broker's idempotency then made the book count a fill twice.
+* **Persisted** — active_positions gains thesis, fill, targets, partial_exits, continuation_score, component_scores,
+  score_coverage, market_structure, management_state, last_management_decision, exit_warnings, exit_audit;
+  `trade_management_events` (CONTINUATION_CONFIRMED, MOMENTUM_WEAKENING, STRUCTURAL_INVALIDATION,
+  TRAILING_STOP_UPDATED, PARTIAL_PROFIT_BOOKED, POSITION_HELD, EXIT_WARNING, FULL_EXIT_TRIGGERED,
+  STOP_MODIFICATION_REJECTED, SHADOW_RECOMMENDATION; unique decision_key) with the §13 exit audit in `detail`;
+  `dtme_config` holds weights, bands, hysteresis, trail k, partial fraction, mode.
+* **Shown** — Trading System page (continuation score, band, the six components, warnings, recent events, the
+  previous rules' would-be exits) and the chart's trade card (objectives, every exit decision with its rule and
+  evidence, what the previous rules would have made).
+
+**Not built / limits (honest).** No Fyers broker-side protective orders: the fund is PAPER only and the LIVE order
+path does not exist, so "broker-side protective orders continue operating" (test 12) is met by the deterministic code
+stops running without any model (tested), not by an exchange order. The weights and bands are the brief's initial
+values — NOT calibrated: two to four recorded sessions cannot be split into training / validation / out-of-sample
+sets; calibration needs the PAPER month. The comparison arm's exits are marked at the bid without order-book depth.

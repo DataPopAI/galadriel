@@ -182,6 +182,14 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 - Sizing: equal lots, AFFORD on the pair premium, capped by the thinner leg's top-5 ask depth.
 - Replays (tools/agents_replay.py): flat review every 60 s of data time, 5 s in a position; each replayed day is capped at the live daily AI cap (AGENTS_DAILY_BUDGET_USD, $25 runaway guard); measured spend is in each replay summary.
 
+## Dynamic Trade Management Engine values (2026-12-12; engine/strat/dtme.py DEFAULTS, overridable in galadriel.dtme_config)
+- Mode ACTIVE (PAPER). Weights structure 0.25, order flow 0.25, delta/CVD 0.15, volume profile 0.15, options 0.15, indicators 0.05 (owner brief, initial).
+- Bands +60 / +25 / −24 / −59 (owner brief, initial). Hysteresis: 2 evaluations and ≥ 2 opposing components (≤ −25) for a drop into a negative band. Min coverage 0.60.
+- Evaluation every 15 s and on each closed bar; confirmed swing = 3 bars each side; structural trail k 0.5 × ATR, never closer than 0.5 × ATR to price; tick 0.05; stop moves < 0.5 pt ignored.
+- Partial fraction 0.5 at T1; one weakening partial (in profit ≥ 1R, ≥ 2 lots); structural invalidation needs H ≤ −60 with flow and delta ≤ −25; option lagging when premium change < 0.35 × Δ × index move.
+- AI budget per day: $25 (AGENTS_DAILY_BUDGET_USD default; owner 2026-12-12 09:12 confirmed "cap each day's live budget to $25"); replays use the same cap per replayed day.
+- All research defaults — calibrate on separate training / validation / out-of-sample sessions after the PAPER month.
+
 ## Needs an owner decision
 - Risk §13 remaining (defaults in force until answered): GOAL_ACHIEVED_MULT 0 (stop on goal), month-end taper on, calendar-month goals, no manual trading assumed, PERF_MAX 1.5 (unused under AFFORD).
 - opt.MIN_STRIKE_OI: keep 8,500 lots (data-based, provisional) or restore the spec's 50,000.
