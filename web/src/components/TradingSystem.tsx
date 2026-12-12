@@ -135,6 +135,7 @@ interface Orch {
   direction?: Obj | null;
   selection?: Obj | null;
   trend_lifecycle?: Obj | null;
+  market_state?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -524,7 +525,9 @@ export function TradingSystemPanel({
           </div>
         ) : null}
         {o?.router ? <RouterLine r={o.router} /> : null}
-        {o?.trend_lifecycle ? <TrendDimensions t={o.trend_lifecycle} /> : null}
+        {o?.market_state || o?.trend_lifecycle ? (
+          <TrendDimensions t={(o.market_state ?? o.trend_lifecycle) as Obj} />
+        ) : null}
         {o?.selection ? (
           <SelectionBlock
             sel={o.selection}
@@ -1134,6 +1137,10 @@ interface LifeView {
     score?: number | null;
     er5?: number;
     coverage?: number;
+    confirmed?: boolean;
+    unconfirmed_lean?: string | false | null;
+    conflicts?: string[];
+    price_only_health?: string;
     levels?: {
       last_5m_swing_low?: number | null;
       last_5m_swing_high?: number | null;
@@ -1145,6 +1152,19 @@ interface LifeView {
     relation_to_day?: string;
   };
   summary?: string;
+  fusion?: {
+    n_eff?: number;
+    agreement?: number | null;
+    contributions?: {
+      family: string;
+      value: number;
+      weight: number;
+      contribution: number;
+    }[];
+  };
+  uncertainty?: { value?: number };
+  explanation?: string[];
+  excluded?: { desk: string; item: string; why: string }[];
 }
 const STRENGTHS = ["VERY_STRONG", "STRONG", "MODERATE", "WEAK", "NONE"];
 const HEALTHS = [
@@ -1164,9 +1184,21 @@ function TrendDimensions({ t }: { t: Obj }) {
   const d = v.day ?? {};
   const im = v.immediate ?? {};
   const rel = im.relation_to_day ?? "";
+  const fu = v.fusion;
   return (
     <div className="trenddim">
-      <div className="muted small">DAY TREND (5- and 15-minute structure)</div>
+      <div className="muted small">
+        {fu
+          ? "DAY TREND — all desks fused (MRTIE)"
+          : "DAY TREND (5- and 15-minute structure)"}
+        {d.unconfirmed_lean ? (
+          <span className="neg">
+            {" "}
+            · {nice(String(d.unconfirmed_lean))} lean NOT confirmed by order
+            flow / options
+          </span>
+        ) : null}
+      </div>
       <div className="td-dir">
         {(["BULLISH", "NEUTRAL", "BEARISH"] as const).map((x) => (
           <span
@@ -1233,6 +1265,48 @@ function TrendDimensions({ t }: { t: Obj }) {
           </span>
         ) : null}
       </div>
+      {fu ? (
+        <div className="td-fusion">
+          <div className="muted small">
+            Desk contributions (weight × value; correlated desks share a vote) ·
+            independent desks {s(fu.n_eff)} · agreement {s(fu.agreement)} ·
+            uncertainty {s(v.uncertainty?.value)}
+            {d.price_only_health
+              ? ` · price-only health ${nice(d.price_only_health)}`
+              : ""}
+          </div>
+          {(fu.contributions ?? []).map((c) => (
+            <div key={c.family} className="td-contrib">
+              <span className="td-fam">{nice(c.family)}</span>
+              <span className="td-bar">
+                <span
+                  className={c.contribution >= 0 ? "pos-bg" : "neg-bg"}
+                  style={{
+                    width: `${Math.min(100, Math.abs(c.contribution) * 200)}%`,
+                  }}
+                />
+              </span>
+              <span className={c.contribution >= 0 ? "pos" : "neg"}>
+                {c.contribution >= 0 ? "+" : ""}
+                {c.contribution.toFixed(2)}
+              </span>
+              <span className="muted small">
+                w {c.weight.toFixed(2)} · v {c.value.toFixed(2)}
+              </span>
+            </div>
+          ))}
+          {d.conflicts && d.conflicts.length ? (
+            <div className="neg small">
+              Conflict: {d.conflicts.map(nice).join(", ")} against the price
+            </div>
+          ) : null}
+          <ul className="td-why small">
+            {(v.explanation ?? []).map((x, i) => (
+              <li key={i}>{x}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

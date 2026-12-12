@@ -2413,3 +2413,13 @@ table.health td {
   color: var(--buy);
   border-color: var(--buy);
 }
+
+/* MRTIE desk contributions (agents/mrtie.py) */
+.td-fusion { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.td-contrib { display: grid; grid-template-columns: 92px 1fr 48px auto; gap: 8px; align-items: center; }
+.td-fam { font-size: 12px; }
+.td-bar { height: 6px; background: var(--line, rgba(127, 127, 127, 0.2)); border-radius: 3px; overflow: hidden; }
+.td-bar > span { display: block; height: 100%; }
+.pos-bg { background: var(--pos, #2e9e6b); }
+.neg-bg { background: var(--neg, #d0544c); }
+.td-why { margin: 4px 0 0; padding-left: 16px; }

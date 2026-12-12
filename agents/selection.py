@@ -1,15 +1,18 @@
 """Strategy selection and orchestration engine (owner brief 2026-12-12 16:13, §4–§8).
 
-Order of work, every entry cycle (and on every changed plan set in shadow mode):
-1. REGIME — the classifier's probabilities (agents/regime.py) and the market direction (agents/direction.py).
+Order of work, every entry cycle (and on every changed plan set in shadow mode). Architecture (owner 17:36):
+MRTIE (agents/mrtie.py) → strategy eligibility filter → strategy ranking engine → risk agent approval → execution.
+1. REGIME — the classifier's probabilities (agents/regime.py, computed on the MRTIE fused day score / strength) and
+   the MRTIE unified market-state report (day direction, strength, health, immediate pressure — all desks fused).
 2. ELIGIBILITY — only strategies whose OWN entry conditions fired compete (a code plan exists = its trigger fired).
    HARD VETO removes a candidate: invalid / expired setup, missing or stale critical data, its own invalidation, risk
    restrictions, liquidity, prohibited conditions (``HARD``), or expected regime compatibility C below C_MIN (0.35;
    0.45 when the regime is MIXED). SOFT DISAGREEMENT never removes one: an opposite-side signal, a two-sided market,
    no independent confirmation, a regime-label objection (``SOFT``) — each costs SOFT_PENALTY points.
-3. RANKING — six components on 0–100, missing ones LEFT OUT (not read as 50) and the coverage reported:
-   regime compatibility 100·C (25 %), live signal confidence (20 %), out-of-sample performance in this regime (20 %),
-   order-flow confirmation (15 %), expected net profitability (10 %), data quality (10 %).
+3. RANKING — eight components on 0–100, missing ones LEFT OUT (not read as 50) and the coverage reported:
+   regime compatibility 100·C (0.25), live signal confidence (0.20), out-of-sample performance in this regime (0.20),
+   order-flow confirmation (0.15), expected net profitability (0.10), data quality (0.10), MRTIE trend (0.15), MRTIE
+   options positioning (0.10) — weights relative (sum 1.25), normalised over the present ones.
    S = Σ wᵢxᵢ / Σ wᵢ(present); coverage = Σ wᵢ(present) / Σ wᵢ. MIXED regime: S × (0.7 + 0.3·min(1, conf / 0.40)).
    · signal confidence = 100 × mean of: the plan's own checks passed (ORB) / trend score (trend plan); independent
      evidence families min(1, n / 3); at a key level (1 / 0); min(1, reward-risk / 3)
@@ -17,13 +20,19 @@ Order of work, every entry cycle (and on every changed plan set in shadow mode):
    · order flow = 50 + 50·mean(Orderbook agent's signed confidence × quality, sign of the CVD slope vs the side)
    · net profitability = 50 + 50·tanh(EV / 0.5), EV = p·RR − (1 − p) in R, p = the cell's win rate (n ≥ 20)
    · data quality = 100 × mean(the three specialists' report quality, the regime report's coverage)
+   · MRTIE trend = 50 ± 50·(side · fused day score)·agreement (half for an unconfirmed lean; mirrored for fades) +
+     HEALTH_ADJ points by the combined-evidence health — ACCELERATING +15 with-trend moves / −25 against or fading
+     it; EXHAUSTED −20 with-trend moves / +15 fades; REVERSING −25 / +20; FADING −15 / +10; magnets and straddles
+     by MAGNET_ADJ / VOL_ADJ
+   · MRTIE options = 50 + 50·side·(fused OPTIONS family: chain buildup, NWB, PCR change, futures OI, Options agent)
 4. CLUSTERING — candidates on the same side with the same kind of opportunity (a breakout, a continuation and a trend
    entry are one directional move; reversals at one side are one fade; magnets; volatility) form one cluster. The best
    score is the PRIMARY; the others are supporting evidence, discounted by correlation ρ (0.9 same evidence family,
    0.6 different family): bonus = min(10, 10 · Σ(1 − ρⱼ)). Correlated signals never count as independent votes.
-   The day trend's lifecycle (agents/trend_lifecycle.py) adds SOFT codes: DAY_TREND_FADING / DAY_TREND_REVERSING on
-   a with-trend move, AGAINST_ / FADING_A_HEALTHY_DAY_TREND against a STRONG+ trend that is CONTINUING / SLOWING — each
-   −SOFT_PENALTY; never a veto, never from 1-minute pressure (labels chosen by their measured forward drift).
+   The MRTIE day trend adds SOFT codes: DAY_TREND_FADING / _REVERSING / _EXHAUSTED on a with-trend move, AGAINST_ /
+   FADING_AN_ACCELERATING_DAY_TREND, AGAINST_ / FADING_A_HEALTHY_DAY_TREND against a STRONG+ CONTINUING / SLOWING
+   trend, DAY_TREND_UNCONFIRMED_BY_ORDER_FLOW_OR_OPTIONS — shown always, −SOFT_PENALTY only when the trend component
+   is missing (it already prices them; no double count); never a veto, never from 1-minute pressure.
 5. CONFLICT — the best opposite-side cluster's score × 0.15 is subtracted from each cluster (soft disagreement), and
    when the best two opposite clusters end within CONFLICT_MARGIN (5) points of each other it is NO TRADE (genuinely
    two-sided). No single strategy can veto another.
@@ -86,6 +95,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "orderflow": 0.15,
         "profit": 0.10,
         "quality": 0.10,
+        # MRTIE components (owner 2026-12-12 17:36) — starting parameters, configurable in selection_config
+        "trend": 0.15,
+        "options": 0.10,
     },
     "c_min": 0.35,
     "c_min_mixed": 0.45,
@@ -167,24 +179,88 @@ def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | N
     return round(100 * sum(vals) / len(vals), 1) if vals else None
 
 
+TREND_CODES = {"DAY_TREND_FADING", "DAY_TREND_REVERSING", "DAY_TREND_EXHAUSTED", "FADING_A_HEALTHY_DAY_TREND",
+               "AGAINST_A_HEALTHY_DAY_TREND", "AGAINST_AN_ACCELERATING_DAY_TREND",
+               "FADING_AN_ACCELERATING_DAY_TREND", "DAY_TREND_UNCONFIRMED_BY_ORDER_FLOW_OR_OPTIONS"}  # fmt: skip
+# trend-health adjustment of the MRTIE trend component, points on 0–100, per strategy group and whether the strategy
+# trades WITH the confirmed day trend (+) or against it (−). Starting parameters (owner 17:36: "use trend
+# Accelerating, trend Exhausted in strategy selection"); unvalidated until shadow / paper evidence exists.
+HEALTH_ADJ = {
+    ("DIRECTIONAL_MOVE", True): {"ACCELERATING": 15, "CONTINUING": 5, "SLOWING": 0, "CONSOLIDATING": -10,
+                                 "FADING": -15, "EXHAUSTED": -20, "REVERSING": -25},
+    ("DIRECTIONAL_MOVE", False): {"ACCELERATING": -25, "CONTINUING": -15, "SLOWING": -5, "CONSOLIDATING": 0,
+                                  "FADING": 5, "EXHAUSTED": 5, "REVERSING": 15},
+    ("FADE", False): {"ACCELERATING": -25, "CONTINUING": -10, "SLOWING": 0, "CONSOLIDATING": 5, "FADING": 10,
+                      "EXHAUSTED": 15, "REVERSING": 20},
+    ("FADE", True): {"ACCELERATING": 0, "CONTINUING": 0, "SLOWING": 0, "CONSOLIDATING": 0, "FADING": 0,
+                     "EXHAUSTED": 0, "REVERSING": 0},
+}  # fmt: skip
+MAGNET_ADJ = {"CONSOLIDATING": 20, "UNDEFINED": 10, "SLOWING": 5, "FADING": 0, "CONTINUING": -10, "EXHAUSTED": 0,
+              "REVERSING": -10, "ACCELERATING": -20}  # fmt: skip
+VOL_ADJ = {"ACCELERATING": 15, "REVERSING": 10, "EXHAUSTED": 5, "CONTINUING": 0, "FADING": 0, "SLOWING": -5,
+           "CONSOLIDATING": -10, "UNDEFINED": -5}  # fmt: skip
+
+
+def _trend_component(trend: Mapping[str, Any] | None, side: str, group: str) -> float | None:
+    """MRTIE trend score 0–100 for this strategy (owner 17:36 §3 "prioritize strategies using trend direction,
+    strength, health"): 50 ± 50 × (side · fused day score) × agreement for directional strategies (a fade gets the
+    mirror image), plus the HEALTH_ADJ points of the combined-evidence health; magnet / straddle strategies take only
+    the health points (MAGNET_ADJ / VOL_ADJ). An unconfirmed lean counts at half."""
+    day = (trend or {}).get("day") or {}
+    h = str(day.get("health") or "UNDEFINED")
+    if not day:
+        return None
+    if group == "MAGNET":
+        return float(max(0, min(100, 50 + MAGNET_ADJ.get(h, 0))))
+    if group == "VOLATILITY" or side not in ("CE", "PE"):
+        return float(max(0, min(100, 50 + VOL_ADJ.get(h, 0))))
+    d = _f(day.get("score"))
+    if d is None:
+        return None
+    s = 1 if side == "CE" else -1
+    agr = _f(((trend or {}).get("fusion") or {}).get("agreement")) or 0.0
+    u = {"BULLISH": 1, "BEARISH": -1}.get(str(day.get("direction")), 0)
+    k = 1.0 if u else 0.5
+    base = 50 + 50 * max(-1.0, min(1.0, s * d)) * agr * k
+    if group == "FADE":
+        base = 100 - base if u else 50.0
+    adj = HEALTH_ADJ.get((group, s == u), {}).get(h, 0) if u else 0
+    return round(max(0.0, min(100.0, base + adj)), 1)
+
+
+def _options_component(trend: Mapping[str, Any] | None, side: str) -> float | None:
+    """MRTIE options-positioning score 0–100: 50 + 50 × side · (fused OPTIONS family value — chain buildup, NWB, PCR
+    change, futures OI buildup, Options agent)."""
+    fam = (((trend or {}).get("fusion") or {}).get("families") or {}).get("OPTIONS") or {}
+    v = _f(fam.get("value"))
+    if v is None or side not in ("CE", "PE"):
+        return None
+    return round(50 + 50 * max(-1.0, min(1.0, v if side == "CE" else -v)), 1)
+
+
 def _trend_soft(trend: Mapping[str, Any] | None, side: str, group: str) -> list[str]:
-    """Soft disagreement from the day trend's lifecycle (agents/trend_lifecycle.py) — it lowers a score, never
-    blocks: a with-trend move into a FADING / REVERSING day trend; a move against a STRONG+ day trend that is
-    CONTINUING / SLOWING; a fade of such a trend. Only labels whose forward 30-minute drift held on BOTH history
-    periods are used (tools/trend_lifecycle_backtest.py: FADING −1.7 / −1.5 pts, REVERSING −2.2 / −1.5, CONTINUING
-    +0.1 / +0.9, SLOWING +1.2 / +0.9; ACCELERATING flipped sign out of sample and EXHAUSTED had no negative drift, so
-    neither is used). Immediate 1-minute pressure is not used here."""
+    """Soft disagreement from the MRTIE day trend (agents/mrtie.py; combined evidence from all desks) — it lowers a
+    score, never blocks. With-trend moves into a FADING / REVERSING / EXHAUSTED trend; moves or fades against a
+    STRONG+ CONTINUING / SLOWING trend or against an ACCELERATING one; and a directional move on a lean that order
+    flow / options did not confirm. Owner 17:36 asked for ACCELERATING and EXHAUSTED to be used: their price-only
+    versions failed out of sample (§19); these are the combined-evidence versions, unvalidated until shadow / paper
+    evidence. Immediate 1-minute pressure is not used here."""
     day = (trend or {}).get("day") or {}
     u = {"BULLISH": 1, "BEARISH": -1}.get(str(day.get("direction")), 0)
-    if not u or side not in ("CE", "PE"):
+    if side not in ("CE", "PE"):
         return []
     s = 1 if side == "CE" else -1
+    lean = day.get("unconfirmed_lean")
+    if not u:
+        lu = {"BULLISH": 1, "BEARISH": -1}.get(str(lean), 0)
+        return ["DAY_TREND_UNCONFIRMED_BY_ORDER_FLOW_OR_OPTIONS"] if lu == s and group == "DIRECTIONAL_MOVE" else []
     h, st = str(day.get("health")), str(day.get("strength"))
     out = []
-    if group == "DIRECTIONAL_MOVE" and s == u and h in ("FADING", "REVERSING"):
+    if group == "DIRECTIONAL_MOVE" and s == u and h in ("FADING", "REVERSING", "EXHAUSTED"):
         out.append(f"DAY_TREND_{h}")
-    healthy = h in ("CONTINUING", "SLOWING") and st in ("STRONG", "VERY_STRONG")
-    if s != u and healthy:
+    if s != u and h == "ACCELERATING":
+        out.append("FADING_AN_ACCELERATING_DAY_TREND" if group == "FADE" else "AGAINST_AN_ACCELERATING_DAY_TREND")
+    elif s != u and h in ("CONTINUING", "SLOWING") and st in ("STRONG", "VERY_STRONG"):
         out.append("FADING_A_HEALTHY_DAY_TREND" if group == "FADE" else "AGAINST_A_HEALTHY_DAY_TREND")
     return out
 
@@ -265,16 +341,21 @@ def select(  # noqa: PLR0917
             profit = round(50 + 50 * math.tanh((pw * rr - (1 - pw)) / 0.5), 1)
         comp = {"compat": round(100 * cc, 1), "signal": _signal(p), "performance": perf.get("score"),
                 "orderflow": _orderflow(side, reports, view), "profit": profit,
-                "quality": _quality(reports, regime)}  # fmt: skip
+                "quality": _quality(reports, regime),
+                "trend": _trend_component(trend, side, GROUP.get(str(p.get("archetype")), "OTHER")),
+                "options": _options_component(trend, side)}  # fmt: skip
         num = sum(w[k] * v for k, v in comp.items() if v is not None)
         den = sum(w[k] for k, v in comp.items() if v is not None)
-        tot = sum(w.values())
+        # without an MRTIE report (engine not run, e.g. an old replay) its two components are not part of the model
+        tot = sum(v for k, v in w.items() if trend or k not in ("trend", "options"))
         s = num / den if den else 0.0
         if mixed:
             s *= 0.7 + 0.3 * min(1.0, conf / 0.40)
         soft = [str(code)] if code and str(code) in SOFT and code != "SHADOW_MODE" else []
         soft += _trend_soft(trend, side, GROUP.get(str(p.get("archetype")), "OTHER"))
-        s -= float(c["soft_penalty"]) * len(soft)
+        # the trend component already prices the day trend's health: its soft codes are then shown, not re-penalised
+        pen = [x for x in soft if not (x in TREND_CODES and comp["trend"] is not None)]
+        s -= float(c["soft_penalty"]) * len(pen)
         cands.append({**base, "components": comp, "missing": [k for k, v in comp.items() if v is None],
                       "coverage": round(den / tot, 2), "score": round(s, 1), "compat": cc, "soft": soft,
                       "performance": perf, "group": GROUP.get(str(p.get("archetype")), "OTHER"),
@@ -357,6 +438,8 @@ def select(  # noqa: PLR0917
         "rejected": rejected, "hard_vetoes": [r for r in rejected if r["veto"] == "HARD"],
         "allocation": alloc, "alternatives": alternatives,
         "leaderboard": _leaderboard(cands, rejected, prim, best, cl_out),
+        "market_state": None if not trend else {"summary": trend.get("summary"), "day": trend.get("day"),
+                                                "immediate": trend.get("immediate")},
         "soft_disagreements": [{"strategy": x["strategy"], "side": x["side"], "codes": x["soft"]}
                                for x in cands if x["soft"]],
     }  # fmt: skip

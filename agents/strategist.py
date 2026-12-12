@@ -58,6 +58,11 @@ STRATEGIES_SYSTEM = (
     "clusters). Explain in contradiction_explanation where you agree or disagree with its pick and why, citing the "
     "reports; you do not out-vote it and it does not out-vote you — a strategy that only disagrees in direction is "
     "not a reason to refuse a valid setup.\n"
+    "8. market_state is the MRTIE unified market-state report: every desk's evidence fused without double counting — "
+    "day direction (never from price alone), strength, health (ACCELERATING / CONTINUING / SLOWING / FADING / "
+    "EXHAUSTED / REVERSING / CONSOLIDATING), immediate 1-minute pressure and its relation to the day, conflicts and "
+    "the explanation. Reason from it: an immediate move against the day trend is a PULLBACK unless the report says "
+    "COUNTER_TREND_THREAT with a FADING / REVERSING / EXHAUSTED health.\n"
     'Reply with ONE JSON object, no prose: {"setup_valid": true|false, "strategy": "<plan strategy id>"|null, '
     '"direction": "LONG"|"SHORT"|"NEUTRAL", "confidence": 0-100, "quality": "A"|"B"|"C", '
     '"market_conditions": "<=20 words", "entry_trigger": "<=20 words", '

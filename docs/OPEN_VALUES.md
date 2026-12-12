@@ -234,3 +234,12 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 
 ## Fields not yet published (fill as later phases ship)
 Trigger inputs reported as FIELD_NOT_BUILT are listed with their owner in `engine/strat/inputs.py` (`NOT_BUILT_FIELDS`).
+
+## MRTIE values (2026-12-12 17:36; agents/mrtie.py, agents/selection.py — docs/ORCHESTRATOR.md §20)
+- Family base reliability: PRICE 1.0, ORDER_FLOW 1.0, OPTIONS 0.9, INDICATORS 0.7, STRATEGIES 0.6, MEMORY 0.3; agent reports at half weight inside their family; I5 book 0.5; VWAP band / slope 0.6; PCR change 0.6 (÷ 0.2); futures OI buildup 0.8; NWB 0.9; CVD session ÷ (0.10 × session volume).
+- Family correlation Σ: price–indicators 0.8, price–strategies 0.6, indicators–strategies 0.5, price–order flow 0.4, order flow–strategies 0.4, 0.3 for price–options, order flow–options, indicators–order flow, indicators–options, options–strategies; 0.2 otherwise. Assumed, to be replaced by measured co-movement of the family values from recordings.
+- Direction: enter ±0.30 with a non-price confirmation ≥ 0.15; conflict ≤ −0.30; exit +0.05 with a structure break or flow AND options ≤ −0.25 against.
+- Strength bands 0.60 / 0.42 / 0.26 / 0.12; uncertainty = Σ(IVP ≥ 80, VRP pct ≥ 75, D-day, loss used, MIXED) / 3, capped at 1; strength × (1 − 0.5·U).
+- Immediate pressure ±0.25. Health thresholds: acceleration 1.5 / range 1.2× / flow 0.25; exhaustion extension 0.6·ATR_d, flow ≤ 0.10, absorption within 300 s; reversal ≥ 2 non-price confirmations (flow ≤ −0.25, options ≤ −0.15, reversal plans); consolidation range 0.6×.
+- Selection: weights trend 0.15, options 0.10 added (relative; sum 1.25); HEALTH_ADJ / MAGNET_ADJ / VOL_ADJ points as in §20. All unvalidated starting parameters; SHADOW.
+- To fill from shadow / paper: hit rate of the fused direction vs the price-only one, forward drift by fused health label (the §19 test repeated on recorded sessions), and the selection's shadow outcomes, before any ACTIVE switch.

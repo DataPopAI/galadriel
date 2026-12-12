@@ -43,6 +43,7 @@ from agents.desks import DeskAgent
 from agents.direction import direction, live_extras
 from agents.facts import desk_facts
 from agents.memory_ctx import MemoryStore
+from agents.mrtie import MRTIE
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.plans import trade_plans
@@ -60,7 +61,7 @@ from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
 from engine.opt.buildup import chain_buildup
-from engine.risk.regime import regime_size_mult
+from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
 from engine.strat.dtme import load_config_rows, merge_config
 
@@ -124,6 +125,9 @@ class Orchestrator:
         # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
         self.lifecycle_eng = TrendLifecycle()
         self.lifecycle: dict[str, Any] = {}
+        # MRTIE: the unified market-state report from all desks (agents/mrtie.py; owner 2026-12-12 17:36)
+        self.mrtie = MRTIE()
+        self.market_state: dict[str, Any] = {}
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -193,6 +197,14 @@ class Orchestrator:
                 "relevant": [x["text"] for x in mem_ctx.get("relevant") or []][:5],
             }
             facts["sr_zones"] = view.get("sr_zones") or view.get("key_levels")
+            # the shared market-state report (MRTIE, all desks fused; owner 17:36) — context only: each desk judges its
+            # own data; its report re-enters the fusion at half weight inside its family, so echoing gains nothing
+            ms = self.market_state
+            facts["market_state_context"] = None if not ms else {
+                "note": "shared context from all desks; judge YOUR data, do not copy this",
+                "summary": ms.get("summary"), "conflicts": (ms.get("day") or {}).get("conflicts"),
+                "uncertainty": (ms.get("uncertainty") or {}).get("value"),
+            }  # fmt: skip
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
                 jobs[d] = self.pool.submit(agent.run, now, facts, price, why, snap)
@@ -261,6 +273,7 @@ class Orchestrator:
             "futures": view.get("fut_buildup"),
             "chain": chain_buildup(o.get("rows") or [], (o.get("desk") or {}).get("atm_strike")),
         }
+        self._market_state(view, now, plans)
         self._select(plans, view, snap, now, failed, t_open, t_close, armed)
         if stopped:
             # owner 2026-12-12: without START (or after STOP) the data and the code's analysis keep running —
@@ -342,6 +355,8 @@ class Orchestrator:
             else None,
             # the day's trend (5-/15-minute structure) vs immediate 1-minute pressure: a pullback is not a reversal
             "trend_lifecycle": self.lifecycle or None,
+            # the unified market state (all desks fused): the trend the strategies must reason from
+            "market_state": _ms_brief(self.market_state),
         }
         setup = self.strategies.run(now, snap, payload, plans)
         self.setup = setup
@@ -387,46 +402,15 @@ class Orchestrator:
 
     def _plans(self, view: Mapping[str, Any], now: dt.datetime) -> list[dict[str, Any]]:
         """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment."""
+        self._price_state(view, now)
         plans = trade_plans(view, self.reg, self.cfg, now)
         fut = view.get("orderbook", {}).get("last_price") if isinstance(view.get("orderbook"), Mapping) else None
         sp = straddle_plan(view, self.cfg, now, market_read(view, None if fut is None else float(fut)))
         if sp is not None:
             plans = [*plans, sp]
-        # the trend-day engine (agents/trend.py): the session's regime from the price path, and its plan
-        self.trend = trend_state(view, view.get("orderbook", {}).get("atr_1m") if isinstance(
-            view.get("orderbook"), Mapping) else None)  # fmt: skip
         today = [t for t in self.trend_entries if t.date() == now.date()]
         tp = trend_plan(view, self.cfg, now, self.trend, today)
-        # the day-type router and the 5-minute direction filter (owner 2026-12-12 15:22): the day type decides which
-        # strategy families may speak; the 5-minute direction decides the side; 1-minute bars only time entries
-        raw = view.get("bars") or []
-        b5 = bars5(raw, now)
-        vw = (((view.get("ind_live") or {}).get("vwap") or {}).get("value")) or session_vwap(raw)
-        vw = None if vw is None else float(vw)
-        dtype = day_type(b5, vw, self.orb_ctx.get("atr_d")) if b5 else {"type": "NO_DATA"}
-        dir5 = direction_5m(b5, vw, self.orb_ctx.get("prior_closes") or ())
-        self.router = {"day_type": dtype, "dir5": dir5, "rules": ROUTER_RULES, "ctx_sessions":
-                       self.orb_ctx.get("sessions"), "ctx_error": self.orb_ctx.get("error")}  # fmt: skip
-        # market direction (previous sessions + today, all desks) and the regime probabilities
-        ext = live_extras(view, self.reports, specialist_score(self.reports) if self.reports else None)
-        ext["or_bars"] = ORB_RANGE_BARS
-        self.direction = direction(self.orb_ctx, b5, vw, now, ext)
-        self.orb_ctx["dir_score"] = self.direction.get("score")
-        b1 = [b for b in raw if not b.get("forming")]
-        iv = ((view.get("options") or {}).get("desk") or {}).get("iv_atm")
-        imb = (view.get("orderbook") or {}).get("imbalance")
-        ofi = imb.get("ofi_window") if isinstance(imb, Mapping) else None
-        self.lifecycle = self.lifecycle_eng.update(
-            self.orb_ctx,
-            b1,
-            now,
-            (self.direction.get("groups") or {}).get("multi_day", {}).get("value"),
-            float(ofi) if ofi is not None else None,
-            b5,
-        )
-        self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
-                                             float(iv) if iv is not None else None,
-                                             self.lifecycle.get("day"))  # fmt: skip
+        dtype, dir5 = self.router.get("day_type") or {"type": "NO_DATA"}, self.router.get("dir5") or {}
         if tp is not None and not tp.get("blocked"):
             ok, why = route("TREND_DAY", str(tp["side"]), dtype, dir5)
             tp = {**tp, "router": why} if ok else {**tp, "blocked": f"ROUTER: {why}", "router": why}
@@ -633,6 +617,64 @@ class Orchestrator:
                 self.store.put("strategy_performance", {"asof": now.date().isoformat(), "cell": cell,
                                                         **{k: st.get(k) for k in PERF_COLS}}, now)  # fmt: skip
 
+    def _price_state(self, view: Mapping[str, Any], now: dt.datetime) -> None:
+        """Before the plans (the ORB reads the direction score): trend-day engine, day-type router and 5-minute
+        direction, market direction (previous sessions + today) and the price lifecycle (5-/15-minute structure)."""
+        # the trend-day engine (agents/trend.py): the session's regime from the price path, and its plan
+        self.trend = trend_state(view, view.get("orderbook", {}).get("atr_1m") if isinstance(
+            view.get("orderbook"), Mapping) else None)  # fmt: skip
+        # the day-type router and the 5-minute direction filter (owner 2026-12-12 15:22): the day type decides which
+        # strategy families may speak; the 5-minute direction decides the side; 1-minute bars only time entries
+        raw = view.get("bars") or []
+        b5 = bars5(raw, now)
+        vw = (((view.get("ind_live") or {}).get("vwap") or {}).get("value")) or session_vwap(raw)
+        vw = None if vw is None else float(vw)
+        dtype = day_type(b5, vw, self.orb_ctx.get("atr_d")) if b5 else {"type": "NO_DATA"}
+        dir5 = direction_5m(b5, vw, self.orb_ctx.get("prior_closes") or ())
+        self.router = {"day_type": dtype, "dir5": dir5, "rules": ROUTER_RULES, "ctx_sessions":
+                       self.orb_ctx.get("sessions"), "ctx_error": self.orb_ctx.get("error")}  # fmt: skip
+        # market direction (previous sessions + today, all desks) and the regime probabilities
+        ext = live_extras(view, self.reports, specialist_score(self.reports) if self.reports else None)
+        ext["or_bars"] = ORB_RANGE_BARS
+        self.direction = direction(self.orb_ctx, b5, vw, now, ext)
+        self.orb_ctx["dir_score"] = self.direction.get("score")
+        b1 = [b for b in raw if not b.get("forming")]
+        imb = (view.get("orderbook") or {}).get("imbalance")
+        ofi = imb.get("ofi_window") if isinstance(imb, Mapping) else None
+        self.lifecycle = self.lifecycle_eng.update(
+            self.orb_ctx,
+            b1,
+            now,
+            (self.direction.get("groups") or {}).get("multi_day", {}).get("value"),
+            float(ofi) if ofi is not None else None,
+            b5,
+        )
+
+    def _market_state(self, view: Mapping[str, Any], now: dt.datetime, plans: Sequence[Mapping[str, Any]]) -> None:
+        """After the plans, BEFORE strategy selection (also when stopped, so the dashboard and the shadow selection
+        see this cycle's state): the MRTIE fusion of all desks (agents/mrtie.py; owner 2026-12-12 17:36) and the
+        regime classifier on the fused day score / strength."""
+        raw = view.get("bars") or []
+        b5 = bars5(raw, now)
+        b1 = [b for b in raw if not b.get("forming")]
+        vw = (((view.get("ind_live") or {}).get("vwap") or {}).get("value")) or session_vwap(raw)
+        vw = None if vw is None else float(vw)
+        iv = ((view.get("options") or {}).get("desk") or {}).get("iv_atm")
+        open_day = float(self.book.st.get("open_day") or 0.0)
+        budget = float(self.guard.cfg.risk.DAILY_LOSS_PCT) * open_day
+        risk_ctx = {
+            "d_day": profile_shape(view) == "D",
+            "loss_used": max(0.0, -float(self.book.st.get("pnl_day") or 0.0)) / budget if budget > 0 else 0.0,
+            "regime_mixed": bool(self.regime.get("mixed")),
+        }
+        self.market_state = self.mrtie.update(now, view, self.reports, plans, self.lifecycle, self.direction,
+                                              risk=risk_ctx)  # fmt: skip
+        self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
+                                             float(iv) if iv is not None else None,
+                                             self.market_state.get("day"))  # fmt: skip
+        self.market_state["regime"] = {k: self.regime.get(k) for k in ("regime", "held_regime", "probabilities",
+                                                                       "confidence", "mixed")}  # fmt: skip
+
     def _select(  # noqa: PLR0917
         self,
         plans: Sequence[Mapping[str, Any]],
@@ -659,7 +701,7 @@ class Orchestrator:
             mem = self.memory.strategy_evidence([str(p.get("strategy")) for p in plans if p.get("strategy")])
             self.selection = select(plans, self.regime, self.compat, self.perf_stats, self.reports, view, now,
                                     veto, self.sel_cfg, memory=mem,
-                                    trend=self.lifecycle)  # fmt: skip
+                                    trend=self.market_state or None)  # fmt: skip
         except Exception:
             log.exception("strategy selection failed")
             self.selection = {"result": "ERROR"}
@@ -673,7 +715,7 @@ class Orchestrator:
                 "session_date": now.date().isoformat(), "mode": self.selection.get("mode"),
                 "regime": self.selection.get("regime"), "regime_probs": self.selection.get("regime_probabilities"),
                 "regime_report": {**{k: v for k, v in self.regime.items() if k != "parts"},
-                                  "trend_lifecycle": self.lifecycle},
+                                  "trend_lifecycle": self.lifecycle, "market_state": self.market_state},
                 "direction": self.direction, "result": self.selection.get("result"),
                 "no_trade_reason": self.selection.get("no_trade_reason"), "selected_strategy": sel.get("strategy"),
                 "side": sel.get("side"), "score": sel.get("score"), "signal_quality": sel.get("signal_quality"),
@@ -817,10 +859,21 @@ class Orchestrator:
             "direction": self.direction or None,
             "selection": self.selection or None,
             "trend_lifecycle": self.lifecycle or None,
+            "market_state": self.market_state or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
         }
+
+
+def _ms_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The market-state report without the raw evidence list (agents' context, kept short)."""
+    if not ms:
+        return None
+    out = {k: ms.get(k) for k in ("summary", "day", "immediate", "uncertainty", "regime", "explanation",
+                                  "strategy_evidence")}  # fmt: skip
+    fu = ms.get("fusion") or {}
+    return {**out, "families": fu.get("families"), "weights": fu.get("weights"), "n_eff": fu.get("n_eff")}
 
 
 def _pm_single(pos: Mapping[str, Any], m: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:

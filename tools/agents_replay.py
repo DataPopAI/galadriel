@@ -138,7 +138,8 @@ def main() -> int:
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
                              "reasons": collections.Counter(), "seen": set(),
                              "status": collections.Counter(), "held": collections.Counter(),
-                             "sel": [], "sel_fp": None, "sel_steps": collections.Counter()}  # fmt: skip
+                             "sel": [], "sel_fp": None, "sel_steps": collections.Counter(),
+                             "ms": [], "ms_key": None, "ms_states": collections.Counter()}  # fmt: skip
     feed = lv._feed
     t_wall = time.monotonic()
 
@@ -150,6 +151,18 @@ def main() -> int:
         rt.view = lv.payload(now, 0.0, lv.health(now, rec_ns=ns))
         rt.think(now)
         state["status"][rt.orch.status] += 1
+        ms = rt.orch.market_state or {}
+        if ms.get("day"):
+            md = ms["day"]
+            key = (md.get("direction"), md.get("strength"), md.get("health"), (ms.get("immediate") or {}).get(
+                "relation_to_day"))  # fmt: skip
+            state["ms_states"][" ".join(str(x) for x in key[:3])] += 1
+            if key != state["ms_key"]:  # every MRTIE state change, with the reasons, for the shadow review
+                state["ms_key"] = key
+                state["ms"].append({"ts": now.strftime("%H:%M:%S"), "price": rt.view.get("price") if isinstance(
+                    rt.view, dict) else None, "state": key, "score": md.get("score"),
+                    "price_only": (rt.orch.lifecycle.get("day") or {}).get("direction"),
+                    "conflicts": md.get("conflicts"), "explanation": ms.get("explanation")})  # fmt: skip
         sel = rt.orch.selection or {}
         if sel.get("result"):
             pick = sel.get("selected") or {}
@@ -229,6 +242,8 @@ def main() -> int:
         "selection_shadow": {"steps": dict(state["sel_steps"].most_common(12)), "changes": len(state["sel"]),
                              "selected_changes": [x for x in state["sel"] if x["result"] == "SELECTED"][:40],
                              "first_changes": state["sel"][:25]},
+        "market_state_shadow": {"steps": dict(state["ms_states"].most_common(15)), "changes": len(state["ms"]),
+                                "timeline": state["ms"][:80]},
         "code_sim": {"opportunities": sim.get("opportunities"), "wins": sim.get("wins"),
                      "pnl_net": sim.get("pnl_net")},
         "model_calls": len([c for c in calls if c.get("in") is not None]),
