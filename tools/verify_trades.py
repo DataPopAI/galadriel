@@ -116,7 +116,22 @@ def check(day: str) -> dict[str, Any]:
 
 
 def main() -> int:
-    print(json.dumps([check(d) for d in sys.argv[1:]], indent=1, default=str))
+    days = [a for a in sys.argv[1:] if not a.startswith("--")]
+    rep = [check(d) for d in days]
+    if "--brief" not in sys.argv:
+        print(json.dumps(rep, indent=1, default=str))
+        return 0
+    for d in rep:
+        print(d["day"], "trades", d["trades"], "flagged", d["flagged"])
+        for r in d["detail"]:
+            e, x = r.get("entry_quote") or {}, r.get("exit_quote") or {}
+            print(
+                f"{r['source']} {str(r['strategy'])[:14]} {r['symbol']} exp {r['expiry']} "
+                f"{str(r.get('entry_ts') or r['ts'])[11:19]}->{str(r['exit_ts'])[11:19]} "
+                f"in {r['entry_premium']} (ltp {e.get('ltp')} b {e.get('bid')} a {e.get('ask')}) "
+                f"out {r['exit_premium']} (ltp {x.get('ltp')} b {x.get('bid')} a {x.get('ask')}) "
+                f"stop {r['stop_premium']} {r['status']} {r['flags']}"
+            )
     return 0
 
 

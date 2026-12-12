@@ -132,7 +132,8 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
             continue
         if r.get("event") == "FILL_BUY":
             open_ = {"kind": "TAKEN", "ts": r["ts"], "side": r.get("side"), "strike": r.get("strike"),
-                     "symbol": r.get("symbol"), "entry_premium": r.get("entry"), "stop_premium": r.get("stop"),
+                     "symbol": r.get("symbol"), "expiry": r.get("expiry"), "entry_ts": r["ts"],
+                     "entry_premium": r.get("entry"), "stop_premium": r.get("stop"),
                      "target_premium": r.get("target"), "strategy": r.get("strategy"), "lots": r.get("lots"),
                      "reason": r.get("thesis") or "", "status": "OPEN", "mode": r.get("mode") or "PAPER"}  # fmt: skip
             mg = r.get("mgmt") or {}
@@ -297,6 +298,7 @@ class OpportunityTracker:
                 "kind": "SIGNAL", "ts": now.isoformat(timespec="seconds"), "signal_ts": p["signal_ts"],
                 "dir": "BUY" if p["side"] == "CE" else "SELL", "side": p["side"], "strategy": p["strategy"],
                 "name": p.get("name"), "strike": p["strike"], "symbol": p.get("symbol"), "delta": p.get("delta"),
+                "expiry": p.get("expiry"),
                 "fut": p["nifty_fut"], "signal_price": p["signal_price"], "level_price": p.get("level_price"),
                 "invalidation": p["invalidation"], "thesis_target": p.get("thesis_target"),
                 "entry_premium": p["entry_premium"], "stop_premium": p["stop_premium"],
