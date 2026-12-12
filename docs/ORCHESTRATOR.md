@@ -507,3 +507,86 @@ decided by their checks + all desks, with the Strategies agent advisory; for the
 and score every veto against the code simulation's outcome; after ~20 sessions keep the veto only if vetoed setups lose
 more often than they win. Strategy selection among several live plans: routing first, then per-regime expected R from
 outcomes, shrunk toward equal, traded only when > 0; meta-label sizing after ~100 paper trades.
+
+## 18. Institutional-style strategy selection and orchestration engine; market direction; 15-minute ORB (owner 2026-12-12 16:13)
+
+**Asked.** (1) Decide the market's direction from previous sessions and today's live data from all desks, from 09:15.
+(2) ORB: which direction, fakeouts (break, come back, reverse / re-break / stay inside), the range = the first
+15-minute candle, proof from all desks, support / resistance right at the breakout and whether the move can break it.
+(3) Yes / no: does the system identify the trend / direction correctly? (4) Build the attached engine brief: strategy
+inventory, regime classifier, compatibility matrix, eligibility, ranking, conflict resolution, clustering, selection,
+Supabase, performance learning, the ten test scenarios, shadow deployment.
+
+**Answer to (3): No.** Measured on 1-minute Nifty futures since 2019 (tools/direction_backtest.py; history has no
+book / chain / agents, so the live group is VWAP, 5-minute EMAs, the 15-minute OR and bulk-classified delta), the new
+direction score calls the rest of the day right 52–57 % of the time when it makes a call (|D| ≥ 0.25):
+
+| Checkpoint | Train 2019–2022 (988 days; 52.4 % up days) | Test 2023-01 … 2026-12-08 (966 days; 51.6 % up) |
+|---|---|---|
+| 09:15 (previous sessions + the open) | 650 calls, 53.1 %, z 1.57, +1.3 pts | 601 calls, 53.6 %, z 1.75, +9.4 pts |
+| 09:30 | 650, 52.2 %, z 1.10, −4.5 pts | 601, 53.9 %, z 1.92, +4.6 pts |
+| 10:00 | 635, 53.9 %, z 1.94, −4.3 pts | 610, 56.2 %, z 3.08, +3.9 pts |
+| 11:00 | 633, 51.5 %, z 0.76, +0.3 pts | 632, 52.5 %, z 1.27, +1.5 pts |
+| 12:00 | 593, 56.8 %, z 3.33, +4.9 pts | 597, 52.8 %, z 1.35, +1.0 pts |
+
+The multi-day group alone is ~50 % (no information); the live group adds a little (test 10:00: 53.8 %, z 2.09). A small
+statistical lean, not a reliable call — which is why the engine never trades on direction alone: direction is one
+filter on strategies that have their own tested edge.
+
+**Built (code; tests/unit/test_selection.py 15 tests incl. the brief's 10 scenarios; tests/unit/test_daytype_orb.py).**
+* `agents/direction.py` — D = equal-weight groups (multi-day: 20-day trend, 5-day return, yesterday's close location,
+  value migration; opening: gap, open vs yesterday's value area; live: VWAP, EMA9/21₅, opening range, executed delta,
+  option-chain buildup, futures OI buildup, book imbalance at half weight, the desks' score), the live group's weight
+  ramping 0 → 2 from 09:15 to 09:45; missing components left out and listed; UP ≥ +0.25, DOWN ≤ −0.25.
+* `agents/regime.py` — six regimes with softmax probabilities from D, trend strength T (ER₃₀, OLS t, ER₅, structure),
+  volatility V (range vs √time expectation, recent ATR, realised σ, slot volume, ATM IV change), balance B (inside
+  yesterday's value, rotation, both OR sides, near VWAP), disagreement U; MIXED below 0.40; hysteresis (switch at
+  once on a 0.25 lead, else after 2 bars with a 0.10 lead); data quality from coverage.
+* `agents/compat.py` — side-aware compatibility (trend_with / trend_against / range / vol_expansion / compression /
+  transition) for all 25 entry strategies from their archetype, overridden where the registry's regime_filter states
+  a rule (quoted); seeded into galadriel.strategy_regime_compat (150 rows) — the database row wins.
+* `agents/selection.py` — eligibility (only fired strategies; HARD veto: invalid / expired setup, missing or stale
+  data, own invalidation, risk, liquidity, prohibited time, regime incompatibility C < 0.35 / 0.45 mixed); ranking
+  (compatibility 25 %, signal confidence 20 %, out-of-sample performance in the regime 20 %, order flow 15 %, net
+  profitability 10 %, data quality 10 %; missing left out with coverage); SOFT disagreement (opposite signals,
+  two-sided market, no independent confirmation, regime-label objections) only lowers scores; clusters of the same
+  opportunity with one primary and correlation-discounted support; NO TRADE below 55, coverage < 0.6 or an unresolved
+  two-sided conflict (within 5 points). Configurable in galadriel.selection_config. **Mode SHADOW**: computed every
+  cycle, journalled on change, shown on the dashboard; the decision path is unchanged. ACTIVE (selection_config
+  mode) would decide the selected plan through the central decision's specialist checks with the Strategies agent
+  advisory — not switched on.
+* `agents/perf.py` — rolling chronological stats per strategy × regime × volatility (n, win rate, expectancy, PF,
+  max drawdown, average / recent R, costs, slippage), used only at n ≥ 20, shrunk n/(n+10); CSCV probability of
+  backtest overfitting. Stored daily in galadriel.strategy_performance.
+* Migration 0023: strategy_regime_compat, selection_config, strategy_selection (append-only history),
+  strategy_selection_execution (link to the decision and trade), strategy_performance, view strategy_selection_outcomes
+  (joined to trade_log for the outcome). Applied on Supabase 2026-12-12.
+* `docs/STRATEGY_INVENTORY.md` (tools/strategy_inventory.py): 34 strategies — 25 entry strategies (17 registry
+  entries incl. one IDEA-blocked and one RETIRED, 6 book setups, 3 code plans) and 9 NOT_AN_ENTRY filters / exits —
+  every field copied from its source, with its compatibility row.
+
+**15-minute ORB (tools/router_backtest.py; variants declared 16:45 IST; train 2019–2022, test 2023-01 … 2026-12-08).**
+
+| Variant (15-min range, 5-min close entry, 09:30–11:30, hold to 15:15) | Train trades | Train PF | Avg R | t |
+|---|---|---|---|---|
+| F0 plain | 900 | 1.07 | 0.043 | 0.79 |
+| F1 + fakeout checks | 426 | 1.24 | 0.121 | 1.65 |
+| **F2 F1 + market direction (chosen)** | 280 | 1.36 | 0.167 | 1.91 |
+| F3 F2 + S/R room within 1 R | 188 | 1.35 | 0.158 | 1.58 |
+| F4 F3 + re-break after a fakeout | 202 | 1.26 | 0.132 | 1.29 |
+| F5 F2 + re-break | 301 | 1.31 | 0.146 | 1.73 |
+| F6 F3 + OR-mid stop + re-break | 205 | 1.22 | 0.124 | 1.03 |
+
+F2 on test: **237 trades, win 48.9 %, +11.8 pts a trade, +2,787 pts, PF 1.30, +0.158 R, t 1.58, max drawdown 1,116
+pts, every year positive** (2023 +855, 2024 +695, 2025 +1,165, 2026 +71); untouched 2023-01 … 2024-05 PF 1.32,
+later part PF 1.29. Better than the 5-minute R1 (PF 1.23, drawdown 1,655, 2023 −38). PBO across the seven train
+variants = 0.72: WHICH filter variant is best is not reliable (they are close), though every filtered variant beat
+the plain range. Live ORB is now `orb_15m_confirmed` = F2 + the live desk checks, ACTIVE in paper. Fakeouts are
+handled by the close-beyond rule plus the fakeout checks; the re-break and the S/R room rule tested worse and are
+shown, not enforced. 7 / 8 Dec: no 15-minute ORB trade (8 Dec 09:30 CE: relative volume 0.77 < 1.2, direction +0.62
+passed; 7 Dec 09:35 CE: relative volume 0.65 and the previous high 25,919 within 1 R).
+
+**Not built / limits.** Signal-correlation from co-firing history (the rule-based family ρ is used: too few recorded
+sessions); performance by regime for the 22 non-code strategies (only a handful of recorded sessions — their
+performance component is MISSING, explicitly); live-only desk evidence has no history. Shadow-mode results of the
+replays of 7 / 8 Dec: below when they finish.
