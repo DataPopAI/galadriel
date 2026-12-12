@@ -197,7 +197,9 @@ def main() -> int:
         for cp in ("10:30", "13:30"):  # the view the agents read, kept for the contract check (tools/view_contract)
             if now.strftime("%H:%M") >= cp and cp not in state["views"]:
                 state["views"].add(cp)
-                (out_dir / f"{day}.view_{cp.replace(':', '')}.json").write_text(json.dumps(rt.view, default=str))
+                vdir = out_dir / f"{day}.views"  # a subfolder: the gateway lists only <day>.json summaries
+                vdir.mkdir(exist_ok=True)
+                (vdir / f"{cp.replace(':', '')}.json").write_text(json.dumps(rt.view, default=str))
         rt.think(now)
         state["status"][rt.orch.status] += 1
         ms = rt.orch.market_state or {}

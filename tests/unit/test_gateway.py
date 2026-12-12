@@ -101,5 +101,8 @@ def test_replays_endpoint_lists_newest_four_days_and_login_keeps_the_query(clien
         (d / f"{day}.json").write_text(json.dumps({"day": day}))
         (d / f"{day}.signals.json").write_text("[]")
     (d / "2026-12-09.json").write_text("{broken")
+    # files that are not day summaries never reach the dashboard (2026-12-12: view dumps blanked it)
+    (d / "2026-12-10.view_1030.json").write_text(json.dumps({"bars": []}))
+    (d / "2026-12-11.signals.json").write_text("[]")
     days = [x["day"] for x in client.get("/api/replays").json()["replays"]]
     assert days == ["2026-12-08", "2026-12-07", "2026-12-04", "2026-12-03"]  # newest four; the broken one skipped

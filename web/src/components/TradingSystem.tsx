@@ -462,9 +462,10 @@ export function TradingSystemPanel({
   stale: boolean;
   data: DataStatus | null;
 }): React.JSX.Element {
-  const rp =
+  const rp = (
     (usePoll("/api/replays", 60000) as { replays: Replay[] } | null)?.replays ??
-    [];
+    []
+  ).filter((r) => r && r.agents && Array.isArray(r.agents.list)); // a non-summary file must never blank the page
   const o = ag?.orchestrator;
   const dec = o?.decision;
   const st = o?.strategies;

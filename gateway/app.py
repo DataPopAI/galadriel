@@ -24,6 +24,7 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -583,6 +584,9 @@ async def api_proposal_decide(pid: int, request: Request) -> Response:
     return JSONResponse({"ok": True, "proposal": r, "note": f"#{pid} {r['status']} — in force from the next plan"})
 
 
+_DAY_JSON = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+
+
 @app.get("/api/replays")
 def api_replays(request: Request) -> Response:
     """The newest whole-system replays of recorded sessions (tools/agents_replay.py summaries in
@@ -592,7 +596,8 @@ def api_replays(request: Request) -> Response:
     from engine.plumbing.paths import state_dir  # noqa: PLC0415
 
     out: list[Any] = []
-    days = sorted((p for p in (state_dir() / "replays").glob("20*.json") if not p.name.endswith(".signals.json")),
+    # only the day summaries (<YYYY-MM-DD>.json): the replay folder also holds signals, views and other files
+    days = sorted((p for p in (state_dir() / "replays").glob("20*.json") if _DAY_JSON.fullmatch(p.name)),
                   reverse=True)  # fmt: skip
     for p in days:
         if len(out) == 4:
