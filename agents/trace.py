@@ -26,7 +26,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -47,8 +47,12 @@ def pct(xs: list[float], q: float) -> float | None:
 
 
 class Tracer:
-    def __init__(self, directory: Path | None) -> None:
+    def __init__(
+        self, directory: Path | None, sink: Callable[[str, Mapping[str, Any], dt.datetime], None] | None = None
+    ) -> None:
         self.directory = directory
+        self.sink = sink  # the journal (Store.put → WAL → galadriel.decision_trace), when configured
+        self._seq: collections.Counter[tuple[str | None, str]] = collections.Counter()
         self.lock = threading.Lock()
         self.samples: dict[str, collections.deque[float]] = collections.defaultdict(
             lambda: collections.deque(maxlen=KEEP)
@@ -82,6 +86,20 @@ class Tracer:
     # -- events -----------------------------------------------------------------------------------
     def event(self, now: dt.datetime, kind: str, trace_id: str | None, **fields: Any) -> None:
         self.count(f"event.{kind}")
+        if self.sink is not None:
+            try:
+                with self.lock:
+                    self._seq[(trace_id, kind)] += 1
+                    n = self._seq[(trace_id, kind)]
+                self.sink("decision_trace", {
+                    "event_key": f"{kind}:{trace_id}:{fields.get('decision_id') or ''}:{n}",
+                    "ts": now.isoformat(), "session_date": now.date().isoformat(), "kind": kind,
+                    "trace_id": trace_id, "decision_id": fields.get("decision_id"),
+                    "approval_id": fields.get("approval_id"), "order_id": fields.get("order_id"),
+                    "detail": json.loads(json.dumps(fields, default=str)),
+                }, now)  # fmt: skip
+            except Exception:
+                log.exception("trace journal write failed")
         if self.directory is None:
             return
         try:

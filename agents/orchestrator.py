@@ -138,7 +138,10 @@ class Orchestrator:
         self.market_state: dict[str, Any] = {}
         # central event and decision trace (agents/trace.py): file only when a journal is configured (live service);
         # replays point it at their output folder
-        self.tracer = Tracer(state_dir() / "agents" / "trace" if store is not None else None)
+        self.tracer = Tracer(
+            state_dir() / "agents" / "trace" if store is not None else None,
+            sink=self._trace_sink,
+        )
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -229,6 +232,11 @@ class Orchestrator:
                     self.store.snapshot(snap, now)
                     self.store.report(rep, self.s.desk_model, now)
                 self.reports[d] = rep
+
+    def _trace_sink(self, table: str, row: Mapping[str, Any], now: dt.datetime) -> None:
+        """Trace rows to the journal (WAL → Supabase) whenever one is attached — looked up at write time."""
+        if self.store is not None:
+            self.store.put(table, row, now)
 
     def _timed_run(self, d: str, agent: Any, *args: Any) -> None:
         """One specialist's run, timed for the trace (model latency per desk)."""

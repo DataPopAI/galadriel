@@ -473,6 +473,10 @@ def test_orchestrator_journal_lands_in_the_database(db: psycopg.Connection, tmp_
     assert q("SELECT count(*) FROM galadriel.strategy_selection_outcomes") >= 1
     assert q("SELECT count(*) FROM galadriel.strategy_regime_compat") == len(DEFAULTS) * len(COLUMNS)
     assert q("SELECT value #>> '{}' FROM galadriel.selection_config WHERE key = 'mode'") == "SHADOW"
+    # the decision trace (migration 0024): the chain snapshot → decision → approval → order lands in Supabase
+    assert q("SELECT count(*) FROM galadriel.decision_trace WHERE kind = 'ORDER'") >= 1
+    assert q("SELECT count(DISTINCT decision_id) FROM galadriel.decision_trace WHERE kind IN ('DECISION', 'RISK', "
+             "'ORDER') AND decision_id IS NOT NULL") >= 1  # fmt: skip
     assert store.flush() == 0  # exactly once
 
 

@@ -48,6 +48,7 @@ WAL_TABLES = frozenset(
         "strategy_selection",
         "strategy_selection_execution",
         "strategy_performance",
+        "decision_trace",
     }
 )
 UPSERT_KEYS = {"active_positions": ("trade_id",)}
