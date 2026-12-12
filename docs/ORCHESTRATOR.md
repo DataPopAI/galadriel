@@ -401,4 +401,109 @@ while the futures streams kept advancing, so the chain fell minutes behind the m
 DATA UPDATE FAILED — and no entry cycle runs while a specialist's data has failed. It hits replays and every catch-up
 after a restart (e.g. 7 Dec 10:21–10:41 live); steady live running keeps the queue short. Fix: the sparse chain stream is
 read in full every poll (tests/unit/test_live_view_chain.py fails before, passes after). 7 / 8 Dec re-run on the fixed
-code: results below when they finish.
+code (commit d21006c, finished 2026-12-12 14:00 / 14:09 IST): **0 trades on both days.**
+* 7 Dec: 101 entry cycles, all NO_TRADE — 75 "strategies agent: no valid setup", 21 desks FAILED, 5 STALE; model
+  calls 588 (184 failed), $3.72; code simulation 6 trades, 3 won, −₹3,402.
+* 8 Dec: 120 entry cycles (the day's cap `exec_max_calls_day` = 120 was reached: 785 steps held by MAX_CYCLES_DAY),
+  105 "no valid setup", 10 + 3 desks stale / failed, one LONG decided that never filled; model calls 609 (228 failed),
+  $5.12; code simulation 6 trades, 5 won, +₹8,537.
+* Every failed call from 12:47 replay time on 8 Dec (and the 7 Dec failures) is the providers refusing: Anthropic
+  "You have reached your specified API usage limits" (HTTP 400) and the xAI fallback "Your team has either used all
+  available credits or reached its monthly spending limit" (HTTP 403). `tools.xai_check` at 15:25 IST on 12 Dec: both
+  models FAIL. The owner must raise the limits / add credits before the next session — with no model, every desk fails
+  and no entry cycle can run.
+* So with the chain bug fixed, the Strategies agent still refused every setup through the 8 Dec climb.
+
+**ORB on Nifty futures (tools/orb_backtest.py, 5-minute bars, train 2024-06-01 … 2025-05-31, test 2025-06-01 …
+2026-12-11, costs 2 pts + 0.5 slippage, out at 15:15).** Train PF: O1 (Zarattini et al. direction-from-first-bar,
+10 % ATR stop) 0.54, O2 (O1 + relative volume 1.5) 1.12, O3 (5-min range, close beyond, stop the other side) 1.08,
+O4 (O3 + relative volume) 1.49 — chosen, O5 (15-min range) 1.03, O6 (30-min range) 1.01. Test: O4 PF 0.94, −200 pts
+(fails); for transparency O3 1.09 (+1,337, t 0.63), O6 1.17 (+2,023, t 1.09), O1 0.77, O2 0.61, O5 1.02. 8 Dec: O3
+long at 09:30, +55 pts held to the close (the day peaked at 11:32 and faded); 7 Dec: O3 +80.5.
+
+## 17. Strategy conflicts, day-type routing, 5-minute direction, confirmed ORB (owner 2026-12-12 15:22)
+
+**Owner's instructions.** Trade the 5-minute ORB only after a 5-minute candle CLOSES outside the first 5-minute candle's
+range, with high confidence backed by every desk: order flow, options (are call writers or put writers waiting at and
+beyond the breakout level), breakout volume, delta, a fakeout check, indicators. Use all timeframes for analysis, 5-minute
+bars for entries (this replaces the 2026-12-03 rule "1-minute signals, 5-minute context"). Build day-type routing with a
+5-minute direction filter and test it the same way before it trades. Research how to settle the Strategies agent's
+conflicts; is weighting each strategy by the desks' evidence and executing the highest weight the best method?
+
+**Research → design.**
+* Regime first, then strategy: decide WHAT KIND OF DAY it is and let only the families that suit it speak (a reversal
+  setup on a trend day is switched off, not outvoted); the higher timeframe sets direction, the lower one times entries
+  (Elder's triple screen). Statistical regime models (HMM) are sensitive to mis-estimation; robust alternatives (jump
+  models) or simple deterministic rules are preferred — here deterministic rules on closed bars.
+* Weighting strategies by evidence: the forecast-combination literature finds that estimated weights usually do NOT beat
+  equal weights out of sample (the "forecast combination puzzle": estimation error in the weights). The desks read the
+  same price data, so their votes are correlated and double-count; a weighted vote also always picks a "best" option even
+  when none has an edge. So weights should come from OUTCOMES per regime (not from desk agreement), be shrunk toward
+  equal, sit behind an absolute bar (expected R > 0), and be updated online — multiplicative weights / discounted
+  Thompson sampling for non-stationary choice. Until there are enough outcomes (≈ 100 paper trades), routing + each
+  strategy's own tested trigger is the decision; the desks' weighted score (0.30 / 0.25 / 0.20 / 0.25) is a
+  confirmation gate, not the selector.
+* Meta-labeling (López de Prado): the primary rule picks the side; a secondary model, trained on the primary's outcomes
+  with features the primary does not use (desk readings, regime), decides take / skip and the size. It raises precision,
+  but needs outcomes to train — planned once paper trades accumulate.
+* ORB fakeouts: most false breakouts happen on thin volume; the time-of-day relative volume (same clock slot over past
+  sessions) is the stricter read because the open is always loud. Option writers: a breakout is stronger when call OI at
+  the resistance strikes falls (writers covering) and premiums expand; price acceptance beyond the level decides.
+  Delta in history: bulk volume classification Φ(ΔP/σ) (Easley, López de Prado & O'Hara) — a proxy only (Andersen &
+  Bondarenko found it weaker than the tick rule), so live uses the exchange's delta.
+
+**Built (code; agents/daytype.py, agents/orb.py, agents/decision.py, agents/supervisor.py; tests/unit/test_daytype_orb.py).**
+* 5-minute bars by clock bucket from closed 1-minute bars; opening range = 09:15–09:20 bar.
+* Day type per closed 5-minute bar: TREND_UP / TREND_DOWN (close beyond the OR, session ER₅ ≥ 0.35, ≥ 70 % of closes
+  on the trade's side of the running VWAP, ≥ 3 bars after the OR), RANGE (both OR sides traded, a failed breakout, or
+  ER₅ < 0.20 after 10:15), EARLY / NEUTRAL; opening prior WIDE_OPEN when OR width > 0.5 × daily ATR(14).
+* 5-minute direction: close vs VWAP and EMA9₅ vs EMA21₅ (warm-up from the previous session's 5-minute closes).
+* Router: TREND_DAY plans only on a TREND day in their direction with the 5-minute direction agreeing (enforced; the
+  trend engine is SHADOW anyway); level / reversal plans get a `router_shadow` verdict (logged, not enforced — untested).
+* Confirmed ORB `orb_5m_confirmed`: first 5-minute close beyond the OR (09:20–11:00, one a day); fakeout checks (close
+  location ≥ 0.6, relative volume ≥ 1.2 × the slot's 14-session mean, aggressor share ≥ 0.55, risk ≤ 0.6 × daily
+  ATR); desk checks live (call / put writers' OI at and beyond the level since the 09:20 baseline — writers adding
+  > 5 % against the trade or support unwinding > 5 % block; an OI wall within 1 R blocks; breakout-bar delta share
+  ≥ 0.10; CVD slope not against; no absorption against at the level; no active trap zone; no chain → block); the three
+  specialist agents' weighted score ≥ 0 and none against at ≥ 60; the Strategies agent's view recorded (advisory) for
+  this code-primary plan; exit HOLD_TO_CLOSE (index stop at the other side of the OR, premium backstop, daily loss
+  limit, 15:15), the DTME's recommendations logged beside it.
+* Dashboard: day type, opening range, ER₅, 5-minute direction, the ORB's ✓ / ✗ per check; a Day-type router node in
+  the agents diagram.
+
+**Evidence (tools/router_backtest.py; 1-minute Nifty futures archive from 2018-11-27; variants and periods declared
+16:00 IST before running).** TRAIN 2019-01-01 … 2022-12-31 (988 sessions, never used before):
+
+| Variant | Trades | Win % | Avg pts | PF | Avg R | t |
+|---|---|---|---|---|---|---|
+| R0 plain 5-min ORB, hold to 15:15 | 939 | 40.0 | 1.55 | 1.05 | 0.056 | 0.51 |
+| **R1 + fakeout checks** (chosen) | 394 | 42.9 | 3.10 | 1.09 | 0.061 | 0.69 |
+| R2 R1 + 5-min direction | 272 | 44.1 | 3.63 | 1.11 | 0.043 | 0.67 |
+| R3 R2 + day-type router | 140 | 40.7 | −4.97 | 0.86 | −0.086 | −0.73 |
+| R4 R2 + managed exits | 272 | 43.8 | −1.35 | 0.93 | −0.036 | −0.42 |
+| R5 R3 + managed exits | 140 | 42.1 | −4.67 | 0.79 | −0.074 | −1.04 |
+| R6 R5 + two-bar hold | 116 | 41.4 | −2.98 | 0.84 | −0.056 | −0.67 |
+| T0 trend engine alone | 2,134 | 39.4 | −2.00 | 0.85 | −0.09 | −2.7 |
+| T1 trend engine, routed | 388 | 39.7 | −1.96 | 0.83 | −0.091 | −1.36 |
+
+R1 run once on TEST 2023-01-01 … 2026-12-08: **348 trades, win 44 %, +8.35 pts a trade, +2,907 pts, PF 1.23, avg R
++0.113, t 1.47, max drawdown 1,655 pts**; by year 2023 −38, 2024 +2,054, 2025 +911, 2026 −21. Untouched part
+2023-01 … 2024-05: 143 trades, PF 1.23, +0.131 R (t 0.92); part used by earlier tests 2024-06 … 2026-12: 205 trades,
+PF 1.22, +0.101 R (t 1.14). It passes the go-live bar (test PF > 1 and avg R > 0) → **ORB ACTIVE in paper**
+(`AGENTS_ORB_MODE`, default ACTIVE). t 1.47 is not significant at 5 %: paper results are the next test.
+Findings: the volume / close-location / flow filters roughly halve the trades and raise the edge; the 5-minute direction
+filter adds nothing measurable; the day-type router as defined HURTS the ORB (it removes early breakouts that later look
+like ranges) and does not rescue the trend engine (routed PF 0.83) — so both are computed, shown and logged for the
+ORB, not enforced. The managed exits (partial / trail / 45-min time stop) cut ORB winners: the ORB holds to the close.
+7 / 8 Dec (`--why`): the plain ORB went long both days (7 Dec 09:35, 8 Dec 09:25); the confirmed ORB took neither — the
+breakout bars' volume was 0.65 × and 0.30 × the slot's normal (the archive's 09:20 slot on 7 / 8 Dec holds 54,535 /
+~73,000 contracts vs 100,000–440,000 on 20 Nov … 4 Dec; both days have 390 one-minute rows instead of 385 — to verify).
+The live desk checks (writers' OI, real delta, absorption) have no history before the 2026-12-02 Prime recordings and
+are NOT part of this evidence.
+
+**Recommendation on the Strategies agent's veto (owner decision pending).** Keep code-primary, tested plans (ORB now)
+decided by their checks + all desks, with the Strategies agent advisory; for the level plans, give the agent a
+*specific* veto only — it must name a checkable fact (absorption at price X, an OI wall at strike Y) that code verifies —
+and score every veto against the code simulation's outcome; after ~20 sessions keep the veto only if vetoed setups lose
+more often than they win. Strategy selection among several live plans: routing first, then per-regime expected R from
+outcomes, shrunk toward equal, traded only when > 0; meta-label sizing after ~100 paper trades.

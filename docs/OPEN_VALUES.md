@@ -196,8 +196,16 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 - Decision: specialists ≥ −0.30 and Indicators not against at ≥ 60.
 - Evidence: test PF 0.86 (baseline), 0.83 (best train variant) → SHADOW. Switch with AGENTS_TREND_MODE=ACTIVE only after a variant shows test PF > 1 and avg R > 0.
 
+## Day-type router / 5-minute direction / confirmed ORB values (2026-12-12; agents/daytype.py, agents/orb.py)
+- Timeframes (owner 2026-12-12 15:22, replaces the 2026-12-03 rule): all timeframes for analysis; 5-minute bars for entry timing.
+- Opening range: 09:15–09:20 bar. Day type: TREND when close beyond the OR, ER₅ ≥ 0.35, ≥ 70 % closes on the side of the running VWAP, ≥ 3 bars after the OR; RANGE when both sides traded / failed breakout / ER₅ < 0.20 after 10:15; WIDE_OPEN when OR width > 0.5 × daily ATR(14). 5-minute direction: close vs VWAP and EMA9₅ vs EMA21₅.
+- ORB (ACTIVE, paper): first 5-min close beyond the OR 09:20–11:00, one a day; close location ≥ 0.6; relative volume ≥ 1.2 × slot mean (14 sessions); aggressor share ≥ 0.55; risk ≥ 0.08 and ≤ 0.6 × daily ATR; desk checks: writers' OI ±5 % since 09:20 within 150 pts of the level, OI wall ≥ 1.5 × median within 1 R, bar delta share ≥ 0.10, CVD slope, absorption within ¼ OR width, trap zones; specialists ≥ 0, none against ≥ 60; strength 0.75; delta band 0.45–0.65; exit HOLD_TO_CLOSE.
+- Evidence: train 2019–2022 R1 PF 1.09 (394 trades); test 2023-01-01 … 2026-12-08 PF 1.23, +0.113 R, t 1.47 (348 trades). Day-type gate (R3 PF 0.86) and 5-min direction (R2 t 0.67) not enforced for the ORB; managed exits worse (R4 0.93).
+- To fill from paper: the desk checks' effect (blocked vs taken ORB outcomes), slippage at the 09:25 entry, option-premium P&L vs the index-point test.
+
 ## Needs an owner decision
-- The Strategies agent's veto on level plans: it refused all 73 entry cycles on 7 / 8 Dec (code-only simulation: −₹3,402 / +₹5,999). Options: keep it; make it advisory (code plans decided like trend plans); or keep it and judge after ~20 sessions of the live simulation beside it (recorded daily).
+- The Strategies agent's veto on level plans: it refused all 73 entry cycles on 7 / 8 Dec, and on the fixed code 75 + 105 cycles (code-only simulation: −₹3,402 / +₹8,537). Recommendation (docs/ORCHESTRATOR.md §17): a *specific* veto only (a code-checkable fact), every veto scored against the simulation, kept after ~20 sessions only if vetoed setups lose more than they win. The ORB (code-primary, tested) already treats it as advisory.
+- AI providers (2026-12-12 15:25): Anthropic "specified API usage limits" reached and xAI credits / monthly limit exhausted — both models fail; raise the limits before the next session.
 - Risk §13 remaining (defaults in force until answered): GOAL_ACHIEVED_MULT 0 (stop on goal), month-end taper on, calendar-month goals, no manual trading assumed, PERF_MAX 1.5 (unused under AFFORD).
 - opt.MIN_STRIKE_OI: keep 8,500 lots (data-based, provisional) or restore the spec's 50,000.
 - ~~Trades per day~~ — **6** (owner brief 2026-12-12; was 10 from 2026-12-07 18:07). ~~Stop-noise review~~ — done 2026-12-12: stops moved to the index (above).
