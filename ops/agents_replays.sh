@@ -6,6 +6,7 @@
 # is written to the database. Results: /var/lib/galadriel/replays/<day>.json and <day>.signals.json.
 # The previous architecture's signals files are moved (not deleted) to signals/archive-<stamp>/ when the
 # replays have finished; the new <day>.signals.json files take their place.
+# HISTORY=<dir> (optional): the signals files the trade-quality model learns from (only days before each replayed day).
 set -euo pipefail
 LIVE=/var/lib/galadriel
 REPO=/home/galadriel/galadriel
@@ -18,7 +19,8 @@ run_day() {
   ln -s "$LIVE/recordings" "$sd/recordings"
   [ -d "$LIVE/cache" ] && ln -s "$LIVE/cache" "$sd/cache"
   sudo -u galadriel bash -lc "cd $REPO && set -a && . /etc/galadriel/env && set +a && \
-    GALADRIEL_STATE_DIR=$sd GALADRIEL_TELEGRAM_OFF=1 .venv/bin/python -m tools.agents_replay $day $OUT" \
+    GALADRIEL_STATE_DIR=$sd GALADRIEL_TELEGRAM_OFF=1 GALADRIEL_HISTORY_SIGNALS_DIR=${HISTORY:-$LIVE/signals} \
+    .venv/bin/python -m tools.agents_replay $day $OUT" \
     > "$OUT/$day.log" 2>&1 && echo "$day done" || echo "$day FAILED (see $OUT/$day.log)"
 }
 pids=()
