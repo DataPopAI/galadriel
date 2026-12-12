@@ -285,6 +285,16 @@ export function Dashboard({
   const live = eod?.orderbook !== undefined;
   const pos = eng?.positions ?? [];
   const lines = eng?.terminal ?? eod?.terminal ?? [];
+  // the terminal has a fixed height (owner 2026-12-12 10:18) and scrolls inside: it follows the newest line
+  // unless the owner has scrolled up to read
+  const termRef = useRef<HTMLDivElement>(null);
+  const lastLine = lines.at(-1)?.ts;
+  useEffect(() => {
+    const el = termRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 60)
+      el.scrollTop = el.scrollHeight;
+  }, [lastLine, lines.length]);
   return (
     <div className="dash">
       <div className="legend">
@@ -372,7 +382,7 @@ export function Dashboard({
           </div>
         </div>
         <div className="bottom-left">
-          <div className="terminal card">
+          <div className="terminal card" ref={termRef}>
             {lines.length === 0 ? (
               <div className="t-line muted">
                 {eng || eod?.live
@@ -400,6 +410,7 @@ export function Dashboard({
         <div className="card network">
           <AgentNetwork
             rung={eng?.rung ?? frame?.agents?.rung ?? "STOPPED"}
+            marketOpen={frame?.data?.phase === "OPEN"}
             desks={
               eng?.desks ?? {
                 ...dataRings(frame),

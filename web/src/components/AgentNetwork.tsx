@@ -40,25 +40,22 @@ const EDGES: readonly [string, string][] = [
   ["Execution", "Supervisor"],
 ];
 
-/** Owner request 2026-12-02: green blinks while the session is live and the desks are working
- * (rung ACCUMULATING / ARMED / TRADING); otherwise the green stays lit, steady. Faults keep red/amber. */
-const WORKING: ReadonlySet<Rung> = new Set<Rung>([
-  "ACCUMULATING",
-  "ARMED",
-  "TRADING",
-]);
-function ring(h: DeskHealth | undefined, working: boolean): string {
-  if (h?.status === "FAULT") return "red blink";
-  if (h?.status === "DEGRADED") return "amber";
-  return working ? "green blink" : "green";
+/** Owner 2026-12-12 10:18: a circle blinks ONLY when something is wrong with it during market hours (red = fault,
+ * amber = degraded); a healthy circle is steady green, and outside market hours nothing blinks. */
+function ring(h: DeskHealth | undefined, marketOpen: boolean): string {
+  if (h?.status === "FAULT") return marketOpen ? "red blink" : "red";
+  if (h?.status === "DEGRADED") return marketOpen ? "amber blink" : "amber";
+  return "green";
 }
 
 export function AgentNetwork({
   rung,
   desks,
+  marketOpen,
 }: {
   rung: Rung;
   desks: Readonly<Record<string, DeskHealth>> | undefined;
+  marketOpen: boolean;
 }): React.JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null);
   const ctl = useRef<ReturnType<typeof mountAgentMesh> | null>(null);
@@ -92,7 +89,7 @@ export function AgentNetwork({
       {NODES.map((n) => (
         <div
           key={n.id}
-          className={`node ${ring(desks?.[n.id], WORKING.has(rung))}`}
+          className={`node ${ring(desks?.[n.id], marketOpen)}`}
           style={{
             left: `${String(n.x * 100)}%`,
             top: `${String(n.y * 100)}%`,
