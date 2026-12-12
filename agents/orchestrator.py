@@ -64,6 +64,7 @@ from engine.opt.buildup import chain_buildup
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
 from engine.strat.dtme import load_config_rows, merge_config
+from engine.strat.inputs import _event_near
 
 __all__ = ["Orchestrator", "load_selection_config"]
 
@@ -666,6 +667,7 @@ class Orchestrator:
             "d_day": profile_shape(view) == "D",
             "loss_used": max(0.0, -float(self.book.st.get("pnl_day") or 0.0)) / budget if budget > 0 else 0.0,
             "regime_mixed": bool(self.regime.get("mixed")),
+            "event_window": bool(_event_near(dict(getattr(self.cfg.opt, "EVENT_CALENDAR", None) or {}), now)),
         }
         self.market_state = self.mrtie.update(now, view, self.reports, plans, self.lifecycle, self.direction,
                                               risk=risk_ctx)  # fmt: skip

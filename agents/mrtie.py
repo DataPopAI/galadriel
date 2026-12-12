@@ -20,8 +20,8 @@ Pipeline (architecture: MRTIE → strategy eligibility → strategy ranking → 
    * MEMORY (Memory desk): the previous sessions' prior (direction engine's multi-day group; measured ~no edge, so low
      reliability) and the measured base rate of follow-through after the current price-health label (history,
      §19) — continuation evidence for health and strength, not a direction vote.
-   * RISK (Risk desk) never votes direction: IVP ≥ 80, VRP percentile ≥ 75, a D-shaped day, the day's loss used and a
-     mixed regime (the system has no macro-event calendar, so none is used) raise UNCERTAINTY U ∈ [0, 1]
+   * RISK (Risk desk) never votes direction: IVP ≥ 80, VRP percentile ≥ 75, a D-shaped day, the day's loss used, a
+     mixed regime and a scheduled macro release ±15 min (opt.EVENT_CALENDAR) raise UNCERTAINTY U ∈ [0, 1]
      = min(1, Σ parts / 3), which scales strength and is reported.
 2. FUSION without double counting — family value = reliability-weighted mean of its items; the families are combined
    with weights w = Σ⁻¹ r (r = family reliability × mean freshness × confidence; Σ = the assumed correlation between
@@ -286,7 +286,8 @@ class MRTIE:
                      "vrp_high": 1.0 if (_f(vg.get("vrp_pctile")) or 0) >= 75 else 0.0,
                      "d_day": 1.0 if rk.get("d_day") else 0.0,
                      "loss_used": min(1.0, float(rk.get("loss_used") or 0.0)),
-                     "regime_mixed": 1.0 if rk.get("regime_mixed") else 0.0}  # fmt: skip
+                     "regime_mixed": 1.0 if rk.get("regime_mixed") else 0.0,
+                     "event_window": 1.0 if rk.get("event_window") else 0.0}  # fmt: skip
         unc = round(min(1.0, sum(unc_parts.values()) / 3), 3)
         # direction with confirmation and hysteresis
         pv = (fam.get("PRICE") or {}).get("value")
