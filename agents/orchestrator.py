@@ -157,7 +157,7 @@ class Orchestrator:
         self.execution: dict[str, Any] | None = None
         self.status = "WAITING"
         self.last_cycle: dt.datetime | None = None
-        self.seen_plans: set[tuple[str, str]] = set()
+        self.seen_plans: set[tuple[str, str, str]] = set()
         self.cycles_day: int = 0
         self.day: dt.date | None = None
         self.recent: list[dict[str, Any]] = []
@@ -320,7 +320,10 @@ class Orchestrator:
             },
         )
         block = self.entry_block(now, t_open, t_close) if armed else "TRADING_STOPPED"
-        new = {(str(p["strategy"]), str(p.get("signal_ts"))) for p in live} - self.seen_plans
+        # an opportunity is (strategy, side, level to 10 points): the same setup re-firing with a new signal time
+        # is not new — it is re-reviewed every FLAT_REVIEW_SEC instead of starting a full model cycle every 45 s,
+        # which used up the day's cycle cap by midday on 8 Dec (audit 2026-12-12, finding M5)
+        new = {_opportunity_key(p) for p in live} - self.seen_plans
         gap = None if self.last_cycle is None else (now - self.last_cycle).total_seconds()
         entry_due = (
             block is None
@@ -947,6 +950,16 @@ class Orchestrator:
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
         }
+
+
+def _opportunity_key(p: Mapping[str, Any]) -> tuple[str, str, str]:
+    """One trading opportunity: strategy, side and its level rounded to 10 points (level-less plans: no level)."""
+    lv = p.get("level_price")
+    try:
+        lk = "-" if lv is None else str(int(round(float(lv) / 10.0) * 10))
+    except (TypeError, ValueError):
+        lk = "-"
+    return str(p.get("strategy")), str(p.get("side")), lk
 
 
 def _ms_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:

@@ -227,3 +227,17 @@ def test_veto_scorecard_matches_simulated_trades_to_agent_cycles(tmp_path: Path)
     assert card["not_evaluated"] == 1
     assert out[0]["source"] == "LIVE_SIM"
     assert "no valid setup" in out[0]["agents_reason"]
+
+
+def test_m5_a_refiring_setup_is_the_same_opportunity() -> None:
+    """M5: a plan re-firing at the same level with a new signal time does not start a new model cycle."""
+    from agents.orchestrator import _opportunity_key
+
+    a = {"strategy": "sweep_reversal", "side": "CE", "level_price": 25788.0, "signal_ts": "09:40:02"}
+    b = {**a, "level_price": 25790.5, "signal_ts": "09:40:47"}  # same level within rounding, new signal time
+    c = {**a, "level_price": 25850.0}  # a different level: a new opportunity
+    d = {**a, "side": "PE"}
+    assert _opportunity_key(a) == _opportunity_key(b)
+    assert _opportunity_key(a) != _opportunity_key(c)
+    assert _opportunity_key(a) != _opportunity_key(d)
+    assert _opportunity_key({"strategy": "flow_ofi_thin_book", "side": "CE", "level_price": None})[2] == "-"
