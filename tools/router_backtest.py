@@ -283,6 +283,9 @@ def run(dsn: str, d0: str, d1: str, names: list[str], keep: set[str] = frozenset
             "trades": trades, "daily": daily}
 
 
+WHY_VARIANT = "F2_F1_direction"
+
+
 def pbo_of(daily: dict[str, list[float]]) -> dict[str, Any] | None:
     """Probability of backtest overfitting (agents/perf.py, CSCV) over the variants' daily P&L."""
     from agents.perf import pbo  # noqa: PLC0415
@@ -296,7 +299,9 @@ def pbo_of(daily: dict[str, list[float]]) -> dict[str, Any] | None:
 def main() -> int:
     dsn = os.environ["ENGINE_DSN"]
     a = sys.argv[1:]
-    if a[0] == "--why":  # --why <day>…: every 5-minute breakout close of the day with each check's reading
+    if a[0] == "--why":  # WHY_VARIANT env (default F2): every check's reading, direction and room included
+        global WHY_VARIANT  # noqa: PLW0603
+        WHY_VARIANT = os.environ.get("WHY_VARIANT", "F2_F1_direction")  # --why <day>…: every 5-minute breakout close of the day with each check's reading
         res: dict[str, Any] = {}
         hist: deque[list[dict[str, Any]]] = deque(maxlen=14)
         for d, bars in sessions(dsn, min(a[1:]), max(a[1:])):
@@ -309,7 +314,13 @@ def main() -> int:
                 for k in range(1, len(full)):
                     sub = bars[: (k + 1) * 5]
                     vw = sum((x["h"] + x["l"] + x["c"]) / 3 * x["v"] for x in sub) / (sum(x["v"] for x in sub) or 1)
-                    sg = orb_signal(full[: k + 1], ctx, vw, checks=VARIANTS["R1_fakeout_checks"]["checks"])
+                    vv = VARIANTS[WHY_VARIANT]
+                    kk = int(vv.get("or_bars", 1))
+                    dr = direction(ctx, full[: k + 1], vw, full[k]["t"] + dt.timedelta(minutes=5), {"or_bars": kk},
+                                   day_open=bars[0]["o"])  # fmt: skip
+                    sg = orb_signal(full[: k + 1], {**ctx, "dir_score": dr["score"]}, vw,
+                                    checks=(*vv["checks"], "dir", "room"), or_bars=kk,
+                                    last_entry=dt.time.fromisoformat(vv.get("last_entry", "11:00")))  # fmt: skip
                     if sg.get("trigger"):
                         rows.append({k2: sg.get(k2) for k2 in ("bar_t", "side", "level", "close", "passed", "checks")})
                 res[d] = {"or": [full[0]["l"], full[0]["h"]], "atr_d": ctx.get("atr_d"), "breakouts": rows}
