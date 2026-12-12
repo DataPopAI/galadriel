@@ -45,7 +45,6 @@ log = logging.getLogger("galadriel.agents_replay")
 
 PERIODIC_SEC = 60.0  # flat: the agents look at the market this often (their own timers decide model calls)
 POSITION_SEC = 5.0  # in a position: the supervisor's view this often (live: every second)
-BUDGET_USD = 15.0
 
 
 def _commit() -> str:
@@ -75,13 +74,15 @@ def main() -> int:
     lv = LiveView(cfg, session, meta, _static(cfg, day, t_open, t_close, stype))
     s = Settings.from_env()
     d = agents_dir()
-    gate = LlmGate(client_from_env(s.base_url, s.timeout_sec, s.retries_on_timeout),
-                   CostMeter(d / "ai_spend.json", BUDGET_USD, BUDGET_USD * 2), d / "llm_calls.jsonl")  # fmt: skip
+    # each replayed day gets the owner's live daily AI budget (AGENTS_DAILY_BUDGET_USD), no more
+    meter = CostMeter(d / "ai_spend.json", s.daily_budget_usd, s.daily_budget_usd * 2)
+    gate = LlmGate(client_from_env(s.base_url, s.timeout_sec, s.retries_on_timeout), meter, d / "llm_calls.jsonl")
     book = PaperBook(d / "paper_book.json", d / "agents_journal.jsonl", float(cfg.risk.PAPER_CAPITAL))
     rt = AgentRuntime(cfg, s, gate, book)
     rt.armed = True
     state: dict[str, Any] = {"next": None, "cands": (0, None), "steps": 0, "decisions": collections.Counter(),
-                             "reasons": collections.Counter(), "seen": set()}  # fmt: skip
+                             "reasons": collections.Counter(), "seen": set(),
+                             "status": collections.Counter()}  # fmt: skip
     feed = lv._feed
     t_wall = time.monotonic()
 
@@ -89,8 +90,10 @@ def main() -> int:
         now = dt.datetime.fromtimestamp(ns / 1e9, IST)
         if not (t_open <= now.time() <= t_close):
             return
-        rt.view = lv.payload(now, 0.0, lv.health(now))
+        # the recording "now" is this record, not the file's end (else every desk reads CATCHING_UP)
+        rt.view = lv.payload(now, 0.0, lv.health(now, rec_ns=ns))
         rt.think(now)
+        state["status"][rt.orch.status] += 1
         rt.tick(now)
         dec = rt.orch.decision
         if dec is not None and dec.get("decision_id") not in state["seen"]:
@@ -119,7 +122,7 @@ def main() -> int:
     lv._feed = hooked  # type: ignore[method-assign]
     lv.drain()
     end = dt.datetime.combine(day, t_close, IST) + dt.timedelta(minutes=1)
-    rt.view = lv.payload(end, 0.0, lv.health(end))
+    rt.view = lv.payload(end, 0.0, lv.health(end, rec_ns=int(end.timestamp() * 1e9)))
     rt.tick(end)  # the hard flat closes anything left
     trades = taken_trades(day.isoformat())
     for t in trades:
@@ -138,7 +141,8 @@ def main() -> int:
             "trades": len(trades), "wins": sum(1 for t in closed if float(t.get("pnl") or 0) > 0),
             "pnl_net": round(sum(float(t.get("pnl") or 0) for t in closed), 2),
             "capital_end": round(float(book.st["capital"]), 2),
-            "decisions": dict(state["decisions"]), "no_trade_reasons": dict(state["reasons"].most_common(8)),
+            "decisions": dict(state["decisions"]), "status_steps": dict(state["status"].most_common(10)),
+            "no_trade_reasons": dict(state["reasons"].most_common(8)),
             "list": [{k: t.get(k) for k in ("ts", "side", "strike", "strategy", "lots", "entry_premium",
                                              "exit_premium", "status", "exit_ts", "pnl")} for t in trades],
         },

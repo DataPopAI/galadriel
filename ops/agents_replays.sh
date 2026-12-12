@@ -32,7 +32,11 @@ stamp=$(date +%Y%m%d-%H%M)
 install -d -o galadriel -g galadriel "$LIVE/signals/archive-$stamp"
 for day in "$@"; do
   if [ -s "$OUT/$day.signals.json" ] && [ -s "$OUT/$day.json" ]; then
-    [ -f "$LIVE/signals/$day.json" ] && mv "$LIVE/signals/$day.json" "$LIVE/signals/archive-$stamp/"
+    f=$LIVE/signals/$day.json
+    # the previous architecture's file is archived; an earlier replay's own file is simply replaced
+    if [ -f "$f" ] && ! grep -q '"architecture": "orchestrator"' "$f" && [ "$(cat "$f")" != "[]" ]; then
+      mv "$f" "$LIVE/signals/archive-$stamp/"
+    fi
     install -o galadriel -g galadriel -m 644 "$OUT/$day.signals.json" "$LIVE/signals/$day.json"
   fi
 done
@@ -40,4 +44,5 @@ done
 find "$LIVE/signals" -maxdepth 1 -name '20*.json' | while read -r f; do
   d=$(basename "$f" .json); case " $* " in *" $d "*) ;; *) mv "$f" "$LIVE/signals/archive-$stamp/";; esac
 done
+rmdir "$LIVE/signals/archive-$stamp" 2>/dev/null || true  # nothing was left to archive
 ls -l "$OUT" "$LIVE/signals"
