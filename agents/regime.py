@@ -5,10 +5,12 @@ Six regimes: STRONG_BULL, STRONG_BEAR, RANGE, VOL_EXPANSION, COMPRESSION, TRANSI
 when they are spread out.
 
 Inputs (each defined on closed bars; a missing input is left out and lowers the reported data quality):
-* D ∈ [−1, 1] — the direction engine's score (agents/direction.py): previous sessions, the open, VWAP, 5-minute EMAs,
-  the opening range, executed delta / CVD, option-chain buildup, futures OI buildup, book imbalance, the desks.
+* D ∈ [−1, 1] — the mean of the direction engine's score (agents/direction.py: previous sessions, the open, VWAP,
+  5-minute EMAs, the opening range, executed delta / CVD, option-chain buildup, futures OI buildup, book imbalance, the
+  desks) and the day-trend score from 5-/15-minute structure (agents/trend_lifecycle.py) — never 1-minute pressure.
 * T ∈ [0, 1] — trend strength, mean of: Kaufman ER over 30 one-minute bars mapped (ER − 0.2)/0.3 → [0, 1]; |OLS
-  t-stat| / 6; the session's 5-minute ER mapped the same way; |swing structure| (agents/trend.py parts).
+  t-stat| / 6; the session's 5-minute ER mapped the same way; |swing structure| (agents/trend.py parts); the day
+  trend's strength value (agents/trend_lifecycle.py).
 * V ∈ [−1, 1] — volatility state, mean of log₂ ratios clipped to ±1: today's range so far vs the Brownian expectation
   ATR_d·√(elapsed / 375 min); the last 15 one-minute true ranges vs the session's mean; realised σ of the last 30
   one-minute returns vs yesterday's; the last 15 minutes' volume vs the same clock slots' mean; ATM IV vs its value
@@ -75,10 +77,14 @@ def regime_inputs(  # noqa: PLR0917
     iv_now: float | None = None,
     iv_open: float | None = None,
     or_bars: int = 3,
+    day: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """D, T, V, B, U and every part behind them (module docstring)."""
     atr = _f(ctx.get("atr_d"))
     d = _f(dir_report.get("score"))
+    dd = _f((day or {}).get("score"))
+    if dd is not None:  # the day trend (5-/15-minute structure) is the backbone: D = mean(direction, day trend)
+        d = dd if d is None else (d + dd) / 2
     parts: dict[str, Any] = {}
     # T
     tp = (trend or {}).get("parts") or {}
@@ -91,7 +97,8 @@ def regime_inputs(  # noqa: PLR0917
     tparts = {"er30": None if er30 is None else _clip((er30 - 0.2) / 0.3, 0, 1),
               "tstat": None if tst is None else min(1.0, abs(tst) / 6),
               "er5": None if er5 is None else _clip((er5 - 0.2) / 0.3, 0, 1),
-              "structure": None if st is None else abs(st)}  # fmt: skip
+              "structure": None if st is None else abs(st),
+              "day_strength": _f((day or {}).get("strength_value"))}  # fmt: skip
     t = _mean(list(tparts.values()))
     # V
     vparts: dict[str, float | None] = dict.fromkeys(("range_vs_expected", "atr_recent", "realised_vol", "volume", "iv"))
@@ -188,6 +195,7 @@ class RegimeClassifier:
         trend: Mapping[str, Any] | None,
         now: dt.datetime,
         iv_now: float | None = None,
+        day: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self.day != now.date():
             self.day, self.current, self.pending, self.last_bar, self.iv_open = now.date(), None, None, None, None
@@ -197,7 +205,7 @@ class RegimeClassifier:
         if bar is not None and bar == self.last_bar and self.report:
             return self.report
         self.last_bar = bar
-        x = regime_inputs(ctx, b1, b5, vwap, dir_report, trend, now, iv_now, self.iv_open)
+        x = regime_inputs(ctx, b1, b5, vwap, dir_report, trend, now, iv_now, self.iv_open, day=day)
         p = regime_probs(x)
         top = max(p, key=lambda k: p[k])
         if self.current is None:

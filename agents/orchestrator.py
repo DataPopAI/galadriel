@@ -58,6 +58,7 @@ from agents.strategist import MemoryAgent, StrategiesAgent
 from agents.supervisor import Supervisor, open_structure
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
+from agents.trend_lifecycle import TrendLifecycle
 from engine.opt.buildup import chain_buildup
 from engine.risk.regime import regime_size_mult
 from engine.strat.arbitration import market_read
@@ -120,6 +121,9 @@ class Orchestrator:
         self.orb_state: dict[str, Any] = {}
         # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
         self.regime_clf = RegimeClassifier()
+        # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
+        self.lifecycle_eng = TrendLifecycle()
+        self.lifecycle: dict[str, Any] = {}
         self.regime: dict[str, Any] = {}
         self.direction: dict[str, Any] = {}
         self.compat: dict[str, Any] = load_matrix(None)
@@ -336,6 +340,8 @@ class Orchestrator:
             }
             if self.selection
             else None,
+            # the day's trend (5-/15-minute structure) vs immediate 1-minute pressure: a pullback is not a reversal
+            "trend_lifecycle": self.lifecycle or None,
         }
         setup = self.strategies.run(now, snap, payload, plans)
         self.setup = setup
@@ -408,8 +414,19 @@ class Orchestrator:
         self.orb_ctx["dir_score"] = self.direction.get("score")
         b1 = [b for b in raw if not b.get("forming")]
         iv = ((view.get("options") or {}).get("desk") or {}).get("iv_atm")
+        imb = (view.get("orderbook") or {}).get("imbalance")
+        ofi = imb.get("ofi_window") if isinstance(imb, Mapping) else None
+        self.lifecycle = self.lifecycle_eng.update(
+            self.orb_ctx,
+            b1,
+            now,
+            (self.direction.get("groups") or {}).get("multi_day", {}).get("value"),
+            float(ofi) if ofi is not None else None,
+            b5,
+        )
         self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
-                                             float(iv) if iv is not None else None)  # fmt: skip
+                                             float(iv) if iv is not None else None,
+                                             self.lifecycle.get("day"))  # fmt: skip
         if tp is not None and not tp.get("blocked"):
             ok, why = route("TREND_DAY", str(tp["side"]), dtype, dir5)
             tp = {**tp, "router": why} if ok else {**tp, "blocked": f"ROUTER: {why}", "router": why}
@@ -641,7 +658,8 @@ class Orchestrator:
             self.perf_stats = self.memory.perf or self.perf_stats
             mem = self.memory.strategy_evidence([str(p.get("strategy")) for p in plans if p.get("strategy")])
             self.selection = select(plans, self.regime, self.compat, self.perf_stats, self.reports, view, now,
-                                    veto, self.sel_cfg, memory=mem)  # fmt: skip
+                                    veto, self.sel_cfg, memory=mem,
+                                    trend=self.lifecycle)  # fmt: skip
         except Exception:
             log.exception("strategy selection failed")
             self.selection = {"result": "ERROR"}
@@ -654,7 +672,8 @@ class Orchestrator:
                 "decision_key": f"SEL{now:%Y%m%d-%H%M%S}-{fp}", "ts": now.isoformat(), "snapshot_id": snap.get("id"),
                 "session_date": now.date().isoformat(), "mode": self.selection.get("mode"),
                 "regime": self.selection.get("regime"), "regime_probs": self.selection.get("regime_probabilities"),
-                "regime_report": {k: v for k, v in self.regime.items() if k != "parts"},
+                "regime_report": {**{k: v for k, v in self.regime.items() if k != "parts"},
+                                  "trend_lifecycle": self.lifecycle},
                 "direction": self.direction, "result": self.selection.get("result"),
                 "no_trade_reason": self.selection.get("no_trade_reason"), "selected_strategy": sel.get("strategy"),
                 "side": sel.get("side"), "score": sel.get("score"), "signal_quality": sel.get("signal_quality"),
@@ -797,6 +816,7 @@ class Orchestrator:
             "regime": self.regime or None,
             "direction": self.direction or None,
             "selection": self.selection or None,
+            "trend_lifecycle": self.lifecycle or None,
             "supervisor_error": self.supervisor.error,
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,

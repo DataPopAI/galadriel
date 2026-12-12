@@ -21,6 +21,9 @@ Order of work, every entry cycle (and on every changed plan set in shadow mode):
    entry are one directional move; reversals at one side are one fade; magnets; volatility) form one cluster. The best
    score is the PRIMARY; the others are supporting evidence, discounted by correlation ρ (0.9 same evidence family,
    0.6 different family): bonus = min(10, 10 · Σ(1 − ρⱼ)). Correlated signals never count as independent votes.
+   The day trend's lifecycle (agents/trend_lifecycle.py) adds SOFT codes: DAY_TREND_EXHAUSTED / DAY_TREND_REVERSING
+   on a with-trend move, AGAINST_ / FADING_A_HEALTHY_DAY_TREND against a STRONG+ trend that is ACCELERATING /
+   CONTINUING — each −SOFT_PENALTY; never a veto, never from 1-minute pressure.
 5. CONFLICT — the best opposite-side cluster's score × 0.15 is subtracted from each cluster (soft disagreement), and
    when the best two opposite clusters end within CONFLICT_MARGIN (5) points of each other it is NO TRADE (genuinely
    two-sided). No single strategy can veto another.
@@ -164,6 +167,25 @@ def _quality(reports: Mapping[str, Any], regime: Mapping[str, Any]) -> float | N
     return round(100 * sum(vals) / len(vals), 1) if vals else None
 
 
+def _trend_soft(trend: Mapping[str, Any] | None, side: str, group: str) -> list[str]:
+    """Soft disagreement from the day trend's lifecycle (agents/trend_lifecycle.py) — it lowers a score, never
+    blocks: a with-trend move into an EXHAUSTED / REVERSING day trend; a move against a STRONG+ day trend that is
+    ACCELERATING / CONTINUING; a fade of such a trend. Immediate 1-minute pressure is not used here."""
+    day = (trend or {}).get("day") or {}
+    u = {"BULLISH": 1, "BEARISH": -1}.get(str(day.get("direction")), 0)
+    if not u or side not in ("CE", "PE"):
+        return []
+    s = 1 if side == "CE" else -1
+    h, st = str(day.get("health")), str(day.get("strength"))
+    out = []
+    if group == "DIRECTIONAL_MOVE" and s == u and h in ("EXHAUSTED", "REVERSING"):
+        out.append(f"DAY_TREND_{h}")
+    healthy = h in ("ACCELERATING", "CONTINUING") and st in ("STRONG", "VERY_STRONG")
+    if s != u and healthy:
+        out.append("FADING_A_HEALTHY_DAY_TREND" if group == "FADE" else "AGAINST_A_HEALTHY_DAY_TREND")
+    return out
+
+
 def _leaderboard(
     cands: Sequence[Mapping[str, Any]],
     rejected: Sequence[Mapping[str, Any]],
@@ -197,6 +219,7 @@ def select(  # noqa: PLR0917
     global_veto: str | None = None,
     cfg: Mapping[str, Any] | None = None,
     memory: Mapping[str, Mapping[str, Any]] | None = None,
+    trend: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The selection result (module docstring)."""
     c = {**DEFAULT_CONFIG, **(cfg or {})}
@@ -247,6 +270,7 @@ def select(  # noqa: PLR0917
         if mixed:
             s *= 0.7 + 0.3 * min(1.0, conf / 0.40)
         soft = [str(code)] if code and str(code) in SOFT and code != "SHADOW_MODE" else []
+        soft += _trend_soft(trend, side, GROUP.get(str(p.get("archetype")), "OTHER"))
         s -= float(c["soft_penalty"]) * len(soft)
         cands.append({**base, "components": comp, "missing": [k for k, v in comp.items() if v is None],
                       "coverage": round(den / tot, 2), "score": round(s, 1), "compat": cc, "soft": soft,

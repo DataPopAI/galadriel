@@ -21,10 +21,13 @@ Formulas (closed bars only; a missing input is left out and the coverage reporte
   - 15-minute EMA slope 0.15: clip((EMA8₁₅ now − EMA8₁₅ three bars ago) / (0.15·ATR_d)), EMAs warmed on the previous
     session's closes;
   - previous sessions 0.15: the direction engine's multi-day group (agents/direction.py).
-* Direction with hysteresis (the core rule): it becomes BULLISH at D_day ≥ +0.30; once BULLISH it stays BULLISH until
-  BOTH D_day ≤ +0.05 AND the 5-minute structure breaks (a 5-minute close below the last confirmed 5-minute higher low,
-  or a 15-minute close below the last confirmed 15-minute low). A sharp 1-minute sell-off that breaks no 5-/15-minute
-  structure is IMMEDIATE pressure, never a change of the day's direction. Mirrored for BEARISH.
+* Direction with hysteresis (the core rule): it becomes BULLISH at D_day ≥ +0.30 (not before two complete 15-minute
+  bars, 09:45 — until then the direction engine's early read stands alone); once BULLISH it stays BULLISH until BOTH
+  D_day ≤ +0.05 AND the 5-minute structure breaks (a 5-minute close below the last confirmed 5-minute higher low, or a
+  15-minute close below the last confirmed 15-minute low) — then NEUTRAL — or the whole score reverses (D_day ≤ −0.30,
+  which needs displacement, VWAP persistence and the 15-minute slope to turn, not one fast minute) — then BEARISH. A
+  sharp 1-minute sell-off that breaks no 5-/15-minute structure is IMMEDIATE pressure, never a change of the day's
+  direction. Mirrored for BEARISH.
 * Strength S = |D_day| · (0.5 + 0.5·ER₅) (ER₅ = Kaufman efficiency of the session's 5-minute closes): VERY_STRONG
   ≥ 0.70,
   STRONG ≥ 0.50, MODERATE ≥ 0.30, WEAK ≥ 0.15, else NONE (and NONE whenever the direction is NEUTRAL).
@@ -61,6 +64,7 @@ __all__ = ["TrendLifecycle", "bars_n", "day_trend", "immediate_pressure"]
 
 W = {"structure": 0.30, "displacement": 0.20, "vwap": 0.20, "ema15": 0.15, "prior": 0.15}
 ENTER, EXIT = 0.30, 0.05
+MIN_15M = 2  # complete 15-minute bars before the day may leave NEUTRAL (09:45)
 STRENGTH = ((0.70, "VERY_STRONG"), (0.50, "STRONG"), (0.30, "MODERATE"), (0.15, "WEAK"))
 PRESSURE_BAND = 0.25
 
@@ -199,10 +203,12 @@ def day_trend(  # noqa: PLR0917
     prev = prev_direction or "NEUTRAL"
     broke_dn = (lo5 is not None and c5[-1] < lo5) or (lo15 is not None and b15 and b15[-1]["c"] < lo15)
     broke_up = (hi5 is not None and c5[-1] > hi5) or (hi15 is not None and b15 and b15[-1]["c"] > hi15)
-    if prev == "BULLISH":
-        direc = "BULLISH" if not (d <= EXIT and broke_dn) else ("BEARISH" if d <= -ENTER else "NEUTRAL")
+    if prev == "BULLISH":  # ends only on a structure break with a weak score, or a full reversal of the score
+        direc = "BEARISH" if d <= -ENTER else "NEUTRAL" if d <= EXIT and broke_dn else "BULLISH"
     elif prev == "BEARISH":
-        direc = "BEARISH" if not (d >= -EXIT and broke_up) else ("BULLISH" if d >= ENTER else "NEUTRAL")
+        direc = "BULLISH" if d >= ENTER else "NEUTRAL" if d >= -EXIT and broke_up else "BEARISH"
+    elif len(b15) < MIN_15M:  # the day's direction needs 5-/15-minute structure: none before 09:45
+        direc = "NEUTRAL"
     else:
         direc = "BULLISH" if d >= ENTER else "BEARISH" if d <= -ENTER else "NEUTRAL"
     u = 1.0 if direc == "BULLISH" else -1.0 if direc == "BEARISH" else 0.0

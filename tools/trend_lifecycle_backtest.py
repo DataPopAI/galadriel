@@ -90,14 +90,14 @@ def run(dsn: str, d0: str, d1: str) -> dict[str, Any]:
             flips.append(nflip)
         hist.append(bars)
     out_calls: dict[str, dict[str, Any]] = {}
-    for k, rows in calls.items():
+    for ck, rows in calls.items():
         if not rows:
-            out_calls[k] = {"calls": 0}
+            out_calls[ck] = {"calls": 0}
             continue
         n = len(rows)
         hits = sum(1 for u, m in rows if u * m > 0)
         cap = [u * m for u, m in rows]
-        out_calls[k] = {"calls": n, "share_of_days": round(n / max(nd, 1), 2), "hit_rate": round(hits / n, 3),
+        out_calls[ck] = {"calls": n, "share_of_days": round(n / max(nd, 1), 2), "hit_rate": round(hits / n, 3),
                         "z_vs_50": round((hits / n - 0.5) / math.sqrt(0.25 / n), 2), **_stat(cap)}  # fmt: skip
     return {"period": [d0, d1], "sessions": nd, "day_direction_vs_rest_of_day": out_calls,
             "direction_changes_per_day": round(sum(flips) / max(len(flips), 1), 2),
