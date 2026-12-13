@@ -261,3 +261,17 @@ def test_existing_desk_snapshot_is_unchanged_by_the_addition(tmp_path: Any, monk
     bad = opt_replay.run(s)
     for k in ("chains", "fp_identity", "iv_atm_min_med_max", "last_levels", "last_filter"):
         assert good[k] == bad[k], k
+
+
+def test_cached_report_refreshes_age_and_goes_stale_without_recomputing() -> None:
+    a = OiAnalysis(P)
+    for i in range(3):
+        a.update(chain([leg(26000, "CE", 100_000 + i, 100.0)]), 26000.0, None, T0 + 60 * i)
+    first = a.report_cached(EXP, T0 + 120, stored=True)
+    assert first["status"] == "OK"
+    same = a.report_cached(EXP, T0 + 150, stored=False)
+    assert same["data_quality"]["snapshot_age_min"] == 0.5
+    assert same["contracts"] is first["contracts"]  # reused, not recomputed
+    late = a.report_cached(EXP, T0 + 120 + 300, stored=False)
+    assert late["status"] == "STALE"
+    assert late["assessment"]["overall"] == "INSUFFICIENT_DATA"

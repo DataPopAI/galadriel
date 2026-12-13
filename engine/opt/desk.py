@@ -268,8 +268,8 @@ class OptionsDesk:
         )
         self._publish(chain, ref, atm_k, step, fit, now, now_ts)
         try:  # additive: a failure here never touches the existing snapshot or the desk's state
-            self.oi_an.update(chain, ref, self.fut, now_ts)
-            self.snapshot_last["oi_analysis"] = self.oi_an.report(chain.expiry, now_ts)
+            stored = self.oi_an.update(chain, ref, self.fut, now_ts)
+            self.snapshot_last["oi_analysis"] = self.oi_an.report_cached(chain.expiry, now_ts, stored)
         except Exception:
             log.exception("OI analysis failed; the existing options snapshot is unaffected")
             self.snapshot_last["oi_analysis"] = {"status": "ERROR", "advisory": True}

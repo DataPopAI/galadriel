@@ -970,3 +970,102 @@ path, as directed arrows (`web/src/components/AgentNetwork.tsx`):
 
 IT shows system health only and has no data edge. Edge styles: solid = reports / plans, dashed = context (no vote),
 thick green = order path, dotted amber = learning from outcomes.
+
+## 27. Missed sessions, the replay schedule, a structure-exit defect, and the OI analysis module (owner 2026-12-14 04:24)
+
+### 27.1 Missed sessions 9–11 Dec and what live data recalculates
+The live view computes today's levels from today's streamed bars on every closed bar (VWAP, profile, IB, swing
+S/R, key levels, confluence zones, OI walls from the live chain). Everything "previous" is read **once at start**
+from the database: the previous session (PDH / PDL / PDC, VWAP, POC / VAH / VAL, naked POCs, previous profile)
+is the newest stored session before today; swing S/R uses the last `SR_LOOKBACK_SESSIONS` = 5 stored sessions;
+the indicators prior (trailing volumes, R1 returns) uses `session_indicators`; daily ATR / VIX history use
+`candles_daily`. With 9–11 Dec missing, Monday would have treated **8 Dec as "yesterday"** (wrong PDH / PDL /
+PDC, gap, VWAP / POC references, ORB / day-context previous close) and the 5-session window would have been
+2–8 Dec. `tools/data_gaps.py` (read-only) found, at 04:20 IST: futures 1-minute, footprint and session rows
+missing 9–11 Dec; spot 1-minute and daily SPOT / VIX / FUT candles missing 7–11 Dec (no daily job writes them —
+a pre-existing gap); ATM IV history last 30 Nov.
+
+`tools/gap_repair.py` (new; existing paths only, nothing changed or deleted) ran at ~04:35 IST: futures 1-minute
+1,170 bars (NIFTY26DECFUT, `ind_backfill.gap_fetch`), daily SPOT / VIX / FUT 5 rows each and spot 1-minute 1,925
+bars from 5 Dec (`Runner.fill_recent`, ON CONFLICT DO NOTHING), and session rows **9, 10, 11 Dec rebuilt**
+(`ind_archive.repair_pending`, the loop now shared with `tools/ob_archive.py`). Coverage after: every store
+complete to 11 Dec except (a) footprint buy / sell volume 9–11 Dec — not recoverable for a day that was not
+recorded (those rows are CANDLE tier: profile volume without the buy / sell split; order-book depth and intraday
+option-chain snapshots for those days do not exist either) and (b) `iv_history_atm` after 30 Nov — the only job
+that writes it deletes and rebuilds the whole table, so it was **not** run; the IVP / VRP gate's history is
+therefore ~2 weeks short (owner decision whether to run `tools/backfill.py iv --force` outside market hours).
+
+### 27.2 Replay schedule (as configured — unchanged)
+No replay runs after a trading day. `galadriel-postsession.timer` (Mon–Fri 16:00 IST) archives the day (order
+book, indicators session row, candle gap repair, calibration tables) and uploads recordings. `galadriel-review.
+timer` (**Saturday and Sunday 07:13 IST**) runs `tools/weekend_review.py --days 7`: every session recorded in the
+last 7 days is replayed through the current code (two at a time; a day already replayed on that commit is
+skipped), graded, and the learned layers refitted. Replays write only to `learning/replays/`. The ad-hoc
+`ops/agents_replays.sh` runs only when started by hand; none is running (owner 04:24: do not replay the trades
+after these changes — no replay was started).
+
+### 27.3 Structure-exit defect (fixed, e41a26b)
+The 32a7e3f replay (7–8 Dec) returned 12 trades, 3 won, −₹722.70, PF 0.86, max DD ₹4,847.83 against archive
+ca95096's +₹4,023.75, PF 1.64, DD ₹4,387.82 (7 Dec −₹3,608 vs −₹4,388; 8 Dec +₹2,886 vs +₹8,412). Cause: the 8 Dec
+09:40:04 absorption_breakout CE, held to 10:33 for +₹7,131 before, was closed at 09:42:02 for −₹536 as
+`STRUCTURE_REVERSED_5M` — two minutes after entry, before a 5-minute bar had closed — because `structure5`
+read LH + LL from swings that had formed **before** the entry (a turn entry is taken against the prior structure
+by design). Fix: with the position's open time, a break counts only on 5-minute bars of the entry bucket or later,
+and REVERSED needs its new adverse extreme to be a swing at or after the entry bucket; a pre-entry pattern is
+reported as `prior_structure_against` (context). Approved stop, premium backstop and hard-loss rules are
+untouched and still come first. Not re-replayed (owner instruction); the first paper session will show it.
+verify_trades on that replay: max |booked − quote| ₹0.00; 3 flags, all LIVE_SIM, as before.
+
+### 27.4 OI / change-in-OI analysis — additive Options Desk module
+**Audit of what already existed (all preserved, unchanged):** `engine/opt/desk.py` per chain refresh (3 s Prime /
+6 s): basis and per-expiry reference, liquidity / sanity filters, parity ATM IV (EWMA), smile fit and IV
+outliers, the aggressor-arrow flow per strike over the 15-minute OI window (`writers.classify`: ΔIV relative to
+ATM, mid fallback) feeding the writer book (inventory, stress, cover rate), net writer bias, writer walls, OI
+level candidates with lifecycle (`levels.py`), GEX and gamma walls (`gex.py`), max pain, PCR OI / volume and PCR
+change since the open, IV walls, RR25 / BF25, straddle expected move, OI age; `engine/opt/buildup.py`: futures
+price × OI buildup (15 / 60 min, day) and near-ATM chain buildup with a ΔOI-weighted lean; `agents/facts._options`
+publishes these to the Options agent, whose report reaches MRTIE, selection, the Strategies agent, the Decision
+engine and the Supervisor through the existing channels; the gamma regime (§24) uses the desk's chain.
+
+**Added (engine/opt/oi_analysis.py; one new snapshot key `oi_analysis`, digest `compact()`):** per-expiry OI
+snapshot history (a chain whose OIs equal the last stored state is a duplicate, counted, not stored — NSE refreshes
+OI ~once a minute); per contract ΔOI and ΔOI % vs the previous snapshot, the session open, the previous session
+and the 15-minute window (undefined when the base is 0 — never fabricated), premium change and %, IV change,
+interval volume, session RVOL, volume / OI and |ΔOI| / volume (descriptive only), OI rate and acceleration per
+minute (normalised for irregular intervals), persistence ratio / run / direction changes, distance, distance %,
+moneyness and distance weight, the class (`buildup.classify`, reused) gated by OI and premium significance with
+supporting / contradicting / missing evidence and a rule-based confidence, Greek-weighted ΔOI (delta, gamma, vega)
+and delta-OI proxy change, theta-OI proxy, and a Taylor premium decomposition (underlying, IV, time, residual);
+chain level: CE / PE OI and ΔOI totals (positive / negative), PCR OI / volume (`vol.pcr`, reused), near-ATM and
+OTM PCR, PCR change vs the last snapshot and the open with attribution, PCR(ΔOI) only when both sides are
+positive, top concentrations with share, share change, state (STRENGTHENING / WEAKENING / STABLE) and duration,
+centroid migration (`writers.centroid`, reused) toward / away from spot, largest additions / reductions / %
+changes, distance-weighted ΔOI, change distribution and spread; events: call / put short covering
+(DEVELOPING / STRENGTHENING / ACCELERATING / FADING / INSUFFICIENT_EVIDENCE — futures must move the right way),
+possible squeeze (rapid OI cut at a concentration + futures + RVOL; falling OI alone never), long unwinding,
+possible writing (resistance / support building beyond spot), possible buying, concentration weakening; the
+divergence scenarios 1–13 of the brief; cross-expiry per expiry (never summed) with possible rollover;
+data-quality flags (stale, irregular, greeks missing, invalid IV, strike universe changed, expired, OI unit
+unverified; local-receive timestamp — the optionchain response has none); an overall assessment
+(BULLISH / BEARISH / MIXED / NEUTRAL / INSUFFICIENT_DATA) with its relation to the futures move, confirmation
+requirements and the explicit unknowns (who opened / closed, participant type, hedges / spreads / rolls).
+
+**Integration (additive):** the live view publishes the ~2 KB digest as `options.desk.oi_analysis` (the ~120 KB
+contract table stays in the desk); the Options agent's facts gain `oi_analysis` and its prompt one paragraph; the
+Orderbook and Indicators agents' facts gain `options_oi_context` (strikes with futures equivalents = strike +
+basis, events, concentrations, divergences) with one prompt sentence each — context to confirm or contradict, not
+their evidence. MRTIE, selection, the Strategies agent, the Decision engine, Risk and the Supervisor receive it only
+through the Options agent's existing report: no weight, gate, veto, size or exit was added or changed. The module
+runs inside a try / except: a failure publishes `{"status": "ERROR"}` and leaves every existing field as it was.
+
+**Verification:** 24 new unit tests (the eight CE / PE classes; zero previous OI / premium / volume; missing
+greeks; invalid IV; duplicate, stale and irregular snapshots; acceleration, deceleration, reversal, persistence;
+per-minute normalisation; Greek exposures and OI units; PCR, attribution and the PCR(ΔOI) guard; concentration
+weakening and migration; call covering with and without futures confirmation; both-sides buildup / unwinding;
+put writing below spot; cross-expiry rollover; expiry-day / expired; the digest) and a regression test proving
+every existing desk snapshot field is identical whether the module works or raises; full suite 1,225 passed.
+Report cost ~23 ms at a full day of history (82 legs), recomputed only when a new OI snapshot is stored (~once a minute); between snapshots the cached report has its age and staleness refreshed.
+
+**Not done yet (stated, not claimed):** outcome storage and calibration of the classifications (§17–§18 of the
+brief) — the recordings keep every raw chain, so outcomes can be computed later without a new pipeline; RVOL against
+comparable time-of-day history (session baseline used meanwhile); a dashboard panel. No trade replay was run.

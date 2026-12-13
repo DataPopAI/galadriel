@@ -207,6 +207,31 @@ class OiAnalysis:
             e.snaps.popleft()
         return True
 
+    def report_cached(self, expiry: dt.date | None, now_ts: float, stored: bool) -> dict[str, Any]:
+        """``report`` only when a new OI snapshot was stored (NSE refreshes OI ~once a minute; premium-only polls
+        every 3-6 s would redo identical work); otherwise the last report with its age and staleness refreshed."""
+        key = None if expiry is None else expiry.isoformat()
+        cache: dict[str | None, dict[str, Any]] = self.__dict__.setdefault("_cache", {})
+        rep = cache.get(key)
+        if stored or rep is None:
+            rep = self.report(expiry, now_ts)
+            cache[key] = rep
+            return rep
+        e = self.exp.get(key or "")
+        if e is None or not e.snaps:
+            return rep
+        age = (now_ts - e.snaps[-1].ts) / 60
+        q = dict(rep.get("data_quality") or {})
+        q["snapshot_age_min"] = round(age, 2)
+        q["duplicate_oi_snapshots_skipped"] = e.duplicates
+        out = {**rep, "data_quality": q}
+        if age > self.p.stale_min and rep.get("status") != "STALE":
+            q["flags"] = sorted({*(q.get("flags") or []), "OI_SNAPSHOT_STALE"})
+            q["status"] = "STALE"
+            out["status"] = "STALE"
+            out["assessment"] = {**(rep.get("assessment") or {}), "overall": "INSUFFICIENT_DATA"}
+        return out
+
     # -- helpers ---------------------------------------------------------------------------------------------
     def _at(self, e: _Exp, minutes: float) -> _Snap | None:
         """The newest stored snapshot at least ``minutes`` before the newest (None when history is shorter than
