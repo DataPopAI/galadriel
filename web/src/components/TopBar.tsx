@@ -67,6 +67,18 @@ const STATUS_TEXT: Readonly<Record<string, string>> = {
   WAITING: "WAITING FOR FYERS SIGN-IN",
 };
 
+/** WAITING means "no recording yet today". It is a sign-in problem only when there is no token that lasts the
+ * session; otherwise the recorder simply has not started (08:50) — owner 2026-12-14 05:04. */
+function waitingText(frame: Frame | null): string {
+  const f = frame?.fyers;
+  if (!f?.connected) return "WAITING FOR FYERS SIGN-IN";
+  if (!f.start_ok)
+    return f.auto_renew
+      ? "SIGNED IN · TOKEN ENDS 06:30 · AUTO-RENEWS 08:35"
+      : "TOKEN ENDS 06:30 · SIGN IN AGAIN AFTER 06:30";
+  return "SIGNED IN · DATA STARTS AT 08:50";
+}
+
 function DataBadge({
   frame,
 }: {
@@ -87,7 +99,9 @@ function DataBadge({
     >
       {bad && d.status === "LIVE"
         ? "DATA UPDATE FAILED"
-        : (STATUS_TEXT[d.status] ?? d.status)}
+        : d.status === "WAITING"
+          ? waitingText(frame)
+          : (STATUS_TEXT[d.status] ?? d.status)}
       {bad && d.failed.length > 0 && d.failed.length < 5
         ? ` · ${d.failed.join(", ")}`
         : ""}

@@ -115,3 +115,25 @@ def test_liquidity_thresholds_are_contracts_scaled_to_the_feed_unit() -> None:
     assert units.lp.min_volume == float(cfg.opt.MIN_STRIKE_VOLUME) * 65
     contracts = OptionsDesk(cfg, day, 65, None, oi_unit="CONTRACTS")
     assert contracts.lp.min_oi == float(cfg.opt.MIN_STRIKE_OI)
+
+
+def test_a_secondary_expiry_chain_never_replaces_the_trade_expiry_snapshot() -> None:
+    """Owner 2026-12-14 05:04: the next-expiry chain (every Nth poll) briefly replaced the desk's snapshot."""
+    from engine.opt.chain import parse_chain
+    from engine.opt.desk import OptionsDesk
+    from shared.config import startup
+
+    desk = OptionsDesk(startup(), dt.date(2026, 12, 3), 65, dt.date(2026, 12, 29))
+    t0 = dt.datetime(2026, 12, 3, 10, 0, tzinfo=IST).timestamp()
+    desk.on_spot(26000.0, t0)
+    desk.on_fut(26040.0, t0)
+    desk.on_chain(parse_chain(chain_resp(26000.0, 26040.0, 0.01, {}), int(t0 * 1e9), EXP_EPOCH), t0)
+    before = dict(desk.snapshot())
+    iv_before, ident = desk.iv_atm, desk.identity_expiry
+    nxt = chain_resp(26000.0, 26040.0, 0.03, {26200.0: 90_000.0})
+    nxt["data"]["expiryData"] = [{"date": "15-12-2026", "expiry": "1765792200", "expiry_flag": "W"}]
+    desk.on_chain(parse_chain(nxt, int((t0 + 30) * 1e9), "1765792200"), t0 + 30, primary=False)
+    assert desk.snapshot() == before
+    assert desk.iv_atm == iv_before
+    assert desk.identity_expiry == ident
+    assert len(desk.oi_an.exp) == 2  # the next expiry still reaches the cross-expiry OI history

@@ -92,7 +92,11 @@ def chain_samples(session: Path) -> list[tuple[dt.datetime, dict[str, float]]]:
             elif sym and msg.get("bid_price") is not None:
                 desk.on_quote(str(sym), msg.get("bid_price"), msg.get("ask_price"), ts)
         elif stream == "chain" and isinstance(msg, dict) and "resp" in msg and msg.get("role") != "monthly":
-            desk.on_chain(parse_chain(msg["resp"], rec.local_ns, msg.get("expiry_epoch")), ts)
+            desk.on_chain(
+                parse_chain(msg["resp"], rec.local_ns, msg.get("expiry_epoch")),
+                ts,
+                primary=msg.get("role") != "secondary",
+            )
             t = dt.datetime.fromtimestamp(ts, tz=IST)
             if not dt.time(9, 15) <= t.time() <= dt.time(15, 0):
                 continue

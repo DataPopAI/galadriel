@@ -526,8 +526,15 @@ class LiveView:
                 if obj.get("role") != "monthly":  # a display-only monthly chain never reaches the desk
                     if ch.legs:
                         self.fresh_ns["chain"] = max(self.fresh_ns["chain"], rec.local_ns)
-                    self.opt.on_chain(ch, rec.local_ns / 1e9)
-                    self.opt_snap = self.opt.snapshot() or {}
+                    # only the trade expiry drives the desk and its published snapshot (owner 2026-12-14 05:04: the
+                    # next-expiry chain, polled every Nth cycle, briefly replaced it); the secondary feeds OI history
+                    primary = obj.get("role") == "primary" or (
+                        obj.get("role") is None and ch.expiry is not None
+                        and self.epoch_n.get(ch.expiry.isoformat(), 0) == max(self.epoch_n.values() or [0])
+                    )  # fmt: skip
+                    self.opt.on_chain(ch, rec.local_ns / 1e9, primary=primary)
+                    if primary:
+                        self.opt_snap = self.opt.snapshot() or {}
                 # the main table is the trade expiry: the one polled most (the secondary is every Nth cycle)
                 if (
                     ch.expiry is not None

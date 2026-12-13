@@ -167,7 +167,18 @@ class OptionsDesk:
 
     # -- chain refresh ------------------------------------------------------------------------
 
-    def on_chain(self, chain: Chain, now_ts: float) -> None:
+    def on_chain(self, chain: Chain, now_ts: float, primary: bool = True) -> None:
+        """``primary`` = the trade-expiry chain. A secondary (next-expiry) chain feeds only the OI analysis's
+        cross-expiry history: before 2026-12-14 it ran the whole desk, so every Nth cycle the published snapshot
+        (strategy inputs, IV gate, levels) showed the next expiry for ~3 s, and the shared ATM-IV EWMA, smile and
+        level trackers (keyed by strike) and the expiry identity mixed the two expiries."""
+        if not primary:
+            try:
+                self.oi_an.update(chain, self.ref_for(chain.expiry, dt.datetime.fromtimestamp(now_ts, tz=IST))[0]
+                                  if chain.expiry is not None else None, self.fut, now_ts)  # fmt: skip
+            except Exception:
+                log.exception("OI analysis (secondary expiry) failed; the desk is unaffected")
+            return
         o = self.cfg.opt
         now = dt.datetime.fromtimestamp(now_ts, tz=IST)
         self.chain = chain

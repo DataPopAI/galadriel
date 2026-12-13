@@ -46,7 +46,9 @@ export function AuthPage({
               <td className={f.start_ok ? "ok" : "bad"}>
                 {f.start_ok
                   ? "✓ token valid through 15:45 — START will pass the token check"
-                  : "✖ this token would fail START (not valid through 15:45): sign in again"}
+                  : f.auto_renew
+                    ? `✖ this token ends ${f.valid_until?.slice(11, 16) ?? "06:30"} IST, before 15:45 — the 08:35 auto-renewal will replace it before the open`
+                    : `✖ this token ends ${f.valid_until?.slice(11, 16) ?? "06:30"} IST, before 15:45 (Fyers ends every token at 06:30, so a sign-in before 06:30 does not last the day) — sign in again after 06:30`}
               </td>
             </tr>
             {f.connected && (f.minutes_left ?? 999) <= 60 ? (
@@ -62,7 +64,7 @@ export function AuthPage({
                   ? `✓ on — the recorder renews the token by itself each morning before the open; full sign-in again by ${f.refresh_valid_until?.replace("T", " ").slice(0, 16) ?? "—"} IST (${String(f.refresh_days_left ?? "—")} days left)`
                   : !f.refresh_valid_until
                     ? "✖ off — sign in once more to store a 15-day refresh token"
-                    : "✖ off — add FYERS_PIN (your 4-digit Fyers PIN) to /etc/galadriel/env on the server"}
+                    : "✖ off — the 15-day refresh token is stored, but renewing it needs your 4-digit Fyers PIN: add the line FYERS_PIN=<your PIN> to /etc/galadriel/env on the server (only you enter it; it never reaches the browser). Without it, sign in each morning after 06:30"}
               </td>
             </tr>
             {f.auto_renew && (f.refresh_days_left ?? 99) <= 2 ? (

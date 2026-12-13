@@ -64,7 +64,7 @@ def run(session: Path, oi_unit: str | None = None) -> dict[str, Any]:
                 desk.on_quote(str(sym), msg.get("bid_price"), msg.get("ask_price"), ts)
         elif stream == "chain" and isinstance(msg, dict) and "resp" in msg and msg.get("role") != "monthly":
             chain = parse_chain(msg["resp"], rec.local_ns, msg.get("expiry_epoch"))
-            desk.on_chain(chain, ts)
+            desk.on_chain(chain, ts, primary=msg.get("role") != "secondary")
             snap = desk.snapshot()
             digest.update(json.dumps(snap, sort_keys=True, default=str).encode())
             n_chain += 1
