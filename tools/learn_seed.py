@@ -2,8 +2,9 @@
 
     python -m tools.learn_seed
 
-Expected-range correction: for every archived session with 1-minute Nifty futures and India VIX candles
-(galadriel.candles_1m instruments FUT and VIX), realised (high − low) ÷ (futures open × VIX at the open / 19 %). The
+Expected-range correction: for every archived session with 1-minute Nifty futures (galadriel.candles_1m FUT) and an
+India VIX daily candle (galadriel.candles_daily VIX, its open = VIX at the open), realised (high − low) ÷ (futures
+open × VIX at the open / 19 %). The
 median ratio and its count seed `<state>/agents/learned_values.json`; every live / paper session then adds its own
 ratio. Prints the distribution.
 """
@@ -32,8 +33,7 @@ def main() -> int:
       SELECT session_date, (array_agg(open ORDER BY ts))[1] AS o, max(high) AS h, min(low) AS l, count(*) AS n
       FROM galadriel.candles_1m WHERE instrument = 'FUT' GROUP BY session_date),
     v AS (
-      SELECT session_date, (array_agg(close ORDER BY ts))[1] AS vix
-      FROM galadriel.candles_1m WHERE instrument = 'VIX' GROUP BY session_date)
+      SELECT trade_date AS session_date, open AS vix FROM galadriel.candles_daily WHERE instrument = 'VIX')
     SELECT f.session_date, f.o, f.h, f.l, v.vix FROM f JOIN v USING (session_date)
     WHERE f.n >= 300 AND v.vix > 0 ORDER BY f.session_date"""
     with psycopg.connect(os.environ["ENGINE_DSN"], autocommit=True, connect_timeout=10) as conn:
