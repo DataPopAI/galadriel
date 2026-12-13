@@ -818,6 +818,13 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
    5-minute bar beyond the 09:15–09:30 high / low) / NO_OPENING_RANGE_DATA; never blocks; sizes ×0.75 before the break
    and ×0.75 for a directional trade against the break side (fades not penalised); shown to the agents. (00:05–00:55 it
    was a hard block, `OPENING_RANGE_NOT_BROKEN` — withdrawn.)
+   **Inside the range — hard rule since 2026-12-14 01:13** (owner: "Do not take any trades between the opening range
+   except there is strong data and analysis evidence of breakout either upside or downside"): while price is between the
+   09:15–09:30 high and low (or the range is still forming) every plan — registry, trend, ORB, straddle — is blocked
+   `INSIDE_OPENING_RANGE` unless strong breakout evidence: five independent lines in the trade's direction (MRTIE day
+   trend BULLISH / BEARISH at STRONG or VERY_STRONG; immediate pressure BUYING / SELLING; MRTIE order-flow family ≥ 0.15;
+   MRTIE options family ≥ 0.15; the specialists' weighted score ≥ 0.30), ≥ 4 agreeing and none against (a straddle
+   needs it in either direction). Outside the range the soft factor above applies. Dashboard: per-plan evidence.
 3. Gamma regime — **measured, no assumed sign (2026-12-14 00:55; `engine/opt/gamma_regime.py`)**. Owner: "from options
    data live feed and if required from historical data calculate gamma regime and use it. Do not use assumptions."
    (00:05–00:55 it used the configured dealer convention flagged ASSUMED — withdrawn.)
@@ -861,6 +868,13 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
 - *Trail*: the structural trail now follows confirmed 5-MINUTE higher lows (lower highs) − max(0.5 × ATR1, the 5-minute
   buffer), only swings confirmed after entry; a 1-minute swing no longer moves the stop (a 1-minute trail was an ordinary
   exit on 1-minute structure). Never wider than the current stop (unchanged).
+- **ORB win-rate rule (owner 2026-12-14 01:13; `agents/orb_review.py`):** at every session start the closed PAPER trades of
+  `orb_15m_confirmed` are counted (wins = net P&L > 0, Wilson 95 % interval, net, PF, average win / loss, expectancy,
+  every trade listed). Judged from 10 closed trades; win rate < 60 % → the details go out at once (Telegram / dashboard
+  "ORB win-rate rule") and the ORB is blocked `RETIRED_BY_WIN_RATE_RULE` from the next session; deleting
+  `<state>/agents/orb_review.json` restores it. Note for the owner: the ORB's history test won 48.9 % of 237 trades
+  (PF 1.30 — it earns through larger wins, not a high win rate), so it is likely to fail a 60 % bar even if it stays
+  profitable.
 - Unchanged by design: the 15-minute ORB keeps its tested HOLD_TO_CLOSE exit (opening-range stop, backstop, hard flat);
   strategy time stops and targets; the straddle's own management.
 

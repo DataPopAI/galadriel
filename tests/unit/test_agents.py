@@ -757,6 +757,68 @@ def test_leg_quote_rejects_depth_book_that_disagrees_with_socket_and_chain():
     assert q["depth_check"] == "AGREES"
 
 
+STRONG_UP = {"day": {"direction": "BULLISH", "strength": "STRONG"}, "immediate": {"pressure": "BUYING"},
+             "fusion": {"families": {"ORDER_FLOW": {"value": 0.4}, "OPTIONS": {"value": 0.3}}}}  # fmt: skip
+
+
+def test_no_trade_inside_the_opening_range_without_strong_breakout_evidence(tmp_path: Path) -> None:
+    """Owner 2026-12-14 01:13: no trade between the opening range's high and low unless strong data and analysis
+    evidence of a breakout; outside it the range is a soft sizing input only."""
+    rt = runtime(tmp_path)
+    v = view()
+    now = dt.datetime.fromisoformat(str(v["live"]["ts"]))
+    t0 = now.replace(hour=9, minute=15)
+    n = int((now - t0).total_seconds() // 60)
+    px = float(v["orderbook"]["last_price"])
+    v["bars"] = [{"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": px, "h": px + 30.0, "l": px - 30.0,
+                  "c": px + (i % 3) - 1, "v": 1000.0, "forming": False} for i in range(n)]  # fmt: skip
+    rt.orch.reports = {}
+    plans = rt.orch._plans(v, now)
+    sweep = next(p for p in plans if p.get("strategy") == "sweep_reversal")
+    assert str(sweep.get("blocked") or "").startswith("INSIDE_OPENING_RANGE")
+    assert rt.orch.inside_range["inside"] is True
+    # four independent lines agree, none against: strong evidence → allowed (sized ×0.75 by the soft factor)
+    rt.orch.market_state = STRONG_UP
+    plans = rt.orch._plans(v, now)
+    sweep = next(p for p in plans if p.get("strategy") == "sweep_reversal")
+    assert not str(sweep.get("blocked") or "").startswith("INSIDE_OPENING_RANGE")
+    assert rt.orch._ctx_factor({"plan": {**sweep, "side": "CE"}}, v) <= 0.75
+    # price outside the range: never blocked by it
+    rt.orch.market_state = {}
+    v["bars"] = [{**b, "h": px - 5.0, "l": px - 60.0, "c": px - 20.0} for b in v["bars"]]
+    plans = rt.orch._plans(v, now)
+    sweep = next(p for p in plans if p.get("strategy") == "sweep_reversal")
+    assert not str(sweep.get("blocked") or "").startswith("INSIDE_OPENING_RANGE")
+    assert rt.orch.inside_range["inside"] is False
+
+
+def test_orb_win_rate_rule_reports_then_removes(tmp_path: Path) -> None:
+    from agents.orb_review import evaluate
+
+    def tr(pnl: float, i: int) -> dict[str, Any]:
+        return {"strategy": "orb_15m_confirmed", "status": "TARGET" if pnl > 0 else "STOP", "pnl": pnl,
+                "mode": "PAPER", "ts": f"2026-12-{i + 1:02d}T09:35:00+05:30"}  # fmt: skip
+
+    path, msgs = tmp_path / "orb_review.json", []
+    fri = dt.date(2026, 12, 18)
+    assert (
+        evaluate(path, fri, "orb_15m_confirmed", [tr(500, i) for i in range(5)], msgs.append)["verdict"] == "COLLECTING"
+    )
+    six_of_ten = [tr(500, i) for i in range(6)] + [tr(-300, i) for i in range(6, 10)]
+    assert evaluate(path, fri, "orb_15m_confirmed", six_of_ten, msgs.append)["verdict"] == "KEEP"  # 60 % passes
+    five_of_ten = [tr(900, i) for i in range(5)] + [tr(-300, i) for i in range(5, 10)]
+    r = evaluate(path, fri, "orb_15m_confirmed", five_of_ten, msgs.append)
+    assert r["verdict"] == "REMOVE"
+    assert r["stats"]["win_rate"] == 0.5
+    assert r["stats"]["profit_factor"] == 3.0
+    assert r["effective_from"] == "2026-12-21"  # the next session (Monday): details first, removal after
+    assert msgs
+    assert "5/10" in msgs[-1]
+    assert "50.0%" in msgs[-1]
+    mon = evaluate(path, dt.date(2026, 12, 21), "orb_15m_confirmed", five_of_ten, msgs.append)
+    assert mon["verdict"] == "REMOVED"
+
+
 def test_the_15_minute_opening_range_is_a_soft_input_never_a_block(tmp_path: Path) -> None:
     """Owner 2026-12-14 00:55: the opening range informs decisions (sizing, context); it never blocks an entry."""
     rt = runtime(tmp_path)
@@ -766,6 +828,7 @@ def test_the_15_minute_opening_range_is_a_soft_input_never_a_block(tmp_path: Pat
     n = int((now - t0).total_seconds() // 60)
     v["bars"] = [{"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": 25500.0, "h": 25503.0, "l": 25497.0,
                   "c": 25500.0 + (i % 3) - 1, "v": 1000.0, "forming": False} for i in range(n)]  # fmt: skip
+    rt.orch.market_state = STRONG_UP  # price is inside the range: allowed only with strong breakout evidence
     plans = rt.orch._plans(v, now)
     sweep = next(p for p in plans if p.get("strategy") == "sweep_reversal")
     assert not str(sweep.get("blocked") or "").startswith("OPENING_RANGE")

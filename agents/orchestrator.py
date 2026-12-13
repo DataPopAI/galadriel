@@ -49,6 +49,7 @@ from agents.memory_ctx import MemoryStore
 from agents.mrtie import MRTIE
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
+from agents.orb_review import evaluate as orb_evaluate
 from agents.plans import trade_plans
 from agents.protocol import make_snapshot
 from agents.quality import QualityConfig, QualityModel, calibration, outcome_from_signal, session_phase, voc
@@ -67,11 +68,17 @@ from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
 from engine.opt.buildup import chain_buildup
 from engine.opt.gamma_regime import GammaCalibration
-from engine.plumbing.opportunities import read_signals
+from engine.plumbing.opportunities import read_signals, taken_trades
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
-from engine.strat.day_context import context_size_factor, day_context, vix_of
+from engine.strat.day_context import (
+    breakout_evidence,
+    context_size_factor,
+    day_context,
+    inside_opening_range,
+    vix_of,
+)
 from engine.strat.dtme import load_config_rows, merge_config
 from engine.strat.inputs import _event_near
 
@@ -142,6 +149,9 @@ class Orchestrator:
         # measured gamma regime: historical VR distribution + per-convention evidence (tools/gamma_calibrate.py, live)
         self.gamma_cal = GammaCalibration(state_dir() / "agents" / "gamma_calibration.json")
         self.gamma_saved: dt.datetime | None = None
+        self.inside_range: dict[str, Any] = {}
+        # ORB win-rate rule (owner 2026-12-14 01:13; agents/orb_review.py): judged at each session start
+        self.orb_review: dict[str, Any] | None = None
         # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
         self.regime_clf = RegimeClassifier()
         # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
@@ -287,6 +297,7 @@ class Orchestrator:
             self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
             self.orb_state = {}
             self.day_ctx, self.vix_open, self.ctx_size = {}, None, None
+            self._review_orb(now)
             self._load_selection(now)
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
@@ -568,6 +579,18 @@ class Orchestrator:
         p0 = next((x for x in plans if x.get("strategy") == top), None) if top else None
         return None if p0 is None else {**p0, "selection_score": order[0][1], "selection_regime": reg}
 
+    def _review_orb(self, now: dt.datetime) -> None:
+        """The ORB's closed PAPER trades (all sessions) against the owner's 60 % win-rate rule."""
+        try:
+            jp = state_dir() / "agents" / "agents_journal.jsonl"
+            days = sorted({ln[8:18] for ln in jp.read_text().splitlines() if ln.startswith('{"ts": "')}) if (
+                jp.exists()) else []  # fmt: skip
+            trades = [t for d in days for t in taken_trades(d)]
+            self.orb_review = orb_evaluate(state_dir() / "agents" / "orb_review.json", now.date(), ORB_ID, trades,
+                                           lambda msg: self.alert(now, "ORB_WIN_RATE", msg))  # fmt: skip
+        except Exception:  # the review never stops trading; it is retried next session
+            log.exception("ORB win-rate review failed")
+
     def _ctx_factor(self, dec: Mapping[str, Any], view: Mapping[str, Any]) -> float:
         """Gamma-regime fit × room left in the India VIX expected range (≤ 1; engine/strat/day_context.py)."""
         p = dec.get("plan") or {}
@@ -680,8 +703,30 @@ class Orchestrator:
         if not recheck:
             self.router["orb"] = None if op is None else {k: op.get(k) for k in (
                 "side", "bar_t", "blocked", "orb", "desk_checks", "at_level", "strike", "entry_premium")}  # fmt: skip
+        if op is not None and (self.orb_review or {}).get("verdict") == "REMOVED" and not op.get("blocked"):
+            op = {**op, "blocked": f"RETIRED_BY_WIN_RATE_RULE: {(self.orb_review or {}).get('rule')}"}
         extra = [x for x in (op, tp) if x is not None]
-        return [*plans, *extra]
+        out = [*plans, *extra]
+        # owner 2026-12-14 01:13: no trade while price is INSIDE the 15-minute opening range unless strong data and
+        # analysis evidence of a breakout (up or down) — five independent evidence lines, ≥ 4 agreeing, none against
+        gate = self.day_ctx.get("opening_gate") or {}
+        inside = inside_opening_range(gate, _price(view))
+        ins: dict[str, Any] = {"inside": inside, "plans": {}}
+        if inside:
+            sc = specialist_score(self.reports) if self.reports else None
+            for p in out:
+                side = str(p.get("side") or "")
+                if side not in ("CE", "PE", "BOTH") and not p.get("structure"):
+                    continue
+                ev = breakout_evidence(side if side in ("CE", "PE") else "BOTH", self.market_state, sc)
+                keys = ("direction", "agree", "against", "measured", "strong", "lines")
+                ins["plans"][str(p.get("strategy"))] = {k: ev.get(k) for k in keys}
+                if not ev.get("strong") and not p.get("blocked"):
+                    p["blocked"] = (f"INSIDE_OPENING_RANGE: no strong breakout evidence ({ev.get('agree')}/5 agree, "
+                                    f"{ev.get('against')} against)")  # fmt: skip
+        if not recheck:
+            self.inside_range = ins
+        return out
 
     def _execute_structure(  # noqa: PLR0917
         self,
@@ -1134,7 +1179,10 @@ class Orchestrator:
             "entry_gate": self.gate or None,
             "trend": self.trend or None,
             "router": self.router or None,
-            "day_context": {**self.day_ctx, "size": self.ctx_size} if self.day_ctx else None,
+            "day_context": {**self.day_ctx, "size": self.ctx_size, "inside_range": self.inside_range or None}
+            if self.day_ctx
+            else None,
+            "orb_review": self.orb_review,
             "regime": self.regime or None,
             "direction": self.direction or None,
             "selection": self.selection or None,

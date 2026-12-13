@@ -236,3 +236,61 @@ def context_size_factor(plan: Mapping[str, Any], ctx: Mapping[str, Any], price: 
     return {"factor": round(f_gamma * f_room * f_or, 3), "gamma_fit": round(f_gamma, 3),
             "range_room": round(f_room, 3), "opening_range": round(f_or, 3),
             "room_pts": None if room is None else round(room, 1), "group": grp, "g": g}  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Inside the opening range (owner 2026-12-14 01:13): "Do not take any trades between the opening range except there is
+# strong data and analysis evidence of breakout either upside or downside."
+# ---------------------------------------------------------------------------------------------------------------
+STRONG_MIN_AGREE = 4  # of the five independent evidence lines below, with none against
+FAMILY_MIN = 0.15  # MRTIE family value (order flow / options) in the trade's direction
+SPEC_MIN = 0.30  # the three specialists' weighted score in the trade's direction
+
+
+def inside_opening_range(gate: Mapping[str, Any], price: float | None) -> bool | None:
+    """True while price sits inside the 09:15–09:30 range (or the range is still forming); None when unknown."""
+    st = str(gate.get("state") or "")
+    if st == "FORMING":
+        return True
+    hi, lo = _f(gate.get("or_high")), _f(gate.get("or_low"))
+    if hi is None or lo is None or price is None:
+        return None
+    return lo <= price <= hi
+
+
+def breakout_evidence(side: str, market_state: Mapping[str, Any] | None, spec_score: float | None) -> dict[str, Any]:
+    """Strong breakout evidence for ``side`` (CE up / PE down / BOTH either way) from five independent lines: the
+    fused day trend (direction + STRONG / VERY_STRONG), the immediate pressure, the order-flow family, the options
+    family (MRTIE) and the specialists' weighted score. Strong = ≥ 4 agreeing and none against."""
+    ms = market_state or {}
+    day, imm = ms.get("day") or {}, ms.get("immediate") or {}
+    fam = ((ms.get("fusion") or {}).get("families")) or {}
+
+    def lines(s: float) -> dict[str, int | None]:
+        d = {"BULLISH": 1.0, "BEARISH": -1.0}.get(str(day.get("direction")))
+        out: dict[str, int | None] = {}
+        out["day_trend"] = None if not day else (
+            1 if d == s and day.get("strength") in ("STRONG", "VERY_STRONG") else -1 if d == -s else 0)  # fmt: skip
+        p = {"BUYING": 1.0, "SELLING": -1.0, "BALANCED": 0.0}.get(str(imm.get("pressure")))
+        out["immediate_pressure"] = None if p is None else (1 if p == s else -1 if p == -s else 0)
+        for k, name in (("ORDER_FLOW", "order_flow"), ("OPTIONS", "options")):
+            v = _f((fam.get(k) or {}).get("value"))
+            out[name] = None if v is None else (1 if v * s >= FAMILY_MIN else -1 if v * s <= -FAMILY_MIN else 0)
+        out["specialists"] = None if spec_score is None else (
+            1 if spec_score * s >= SPEC_MIN else -1 if spec_score * s <= -SPEC_MIN else 0)  # fmt: skip
+        return out
+
+    best = None
+    for s in (1.0,) if side == "CE" else (-1.0,) if side == "PE" else (1.0, -1.0):
+        ln = lines(s)
+        agree = sum(1 for v in ln.values() if v == 1)
+        against = sum(1 for v in ln.values() if v == -1)
+        r: dict[str, Any] = {"direction": "UP" if s > 0 else "DOWN", "agree": agree, "against": against,
+             "measured": sum(1 for v in ln.values() if v is not None), "lines": ln,
+             "strong": agree >= STRONG_MIN_AGREE and against == 0}  # fmt: skip
+        if best is None or (bool(r["strong"]), agree - against) > (
+            bool(best["strong"]),
+            best["agree"] - best["against"],
+        ):
+            best = r
+    return best or {"strong": False}
