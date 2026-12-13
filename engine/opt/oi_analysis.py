@@ -1018,10 +1018,15 @@ class OiAnalysis:
                 kind: sum((g.oi or 0) - e.open_oi.get(s, g.oi or 0) for s, g in cur.legs.items() if g.kind == kind)
                 for kind in ("CE", "PE")
             }
+            ce0 = sum(v for s, v in e.open_oi.items() if s in cur.legs and cur.legs[s].kind == "CE")
+            pe0 = sum(v for s, v in e.open_oi.items() if s in cur.legs and cur.legs[s].kind == "PE")
+            pcr_now = None if not ce else pe / ce
+            pcr_open = None if not ce0 else pe0 / ce0
             per[k] = {
                 "ce_oi": ce,
                 "pe_oi": pe,
-                "pcr_oi": None if not ce else round(pe / ce, 3),
+                "pcr_oi": None if pcr_now is None else round(pcr_now, 3),
+                "pcr_change_open": None if pcr_now is None or pcr_open is None else round(pcr_now - pcr_open, 3),
                 "ce_d_oi_open": d_open["CE"],
                 "pe_d_oi_open": d_open["PE"],
                 "snapshots": len(e.snaps),
@@ -1045,9 +1050,11 @@ class OiAnalysis:
                     )
             out["possible_rollover"] = roll or None
             out["note"] = "a near-expiry reduction matched by a next-expiry addition may be rollover, not closure"
-            pa, pb = a["pcr_oi"], b["pcr_oi"]
-            if pa is not None and pb is not None and abs(pa - pb) >= 0.3:
-                out["divergence"] = {"near_pcr": pa, "next_pcr": pb, "expiries": ks[:2]}
+            # divergence = the two expiries' PCR moving in OPPOSITE directions since the open (each ≥ 0.05); their
+            # levels differ by construction and are not a divergence
+            pa, pb = a["pcr_change_open"], b["pcr_change_open"]
+            if pa is not None and pb is not None and pa * pb < 0 and min(abs(pa), abs(pb)) >= 0.05:
+                out["divergence"] = {"near_pcr_change": pa, "next_pcr_change": pb, "expiries": ks[:2]}
         else:
             out["note"] = "only one expiry seen so far this session (the next expiry is polled every Nth cycle)"
         return out

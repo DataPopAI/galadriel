@@ -275,3 +275,19 @@ def test_cached_report_refreshes_age_and_goes_stale_without_recomputing() -> Non
     late = a.report_cached(EXP, T0 + 120 + 300, stored=False)
     assert late["status"] == "STALE"
     assert late["assessment"]["overall"] == "INSUFFICIENT_DATA"
+
+
+def test_cross_expiry_divergence_needs_opposite_pcr_changes_not_different_levels() -> None:
+    a = OiAnalysis(P)
+    nxt = dt.date(2026, 12, 22)
+    near0 = [leg(26000, "CE", 100_000, 100.0), leg(26000, "PE", 100_000, 100.0)]
+    far0 = [leg(26000, "CE", 100_000, 150.0), leg(26000, "PE", 200_000, 150.0)]  # PCR 2.0 vs 1.0: levels differ
+    a.update(chain(near0), 26000.0, None, T0)
+    a.update(chain(far0, expiry=nxt), 26000.0, None, T0 + 30)
+    a.update(chain([leg(26000, "CE", 100_001, 100.0), *near0[1:]]), 26000.0, None, T0 + 60)
+    assert "divergence" not in a.report(EXP, T0 + 60)["cross_expiry"]
+    a.update(chain([leg(26000, "CE", 100_000, 100.0), leg(26000, "PE", 130_000, 100.0)]), 26000.0, None, T0 + 90)
+    a.update(chain([far0[0], leg(26000, "PE", 160_000, 150.0)], expiry=nxt), 26000.0, None, T0 + 120)
+    div = a.report(EXP, T0 + 120)["cross_expiry"]["divergence"]
+    assert div["near_pcr_change"] > 0
+    assert div["next_pcr_change"] < 0

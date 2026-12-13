@@ -1069,3 +1069,16 @@ Report cost ~23 ms at a full day of history (82 legs), recomputed only when a ne
 **Not done yet (stated, not claimed):** outcome storage and calibration of the classifications (§17–§18 of the
 brief) — the recordings keep every raw chain, so outcomes can be computed later without a new pipeline; RVOL against
 comparable time-of-day history (session baseline used meanwhile); a dashboard panel. No trade replay was run.
+
+**Historical check on real data (8 Dec recording, options desk only — no trades, no database writes;
+`tools/opt_replay.py`, now also reporting the module's half-hourly digest):** 6,564 chains, status OK 6,559,
+BUILDING 5 (the first minutes), ERROR 0. The assessment followed the day: 09:30 MIXED; 10:00–11:30 BULLISH
+evidence (call short covering strengthening, put writing accelerating, a possible call squeeze at 10:30; futures
++37 / +39 pts over the window at 11:00 / 11:30); 12:00–14:00 BEARISH evidence after the 11:32 top (call long
+unwinding, call writing strengthening, put short covering, put buying; futures −41 pts at 13:30); 14:30 BULLISH
+on the late bounce; 15:00 MIXED. Event counts over the half-hour samples: possible put writing 9, possible call
+buying 8, possible put buying 7, call short covering 6, call writing 5, put short covering 5, call concentration
+weakening 4, put long unwinding 4, possible call squeeze 1. One rule was corrected on this evidence: divergence 13
+compared the two expiries' PCR **levels** (always different) and fired in most samples; it now needs their PCR
+**changes** since the open to move in opposite directions (each ≥ 0.05). These are descriptions of one day, not a
+validation: the module's predictive value is unmeasured until outcomes are stored (§27.4).
