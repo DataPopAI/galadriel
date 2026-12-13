@@ -14,7 +14,7 @@ the gamma (Fyers has no dealer-positioning data), so this module does not posit 
 2. **Positioning gamma** (a forecast, from the live option chain): net GEX at the reference price under each sign
    convention the Options desk computes (engine/opt/gex.py: dealers long calls / short puts, dealers short both, the
    short-window OI-flow classification, and today's OI added since the previous session classified by its premium
-   move). Each convention is SCORED: every 5 minutes its sign is recorded and, 30 minutes later, compared with the
+   move). Each convention is SCORED: every 30 minutes (non-overlapping windows) its sign is recorded and, 30 minutes later, compared with the
    realised regime over those 30 minutes (VR below the historical lower tercile = +, above the upper tercile = −, in
    between = not scored). Hits / n per convention persist across sessions (history from the chain recordings, then
    every live / paper session). Weight w_c = |2p̂ − 1| only when the Wilson 95 % interval excludes ½ with n ≥
@@ -43,8 +43,10 @@ __all__ = ["GammaCalibration", "combine", "realized", "variance_ratio", "wilson"
 WINDOW = 60  # closed 1-minute bars for the realised statistic
 K = 5
 MIN_BARS = 30
-SAMPLE_EVERY_SEC = 300
 HORIZON_SEC = 1800
+# one scored sample per non-overlapping 30-minute window: overlapping windows (e.g. every 5 min) are not independent
+# observations and would overstate the evidence (a first calibration at 5-minute spacing did exactly that)
+SAMPLE_EVERY_SEC = HORIZON_SEC
 MIN_SCORED = 30
 BAND = 0.2
 WALL_CONVENTION = "DEALER_LONG_CALLS_SHORT_PUTS"
@@ -166,7 +168,7 @@ class GammaCalibration:
         return 1.0 if vr <= float(hist["p33"]) else -1.0 if vr >= float(hist["p67"]) else None
 
     def observe(self, now: dt.datetime, nets: Mapping[str, Any], bars: Sequence[Mapping[str, Any]]) -> None:
-        """Online scoring (live / paper / replay): a sample of every convention's sign every 5 minutes, resolved 30
+        """Online scoring (live / paper / replay): a sample of every convention's sign every 30 minutes (non-overlapping), resolved 30
         minutes later against the realised VR of that window."""
         ts = now.timestamp()
         if self.last_sample is None or ts - self.last_sample >= SAMPLE_EVERY_SEC:

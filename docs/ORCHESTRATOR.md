@@ -834,7 +834,7 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
    - *Positioning gamma* (the chain, live): net GEX at the reference under four conventions — dealers long calls /
      short puts, dealers short both, the short-window OI-flow classification, and new **OI_SESSION_INFERRED** (OI added
      since the previous session per strike, classified by the premium move since the session's first chain). Each is
-     scored every 5 minutes against the realised regime of the next 30 minutes (VR beyond the historical terciles);
+     scored once per non-overlapping 30-minute window against the realised regime of the next 30 minutes (VR beyond the historical terciles);
      history from the recorded chain sessions, then every live / paper session (`live_days`, no double counting).
      Weight |2p̂ − 1| only with n ≥ 30 and the Wilson 95 % interval excluding ½ (orientation by the side it beats);
      otherwise 0. GEX walls / flip are used only when their convention has positive evidence.
