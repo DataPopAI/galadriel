@@ -53,8 +53,12 @@ for day in "$@"; do
 done
 # every other day's old-architecture signals move to the archive too (owner: remove the previous tests)
 install -d -o galadriel -g galadriel "$OUT/superseded"
+# Never a live paper / live session's record (audit 2026-12-14: the sweep would have moved a live day's trades off the
+# chart): only days before live paper trading began (2026-12-14) are swept, and never today.
+today=$(TZ=Asia/Kolkata date +%F)
 find "$LIVE/signals" -maxdepth 1 -name '20*.json' | while read -r f; do
   d=$(basename "$f" .json); case " $* " in *" $d "*) continue;; esac
+  if [[ "$d" > "2026-12-13" || "$d" == "$today" ]]; then continue; fi
   if grep -q '"architecture": "orchestrator"' "$f" || [ "$(cat "$f")" = "[]" ]; then
     mv "$f" "$OUT/superseded/"  # an earlier replay's own output (not the previous architecture's record)
   else
