@@ -1,3 +1,4 @@
+import { OptionsPanel } from "../components/OptionsPanel";
 import type { DeskHealth, Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
 import {
@@ -349,6 +350,12 @@ export function Dashboard({
               <DeskFail frame={frame} desk="indicators" />
               {eod?.session ? (
                 <EodChart key={eod.session.date} eod={eod} />
+              ) : null}
+              {eod?.session ? (
+                <OptionsPanel
+                  key={`opt-${eod.session.date}`}
+                  date={eod.session.date}
+                />
               ) : null}
             </>
           )}

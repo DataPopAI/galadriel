@@ -609,6 +609,51 @@ def api_replays(request: Request) -> Response:
     return JSONResponse({"replays": out}, headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/options/contracts")
+def api_option_contracts(request: Request, date: str = Query(default="")) -> Response:
+    """The option contracts the trading system used on ``date`` (default today): PAPER / LIVE trades, replay and
+    simulation trades, evaluated candidates — with entry / exit / stop / target markers
+    (engine/plumbing/option_chart.py)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.option_chart import contracts  # noqa: PLC0415
+
+    day = date or dt.datetime.now(IST).date().isoformat()
+    try:
+        dt.date.fromisoformat(day)
+    except ValueError:
+        return JSONResponse({"error": "date must be YYYY-MM-DD"}, status_code=400)
+    return JSONResponse(json.loads(json.dumps({"date": day, "contracts": contracts(day)}, default=str)),
+                        headers={"Cache-Control": "no-store"})  # fmt: skip
+
+
+@app.get("/api/options/candles")
+def api_option_candles(request: Request, symbol: str = Query(...), date: str = Query(default="")) -> Response:
+    """One option's 1-minute candles from the Fyers history API (the same candles Fyers' chart draws), cached; the
+    recorded ticks only when Fyers has none (labelled)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.candle_poller import day_candles  # noqa: PLC0415
+    from engine.plumbing.option_chart import candles  # noqa: PLC0415
+    from engine.plumbing.paths import sdk_log_dir  # noqa: PLC0415
+
+    now = dt.datetime.now(IST)
+    day = date or now.date().isoformat()
+    try:
+        dt.date.fromisoformat(day)
+    except ValueError:
+        return JSONResponse({"error": "date must be YYYY-MM-DD"}, status_code=400)
+    rec = TokenStore(token_path(), os.environ.get("DASHBOARD_LOGIN_SECRET", "x" * 32)).load()
+    fetch = None
+    if rec is not None and now < rec.expires_at:
+
+        def fetch(sym: str, d: dt.date) -> Any:
+            return day_candles(rec.app_id, rec.access_token, sym, d, str(sdk_log_dir()))
+
+    return JSONResponse(json.loads(json.dumps(candles(symbol, day, fetch, now), default=str)),
+                        headers={"Cache-Control": "no-store"})  # fmt: skip
+
+
 @app.get("/api/agents")
 def api_agents(request: Request) -> Response:
     """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk
