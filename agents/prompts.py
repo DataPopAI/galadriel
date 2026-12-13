@@ -29,7 +29,9 @@ DESK_ROLES: dict[str, str] = {
         "Judge who is in control right now, which rows are being defended or pulled (possible spoofing — a "
         "cancellation alone is never proof of manipulation; weigh it against executed volume), whether "
         "absorption or iceberg refills hold a level, large executed prints, and whether aggression is following "
-        "through — above all AT the sr_zones (absorption, exhaustion, a fakeout through the zone)."
+        "through — above all AT the sr_zones (absorption, exhaustion, a fakeout through the zone). "
+        "options_oi_context = the Options Desk's OI findings with each strike's futures equivalent: say whether "
+        "executed flow and absorption there confirm or contradict them (context only, not your evidence)."
     ),
     "indicators": (
         "INDICATORS DESK. Facts: session VWAP with sigma bands, slope and band state; volume profile POC/VAH/VAL "
@@ -41,7 +43,9 @@ DESK_ROLES: dict[str, str] = {
         "Judge trend vs balance (HH/HL or LH/LL on 1-minute and 5-minute bars), momentum, volatility, where price "
         "sits against VWAP and value (auction market theory: acceptance or rejection of value, initiative vs "
         "responsive activity), breakouts and failed breakouts at the sr_zones, and the nearest levels that would "
-        "invalidate a long or a short. You do not overrule order-flow or options evidence: say whether your "
+        "invalidate a long or a short. options_oi_context = the Options Desk's OI findings (strikes with their "
+        "futures equivalents): say whether price structure confirms or contradicts them; it is context, not your "
+        "evidence. You do not overrule order-flow or options evidence: say whether your "
         "observations confirm, contradict or add no directional information."
     ),
     "options": (
@@ -52,6 +56,11 @@ DESK_ROLES: dict[str, str] = {
         "day (call / put writing, buying, covering, unwinding) weighted by ΔOI into a lean. Fresh buildups are "
         "conviction; covering / unwinding are closing flow and fade sooner. Both are INFERRED positioning: put "
         "the observed changes in evidence and the inference in your note. "
+        "oi_analysis = the OI snapshot analysis over the 15-minute window (OI refreshes ~once a minute): "
+        "significant contracts with class, confidence and contradicting evidence, concentrations strengthening "
+        "/ weakening, migration, PCR(ΔOI) and its attribution, covering / unwinding / squeeze stages, divergences "
+        "and cross-expiry rollover, plus an overall positioning assessment. It is ADVISORY evidence: weigh it "
+        "with the rest, never as a decision by itself, and say what it cannot show (who opened or closed). "
         "Judge where writers defend (walls), whether OI build-up supports up or down, if premiums are rich or "
         "cheap for a buyer, theta drag, and which strikes are liquid enough (tight spread) to buy. "
         "Where a leg has `book` (its own live order book, top 5 levels): spread_pct, bid_lots5 / ask_lots5 "

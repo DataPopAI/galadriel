@@ -34,6 +34,7 @@ from engine.opt.buildup import futures_buildup
 from engine.opt.chain import parse_chain
 from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
+from engine.opt.oi_analysis import compact as oi_compact
 from engine.opt.vol_history import VolGate, load_vol_history
 from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles, exchange_oi
@@ -967,6 +968,8 @@ class LiveView:
                     "iv_walls": lvl.get("iv_walls"), "writers": o.get("writers"), "oi_walls": o.get("oi_walls"),
                     "straddle_em": o.get("straddle_em"), "filter": o.get("filter"),
                     "quality_flags": o.get("quality_flags"),
+                    # additive (owner 2026-12-14): OI / change-in-OI analysis, advisory (engine/opt/oi_analysis.py)
+                    "oi_analysis": oi_compact(o.get("oi_analysis") or {}),  # digest (~2 KB); full table in the desk
                 },
                 "snapshot_ts": _iso(int(self.chain["ns"])), "spot": ch.spot, "vix": ch.vix,
                 "rows": [{"expiry": None if ch.expiry is None else ch.expiry.isoformat(), "strike": g.strike,

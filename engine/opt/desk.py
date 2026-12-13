@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import logging
 import math
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -22,6 +23,7 @@ from engine.opt.economics import CostSchedule
 from engine.opt.filters import FilterResult, IvEwma, LiquidityParams, OiWindow, SpreadSampler, StaleQuotes, filter_chain
 from engine.opt.gex import GexReading, gex_reading, strikes_from
 from engine.opt.levels import ExternalLevel, LevelTracker, StrikeInfo, level_candidates, proximity, publish
+from engine.opt.oi_analysis import OiAnalysis, params_from
 from engine.opt.reference import BasisMonitor, fp_identity, underlying_ref
 from engine.opt.smile import SmileTracker, fit_smile, rr_bf_25
 from engine.opt.strike import StrikeParams
@@ -38,6 +40,8 @@ from engine.opt.writers import (
 from shared.config.schema import Config
 
 __all__ = ["OptionsDesk"]
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -128,6 +132,9 @@ class OptionsDesk:
         self.gex: GexReading | None = None
         self.snapshot_last: dict[str, Any] = {}
         self.blocked_today = 0
+        # additive OI / change-in-OI analysis (owner 2026-12-14 04:24; engine/opt/oi_analysis.py): its own state,
+        # fed the same chains, published under the one new key ``oi_analysis``; advisory only
+        self.oi_an = OiAnalysis(params_from(self.cfg, self.lot_size, self.oi_unit, self.tick))
 
     # -- ticks --------------------------------------------------------------------------------
 
@@ -260,6 +267,12 @@ class OptionsDesk:
             float(o.GEX_OI_MAX_AGE_SEC),
         )
         self._publish(chain, ref, atm_k, step, fit, now, now_ts)
+        try:  # additive: a failure here never touches the existing snapshot or the desk's state
+            self.oi_an.update(chain, ref, self.fut, now_ts)
+            self.snapshot_last["oi_analysis"] = self.oi_an.report(chain.expiry, now_ts)
+        except Exception:
+            log.exception("OI analysis failed; the existing options snapshot is unaffected")
+            self.snapshot_last["oi_analysis"] = {"status": "ERROR", "advisory": True}
 
     def _writer_walls(
         self, legs: Any, prox: Mapping[float, float], ref: float | None, basis: float | None, now_ts: float

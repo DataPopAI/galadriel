@@ -22,8 +22,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from engine.opt.chain import parse_chain
+from engine.opt.chain import IST, parse_chain
 from engine.opt.desk import OptionsDesk
+from engine.opt.oi_analysis import compact
 from engine.plumbing.recorder import Kind
 from engine.plumbing.replay import merged
 from shared.config import startup
@@ -43,6 +44,9 @@ def run(session: Path, oi_unit: str | None = None) -> dict[str, Any]:
     flags: collections.Counter[str] = collections.Counter()
     pub_counts: list[int] = []
     ivs: list[float] = []
+    oi_samples: dict[str, Any] = {}  # additive: the OI analysis digest at each half hour (engine/opt/oi_analysis.py)
+    oi_events: collections.Counter[str] = collections.Counter()
+    oi_status: collections.Counter[str] = collections.Counter()
     if not (session / "chain.galrec").exists():
         return {"session": session.name, "chain_stream": False, "note": "recorded before chain polling began"}
     for stream, rec in merged(session, ["data", "chain"]):
@@ -69,6 +73,19 @@ def run(session: Path, oi_unit: str | None = None) -> dict[str, Any]:
             pub_counts.append(len(snap.get("levels", {}).get("published", [])))
             if snap.get("iv_atm") is not None:
                 ivs.append(float(snap["iv_atm"]))
+            oa = snap.get("oi_analysis") or {}
+            oi_status[str(oa.get("status"))] += 1
+            hh = dt.datetime.fromtimestamp(ts, IST).strftime("%H:%M")
+            slot = hh[:3] + ("00" if hh[3] < "3" else "30")
+            if oa.get("status") == "OK" and slot not in oi_samples and chain.expiry == desk.identity_expiry:
+                d = compact(oa)
+                oi_samples[slot] = {"overall": (d.get("assessment") or {}).get("overall"),
+                                    "events": [f"{e.get('event')}:{e.get('stage')}" for e in d.get("events") or []],
+                                    "divergences": [x.get("id") for x in d.get("divergences") or []],
+                                    "pcr_oi": (d.get("chain") or {}).get("pcr_oi"),
+                                    "fut_change": d.get("futures_change_window")}  # fmt: skip
+                for e in d.get("events") or []:
+                    oi_events[str(e.get("event"))] += 1
     last = desk.snapshot()
     return {
         "session": session.name,
@@ -81,6 +98,9 @@ def run(session: Path, oi_unit: str | None = None) -> dict[str, Any]:
         "flag_counts": dict(flags.most_common()),
         "last_filter": last.get("filter"),
         "last_levels": last.get("levels"),
+        "oi_analysis_status": dict(oi_status),
+        "oi_analysis_samples": oi_samples,
+        "oi_analysis_event_counts": dict(oi_events),
     }
 
 

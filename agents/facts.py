@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from engine.opt.buildup import chain_buildup
+from engine.opt.oi_analysis import compact as oi_compact
 
 __all__ = ["DESKS", "PRICE_MAX_AGE_SEC", "compact", "desk_facts", "five_min_bars", "leg_quote", "near_atm_quotes"]
 
@@ -223,6 +224,37 @@ def _indicators(v: Mapping[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def oi_context(v: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Additive (owner 2026-12-14): the Options Desk's OI findings as CONTEXT for the Orderbook and Indicators
+    agents — the strikes involved (with their futures equivalents = strike + basis, for execution / absorption
+    confirmation and level checks), events, top concentrations and divergences. Advisory; never a vote."""
+    d = (v.get("options") or {}).get("desk") or {}
+    oa = d.get("oi_analysis") or {}
+    if oa.get("status") in (None, "NO_DATA", "ERROR"):
+        return None
+    basis = _f(d.get("basis"))
+
+    def fut(k: Any) -> float | None:
+        kk = _f(k)
+        return None if kk is None or basis is None else round(kk + basis, 1)
+
+    conc = oa.get("concentration") or {}
+    return {
+        "note": "options positioning context (advisory): confirm or contradict with YOUR data",
+        "overall": (oa.get("assessment") or {}).get("overall"), "status": oa.get("status"),
+        "events": [{"event": e.get("event"), "stage": e.get("stage"),
+                    "strikes": e.get("strikes") or ([e["strike"]] if e.get("strike") is not None else None),
+                    "futures_equiv": [fut(k) for k in (e.get("strikes") or ([e.get("strike")] if e.get("strike")
+                                                                             is not None else []))][:4]}
+                   for e in (oa.get("events") or [])[:6]],
+        "call_concentrations": [{"strike": r.get("strike"), "futures_equiv": fut(r.get("strike")),
+                                 "state": r.get("state")} for r in (conc.get("CE") or [])[:2]],
+        "put_concentrations": [{"strike": r.get("strike"), "futures_equiv": fut(r.get("strike")),
+                                "state": r.get("state")} for r in (conc.get("PE") or [])[:2]],
+        "divergences": [d_.get("scenario") for d_ in oa.get("divergences") or []][:4],
+    }  # fmt: skip
+
+
 def _options(v: Mapping[str, Any], now: dt.datetime | None = None) -> dict[str, Any]:
     o = v.get("options") or {}
     d = o.get("desk") or {}
@@ -239,6 +271,10 @@ def _options(v: Mapping[str, Any], now: dt.datetime | None = None) -> dict[str, 
         # day, and near-ATM option legs on the day — inferred positioning, observed price and OI changes
         "futures_buildup": v.get("fut_buildup"),
         "chain_buildup": chain_buildup(o.get("rows") or [], _f(d.get("atm_strike"))),
+        # additive (owner 2026-12-14 04:24): OI snapshot analysis — ΔOI windows, acceleration, persistence,
+        # concentration / migration, PCR(ΔOI) and attribution, covering / unwinding / squeeze stages, divergences,
+        # cross-expiry rollover; ADVISORY evidence (engine/opt/oi_analysis.py), observed vs inferred labelled
+        "oi_analysis": oi_compact(d.get("oi_analysis") or {}),
     }  # fmt: skip
 
 
@@ -264,9 +300,9 @@ def desk_facts(
     desk: str, view: Mapping[str, Any], now: dt.datetime, memory: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
     if desk == "orderbook":
-        f = _orderbook(view)
+        f = {**_orderbook(view), "options_oi_context": oi_context(view)}
     elif desk == "indicators":
-        f = _indicators(view)
+        f = {**_indicators(view), "options_oi_context": oi_context(view)}
     elif desk == "options":
         f = _options(view, now)
     elif desk == "strategies":
