@@ -23,6 +23,10 @@ run_day() {
     install -d -o galadriel -g galadriel "$sd/agents"
     install -o galadriel -g galadriel -m 644 "$LIVE/agents/gamma_calibration.json" "$sd/agents/gamma_calibration.json"
   fi
+  if [ -f "$LIVE/agents/learned_values.json" ]; then  # the learned day-context factors (a COPY, never written back)
+    install -d -o galadriel -g galadriel "$sd/agents"
+    install -o galadriel -g galadriel -m 644 "$LIVE/agents/learned_values.json" "$sd/agents/learned_values.json"
+  fi
   sudo -u galadriel bash -lc "cd $REPO && set -a && . /etc/galadriel/env && set +a && \
     GALADRIEL_STATE_DIR=$sd GALADRIEL_TELEGRAM_OFF=1 GALADRIEL_HISTORY_SIGNALS_DIR=${HISTORY:-$LIVE/signals} \
     .venv/bin/python -m tools.agents_replay $day $OUT" \

@@ -141,8 +141,13 @@ def vix_of(view: Mapping[str, Any]) -> float | None:
     return _f((view.get("options") or {}).get("vix"))
 
 
-def expected_range(
-    view: Mapping[str, Any], now: dt.datetime, prev_close: float | None, vix_open: float | None, g: float | None = None
+def expected_range(  # noqa: PLR0917
+    view: Mapping[str, Any],
+    now: dt.datetime,
+    prev_close: float | None,
+    vix_open: float | None,
+    g: float | None = None,
+    learned_mult: float = 1.0,
 ) -> dict[str, Any] | None:
     b1 = [b for b in _today_bars(view, now) if not b["forming"]]
     vix = vix_open if vix_open is not None else vix_of(view)
@@ -153,8 +158,10 @@ def expected_range(
     r = op * pct / 100.0
     hi, lo = max(b["h"] for b in b1), min(b["l"] for b in b1)
     k = 1.0 - GAMMA_RANGE_K * (g or 0.0)
-    r_eff = r * max(0.75, min(1.25, k))
+    r_learned = r * learned_mult  # agents/learning.py: realised / expected range, history + every session
+    r_eff = r_learned * max(0.75, min(1.25, k))
     return {"vix": round(vix, 2), "pct": round(pct, 3), "range_pts": round(r, 1), "range_eff_pts": round(r_eff, 1),
+            "learned_multiplier": round(learned_mult, 3), "range_learned_pts": round(r_learned, 1),
             "open": round(op, 2), "high": round(hi, 2), "low": round(lo, 2), "consumed": round((hi - lo) / r, 2),
             "up_to": round(lo + r_eff, 1), "down_to": round(hi - r_eff, 1),
             "gap_pts": None if prev_close is None else round(op - prev_close, 1),
@@ -199,98 +206,50 @@ def gamma_regime(
     return combine(d.get("gamma"), view.get("bars") or [], calib or GammaCalibration(None), ref, range_pts, now)
 
 
-def day_context(
+def day_context(  # noqa: PLR0917
     view: Mapping[str, Any], now: dt.datetime, prev_close: float | None, vix_open: float | None,
-    calib: GammaCalibration | None = None,
+    calib: GammaCalibration | None = None, learned_mult: float = 1.0,
 ) -> dict[str, Any]:  # fmt: skip
-    er0 = expected_range(view, now, prev_close, vix_open)
-    gr = gamma_regime(view, None if er0 is None else er0["range_pts"], calib, now)
-    er = expected_range(view, now, prev_close, vix_open, gr.get("g")) if er0 is not None else None
+    er0 = expected_range(view, now, prev_close, vix_open, None, learned_mult)
+    gr = gamma_regime(view, None if er0 is None else er0["range_learned_pts"], calib, now)
+    er = expected_range(view, now, prev_close, vix_open, gr.get("g"), learned_mult) if er0 is not None else None
     return {"expected_range": er, "opening_gate": opening_gate(view, now), "gamma": gr}
 
 
-def context_size_factor(plan: Mapping[str, Any], ctx: Mapping[str, Any], price: float | None) -> dict[str, Any]:
-    """The sizing multiplier (≤ 1) from the gamma fit and the room left in the expected range, with its parts."""
+def context_size_factor(
+    plan: Mapping[str, Any], ctx: Mapping[str, Any], price: float | None, learned: Mapping[str, float] | None = None
+) -> dict[str, Any]:
+    """The sizing multiplier (≤ 1) from the gamma fit, the room left in the expected range and the opening range, with
+    its parts; ``learned`` = the factors agents/learning.py calibrated from outcomes (defaults otherwise)."""
+    lv = learned or {}
+    fit_k = 1.0 - float(lv.get("gamma_mismatch_floor", 1.0 - GAMMA_FIT_K))
+    room_floor = float(lv.get("range_room_floor", ROOM_FLOOR))
+    or_in, or_against = float(lv.get("or_inside_factor", OR_INSIDE_FACTOR)), float(
+        lv.get("or_against_factor", OR_AGAINST_FACTOR))  # fmt: skip
     side = str(plan.get("side") or "")
     grp = GROUP_OF.get(str(plan.get("archetype") or ""), "OTHER")
     if plan.get("structure") or plan.get("strategy") == "long_straddle":
         grp = "LONG_VOL"
     g = (ctx.get("gamma") or {}).get("g")
-    f_gamma = 1.0
+    f_gamma, mismatch = 1.0, None
     if g is not None and grp in NEEDS:
-        mismatch = NEEDS[grp] * float(g)  # > 0: the regime works against what the strategy needs
-        f_gamma = 1.0 - GAMMA_FIT_K * max(0.0, mismatch)
+        mismatch = max(0.0, NEEDS[grp] * float(g))  # > 0: the regime works against what the strategy needs
+        f_gamma = 1.0 - fit_k * mismatch
     er = ctx.get("expected_range") or {}
     f_room, room = 1.0, None
     t1 = _f((plan.get("management") or {}).get("t1_pts"))
     if er and price is not None and side in ("CE", "PE") and t1 and t1 > 0:
         room = (float(er["up_to"]) - price) if side == "CE" else (price - float(er["down_to"]))
-        f_room = max(ROOM_FLOOR, min(1.0, room / t1)) if room > 0 else ROOM_FLOOR
+        f_room = max(room_floor, min(1.0, room / t1)) if room > 0 else room_floor
     gate = ctx.get("opening_gate") or {}
     st = str(gate.get("state") or "")
     f_or = 1.0
     if st in ("FORMING", "INSIDE"):
-        f_or = OR_INSIDE_FACTOR
+        f_or = or_in
     elif st in ("BROKEN_UP", "BROKEN_DOWN") and side in ("CE", "PE") and grp != "FADE":
-        f_or = 1.0 if (side == "CE") == (st == "BROKEN_UP") else OR_AGAINST_FACTOR
+        f_or = 1.0 if (side == "CE") == (st == "BROKEN_UP") else or_against
     return {"factor": round(f_gamma * f_room * f_or, 3), "gamma_fit": round(f_gamma, 3),
             "range_room": round(f_room, 3), "opening_range": round(f_or, 3),
-            "room_pts": None if room is None else round(room, 1), "group": grp, "g": g}  # fmt: skip
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Inside the opening range (owner 2026-12-14 01:13): "Do not take any trades between the opening range except there is
-# strong data and analysis evidence of breakout either upside or downside."
-# ---------------------------------------------------------------------------------------------------------------
-STRONG_MIN_AGREE = 4  # of the five independent evidence lines below, with none against
-FAMILY_MIN = 0.15  # MRTIE family value (order flow / options) in the trade's direction
-SPEC_MIN = 0.30  # the three specialists' weighted score in the trade's direction
-
-
-def inside_opening_range(gate: Mapping[str, Any], price: float | None) -> bool | None:
-    """True while price sits inside the 09:15–09:30 range (or the range is still forming); None when unknown."""
-    st = str(gate.get("state") or "")
-    if st == "FORMING":
-        return True
-    hi, lo = _f(gate.get("or_high")), _f(gate.get("or_low"))
-    if hi is None or lo is None or price is None:
-        return None
-    return lo <= price <= hi
-
-
-def breakout_evidence(side: str, market_state: Mapping[str, Any] | None, spec_score: float | None) -> dict[str, Any]:
-    """Strong breakout evidence for ``side`` (CE up / PE down / BOTH either way) from five independent lines: the
-    fused day trend (direction + STRONG / VERY_STRONG), the immediate pressure, the order-flow family, the options
-    family (MRTIE) and the specialists' weighted score. Strong = ≥ 4 agreeing and none against."""
-    ms = market_state or {}
-    day, imm = ms.get("day") or {}, ms.get("immediate") or {}
-    fam = ((ms.get("fusion") or {}).get("families")) or {}
-
-    def lines(s: float) -> dict[str, int | None]:
-        d = {"BULLISH": 1.0, "BEARISH": -1.0}.get(str(day.get("direction")))
-        out: dict[str, int | None] = {}
-        out["day_trend"] = None if not day else (
-            1 if d == s and day.get("strength") in ("STRONG", "VERY_STRONG") else -1 if d == -s else 0)  # fmt: skip
-        p = {"BUYING": 1.0, "SELLING": -1.0, "BALANCED": 0.0}.get(str(imm.get("pressure")))
-        out["immediate_pressure"] = None if p is None else (1 if p == s else -1 if p == -s else 0)
-        for k, name in (("ORDER_FLOW", "order_flow"), ("OPTIONS", "options")):
-            v = _f((fam.get(k) or {}).get("value"))
-            out[name] = None if v is None else (1 if v * s >= FAMILY_MIN else -1 if v * s <= -FAMILY_MIN else 0)
-        out["specialists"] = None if spec_score is None else (
-            1 if spec_score * s >= SPEC_MIN else -1 if spec_score * s <= -SPEC_MIN else 0)  # fmt: skip
-        return out
-
-    best = None
-    for s in (1.0,) if side == "CE" else (-1.0,) if side == "PE" else (1.0, -1.0):
-        ln = lines(s)
-        agree = sum(1 for v in ln.values() if v == 1)
-        against = sum(1 for v in ln.values() if v == -1)
-        r: dict[str, Any] = {"direction": "UP" if s > 0 else "DOWN", "agree": agree, "against": against,
-             "measured": sum(1 for v in ln.values() if v is not None), "lines": ln,
-             "strong": agree >= STRONG_MIN_AGREE and against == 0}  # fmt: skip
-        if best is None or (bool(r["strong"]), agree - against) > (
-            bool(best["strong"]),
-            best["agree"] - best["against"],
-        ):
-            best = r
-    return best or {"strong": False}
+            "room_pts": None if room is None else round(room, 1), "group": grp, "g": g,
+            "gamma_mismatch": None if mismatch is None else round(mismatch, 3), "or_state": st or None,
+            "room_ratio": None if room is None or not t1 else round(room / t1, 3)}  # fmt: skip

@@ -818,7 +818,8 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
    5-minute bar beyond the 09:15–09:30 high / low) / NO_OPENING_RANGE_DATA; never blocks; sizes ×0.75 before the break
    and ×0.75 for a directional trade against the break side (fades not penalised); shown to the agents. (00:05–00:55 it
    was a hard block, `OPENING_RANGE_NOT_BROKEN` — withdrawn.)
-   **Inside the range — hard rule since 2026-12-14 01:13** (owner: "Do not take any trades between the opening range
+   **Inside the range — hard rule 2026-12-14 01:13, WITHDRAWN 02:07** (owner: "Remove no trade inside the opening range
+   rule"; the range stays the soft sizing factor above). Record of the withdrawn rule — (owner: "Do not take any trades between the opening range
    except there is strong data and analysis evidence of breakout either upside or downside"): while price is between the
    09:15–09:30 high and low (or the range is still forming) every plan — registry, trend, ORB, straddle — is blocked
    `INSIDE_OPENING_RANGE` unless strong breakout evidence: five independent lines in the trade's direction (MRTIE day
@@ -868,7 +869,9 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
 - *Trail*: the structural trail now follows confirmed 5-MINUTE higher lows (lower highs) − max(0.5 × ATR1, the 5-minute
   buffer), only swings confirmed after entry; a 1-minute swing no longer moves the stop (a 1-minute trail was an ordinary
   exit on 1-minute structure). Never wider than the current stop (unchanged).
-- **ORB win-rate rule (owner 2026-12-14 01:13; `agents/orb_review.py`):** at every session start the closed PAPER trades of
+- **ORB win-rate rule — WITHDRAWN 2026-12-14 02:07** (owner: "Keep and use the ORB strategy in trading system as its
+  winning rate is 48.9%"); `agents/orb_review.py` now only reports the ORB's paper statistics. Record of the withdrawn
+  rule (owner 01:13; `agents/orb_review.py`): at every session start the closed PAPER trades of
   `orb_15m_confirmed` are counted (wins = net P&L > 0, Wilson 95 % interval, net, PF, average win / loss, expectancy,
   every trade listed). Judged from 10 closed trades; win rate < 60 % → the details go out at once (Telegram / dashboard
   "ORB win-rate rule") and the ORB is blocked `RETIRED_BY_WIN_RATE_RULE` from the next session; deleting
@@ -883,3 +886,45 @@ read held by an intact 5-minute structure, hard stop overrides structure, gamma 
 level), tests/unit/test_day_context.py (VIX/19 = owner's 0.8 % → 200 pts example, gamma-scaled range, the gate incl. a wick,
 missing opening bars, gamma regime, size factor), tests/unit/test_agents.py (orchestrator blocks plans before the
 break). 1,188 tests pass. Every constant is a starting value (OPEN_VALUES "Day context").
+
+## 25. Continuous learning and calibration in paper and live trading (owner 2026-12-14 02:01 / 02:07)
+
+Owner: "keep on paper trading and instruct the trading system to keep on learning and improving and calibrating these
+values in paper and live trading for improving and getting better and better every day … Not just starting values but
+values required to trade strategy efficiency and improving its accuracy." The same code runs in PAPER and (when the owner
+authorises it) LIVE: every learner reads outcomes, not the broker.
+
+**The data every learner uses.** The counterfactual ledger (§23): every live candidate of every entry cycle — taken or
+not — simulated forward 1 lot (ask in, bid out, costs), with the decision-time context (desk reports, market state,
+regime, session, the quality verdict and now the day context: opening-range state, strategy group, gamma g and mismatch,
+room ratio, every size factor). Because it includes candidates that were NOT traded, a factor's effect can be measured
+without the factor censoring its own evidence. Plus each session's realised range and the closed PAPER / LIVE trades.
+
+**What learns, every session (one bounded, evidence-gated step at most):**
+
+| Value | Learner | Evidence rule | Bounds / step |
+|---|---|---|---|
+| Opening range not broken (size) | agents/learning.py | Welch z of mean net P&L/lot in vs out of the condition, ≥ 30 each; |z| ≥ 1.645 | 0.5–1.0, ±0.05 |
+| Trade against the opening-range break (size) | same | same | 0.5–1.0, ±0.05 |
+| Gamma mismatch floor (1 − κ) | same | same, mismatch ≥ 0.3 vs not | 0.25–1.0, ±0.05 |
+| Range-room floor (T1 beyond the expected range) | same | same, room/T1 < 1 vs ≥ 1 | 0.25–1.0, ±0.05 |
+| Expected-range multiplier on VIX / 19 | same | realised (H − L) ÷ (open × VIX/19 %): 8-year archive seed (`tools/learn_seed.py`) + every session; shrunk to 1 by n/(n+20) | 0.5–1.5 |
+| Specialist desk weights (orderbook / options / indicators) | same | directional accuracy on closed candidates, shrunk to ½ with 30 pseudo-calls, ≥ 30 calls | prior × 0.5–1.5, renormalised, ±0.03 |
+| Gamma sign conventions | engine/opt/gamma_regime.py | scored every non-overlapping 30-min window live; Wilson 95 % excludes ½, n ≥ 30 | weight |2p̂ − 1| |
+| Strategy EV / statistical veto / size ×0.5–1 | agents/quality.py | hierarchical posterior, out-of-sample split (§23) | refit daily |
+| Strategies agent's weight | agents/quality.py | out-of-sample Brier skill, ≥ 50 forecasts | 0–0.5 |
+| Strategy × regime performance (selection ranking) | agents/perf.py / memory | n ≥ 20 per cell, shrunk n/(n+10) | refit daily |
+| Meta-label P(win) and strategy × regime blocks | engine/strat/learned.py | ≥ 100 labelled trades | refit daily |
+
+Every change is written to `<state>/agents/learned_values.json` (history with z, means and counts), sent as a
+"LEARNED" alert, shown on the dashboard ("Learning"), and copied (never written back) into replays.
+
+**Never learned automatically (owner rules):** risk limits, capital, daily / weekly / monthly loss limits, stop placement
+beyond tightening, trades per day, LIVE permissions. A learned size factor never exceeds 1 (it can only reduce size
+relative to the existing risk limit or restore it).
+
+**Not yet learning (honest; data being collected):** the Structure Engine's thresholds (buffer k, BROKEN / REVERSED
+confirmation levels) and per-strategy targets / time stops need each closed trade's path after the exit to score
+alternative exits; the DTME already journals every exit audit (DTME_AUDIT) and the recordings hold the paths — an
+exit-parameter learner on those is the next step once ≥ 30 closed trades exist.
+

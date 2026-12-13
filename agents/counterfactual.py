@@ -48,6 +48,7 @@ CONTEXT_KEYS = (
     "agents",
     "market_state",
     "decision_id",
+    "day_context",
 )
 
 
@@ -181,7 +182,8 @@ class CounterfactualLedger:
                             "gross": r.get("pnl_gross"), "costs": r.get("costs"), "win": r["pnl"] > 0,
                             "source": "COUNTERFACTUAL", "vetoed_by": r.get("vetoed_by"),
                             "p_win": r.get("agent_p_win"),
-                            "refused": r.get("agent_verdict") == "REFUSED"})  # fmt: skip
+                            "refused": r.get("agent_verdict") == "REFUSED",
+                            "ctx": r.get("day_context"), "agents": r.get("agents")})  # fmt: skip
             return out
 
     def _emit(self, kind: str, r: Mapping[str, Any], now: dt.datetime) -> None:

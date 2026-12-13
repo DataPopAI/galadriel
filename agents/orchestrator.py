@@ -41,10 +41,11 @@ from agents.broker import Broker
 from agents.compat import load_matrix
 from agents.counterfactual import CounterfactualLedger
 from agents.daytype import ROUTER_RULES, bars5, context_from_db, day_type, direction_5m, route, session_vwap
-from agents.decision import SPECIALISTS, MarketBias, decide, specialist_score
+from agents.decision import SPECIALISTS, WEIGHTS, MarketBias, decide, specialist_score
 from agents.desks import DeskAgent
 from agents.direction import direction, live_extras
 from agents.facts import desk_facts
+from agents.learning import FACTORS, Learner
 from agents.memory_ctx import MemoryStore
 from agents.mrtie import MRTIE
 from agents.orb import STRATEGY_ID as ORB_ID
@@ -72,13 +73,7 @@ from engine.plumbing.opportunities import read_signals, taken_trades
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
-from engine.strat.day_context import (
-    breakout_evidence,
-    context_size_factor,
-    day_context,
-    inside_opening_range,
-    vix_of,
-)
+from engine.strat.day_context import context_size_factor, day_context, vix_of
 from engine.strat.dtme import load_config_rows, merge_config
 from engine.strat.inputs import _event_near
 
@@ -106,6 +101,7 @@ def load_selection_config(dsn: str | None) -> dict[str, Any]:
 
 
 log = logging.getLogger("galadriel.agents.orchestrator")
+PRIOR_WEIGHTS = dict(WEIGHTS)  # the decision weights before any learning (agents/learning.py moves from these)
 
 FLAT_REVIEW_SEC = 300.0
 
@@ -149,9 +145,12 @@ class Orchestrator:
         # measured gamma regime: historical VR distribution + per-convention evidence (tools/gamma_calibrate.py, live)
         self.gamma_cal = GammaCalibration(state_dir() / "agents" / "gamma_calibration.json")
         self.gamma_saved: dt.datetime | None = None
-        self.inside_range: dict[str, Any] = {}
-        # ORB win-rate rule (owner 2026-12-14 01:13; agents/orb_review.py): judged at each session start
+        # ORB paper statistics (owner 2026-12-14 02:01: keep the ORB; its tested win rate is 48.9 %) — shown, no rule
         self.orb_review: dict[str, Any] | None = None
+        # continuous calibration of the day-context multipliers and the expected-range correction (agents/learning.py)
+        self.learner = Learner(state_dir() / "agents" / "learned_values.json")
+        self.learn_day: dt.date | None = None
+        self.learn_saved: dt.datetime | None = None
         # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
         self.regime_clf = RegimeClassifier()
         # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
@@ -296,6 +295,7 @@ class Orchestrator:
             # daily context for the router / ORB: daily ATR, previous 5-minute closes, time-of-day volume
             self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
             self.orb_state = {}
+            self._learn(now)
             self.day_ctx, self.vix_open, self.ctx_size = {}, None, None
             self._review_orb(now)
             self._load_selection(now)
@@ -579,17 +579,44 @@ class Orchestrator:
         p0 = next((x for x in plans if x.get("strategy") == top), None) if top else None
         return None if p0 is None else {**p0, "selection_score": order[0][1], "selection_regime": reg}
 
+    def _learn(self, now: dt.datetime) -> None:
+        """Session start: the finished session's realised range joins the range calibration; every day-context
+        factor takes at most one evidence-based step from the counterfactual outcomes of the days before."""
+        try:
+            # the services restart every morning, so the finished session's range is read from the learner's file
+            cur = self.learner.d["range"].get("current") or {}
+            if cur.get("day") and cur["day"] < now.date().isoformat() and cur.get("range_pts"):
+                self.learner.add_range_obs(str(cur["day"]), float(cur["high"]) - float(cur["low"]),
+                                           float(cur["range_pts"]))  # fmt: skip
+                self.learner.d["range"]["current"] = None
+            outs = self.ledger.outcomes()
+            # specialist desk weights from their directional accuracy (applied to the central decision's WEIGHTS)
+            WEIGHTS.update(self.learner.update_desk_weights(outs, PRIOR_WEIGHTS, now.date()))
+            for ch in self.learner.update_factors(outs, now.date()):
+                self.alert(
+                    now,
+                    "LEARNED",
+                    f"{ch['factor']} {ch['from']} → {ch['to']} (z {ch['z']}, mean/lot in "
+                    f"₹{ch['mean_in']} vs out ₹{ch['mean_out']}, n {ch['n_in']}/{ch['n_out']})",
+                )
+            self.learner.save()
+        except Exception:  # learning never stops trading
+            log.exception("learning step failed")
+        self.learn_day = now.date()
+
     def _review_orb(self, now: dt.datetime) -> None:
-        """The ORB's closed PAPER trades (all sessions) against the owner's 60 % win-rate rule."""
+        """The ORB's closed PAPER / LIVE trades (all sessions): statistics for the dashboard and the learning report."""
         try:
             jp = state_dir() / "agents" / "agents_journal.jsonl"
             days = sorted({ln[8:18] for ln in jp.read_text().splitlines() if ln.startswith('{"ts": "')}) if (
                 jp.exists()) else []  # fmt: skip
             trades = [t for d in days for t in taken_trades(d)]
-            self.orb_review = orb_evaluate(state_dir() / "agents" / "orb_review.json", now.date(), ORB_ID, trades,
-                                           lambda msg: self.alert(now, "ORB_WIN_RATE", msg))  # fmt: skip
+            self.orb_review = orb_evaluate(state_dir() / "agents" / "orb_review.json", now.date(), ORB_ID, trades)
         except Exception:  # the review never stops trading; it is retried next session
-            log.exception("ORB win-rate review failed")
+            log.exception("ORB statistics failed")
+
+    def _learned(self) -> dict[str, float]:
+        return {k: self.learner.value(k) for k in FACTORS}
 
     def _ctx_factor(self, dec: Mapping[str, Any], view: Mapping[str, Any]) -> float:
         """Gamma-regime fit × room left in the India VIX expected range (≤ 1; engine/strat/day_context.py)."""
@@ -597,7 +624,8 @@ class Orchestrator:
         if not self.day_ctx:
             self.ctx_size = None
             return 1.0
-        self.ctx_size = {**context_size_factor(p, self.day_ctx, _price(view)), "strategy": p.get("strategy")}
+        self.ctx_size = {**context_size_factor(p, self.day_ctx, _price(view), self._learned()),
+                         "strategy": p.get("strategy")}  # fmt: skip
         return float(self.ctx_size["factor"])
 
     def _ledger_cycle(  # noqa: PLR0917
@@ -638,6 +666,11 @@ class Orchestrator:
                 "market_state": {k: ms.get(k) for k in ("direction", "strength", "health", "score")},
                 "regime": self.regime.get("regime"), "session": session_phase(now.isoformat()),
                 "decision_id": dec.get("decision_id"),
+                # the day context at decision time: what agents/learning.py calibrates the size factors on
+                "day_context": {k: cs.get(k) for k in ("or_state", "group", "g", "gamma_mismatch", "room_ratio",
+                                                       "gamma_fit", "range_room", "opening_range", "factor")}
+                if (cs := context_size_factor(p, self.day_ctx, _price(view), self._learned())) and self.day_ctx
+                else None,
             })  # fmt: skip
             if verdict == "CONFIRMATION_REQUESTED":
                 n = self.confirm_tries.get(key, 0)
@@ -688,7 +721,16 @@ class Orchestrator:
         if not recheck:
             if self.vix_open is None and now.time() >= dt.time(9, 15):
                 self.vix_open = vix_of(view)
-            self.day_ctx = day_context(view, now, self.orb_ctx.get("prev_close"), self.vix_open, self.gamma_cal)
+            self.day_ctx = day_context(view, now, self.orb_ctx.get("prev_close"), self.vix_open, self.gamma_cal,
+                                       self.learner.range_multiplier())  # fmt: skip
+            er = self.day_ctx.get("expected_range") or {}
+            if er.get("range_pts"):  # this session's range so far (closed bars), persisted for tomorrow's calibration
+                self.learner.d["range"]["current"] = {"day": now.date().isoformat(), "high": er["high"],
+                                                      "low": er["low"], "range_pts": er["range_pts"],
+                                                      "asof": now.isoformat(timespec="seconds")}  # fmt: skip
+                if self.learn_saved is None or (now - self.learn_saved).total_seconds() >= 300:
+                    self.learner.save()
+                    self.learn_saved = now
             # online scoring of every gamma sign convention against realised behaviour (persisted across sessions)
             g = (((view.get("options") or {}).get("desk") or {}).get("gamma") or {}).get("net_gex") or {}
             self.gamma_cal.observe(now, g, view.get("bars") or [])
@@ -703,29 +745,10 @@ class Orchestrator:
         if not recheck:
             self.router["orb"] = None if op is None else {k: op.get(k) for k in (
                 "side", "bar_t", "blocked", "orb", "desk_checks", "at_level", "strike", "entry_premium")}  # fmt: skip
-        if op is not None and (self.orb_review or {}).get("verdict") == "REMOVED" and not op.get("blocked"):
-            op = {**op, "blocked": f"RETIRED_BY_WIN_RATE_RULE: {(self.orb_review or {}).get('rule')}"}
         extra = [x for x in (op, tp) if x is not None]
         out = [*plans, *extra]
-        # owner 2026-12-14 01:13: no trade while price is INSIDE the 15-minute opening range unless strong data and
-        # analysis evidence of a breakout (up or down) — five independent evidence lines, ≥ 4 agreeing, none against
-        gate = self.day_ctx.get("opening_gate") or {}
-        inside = inside_opening_range(gate, _price(view))
-        ins: dict[str, Any] = {"inside": inside, "plans": {}}
-        if inside:
-            sc = specialist_score(self.reports) if self.reports else None
-            for p in out:
-                side = str(p.get("side") or "")
-                if side not in ("CE", "PE", "BOTH") and not p.get("structure"):
-                    continue
-                ev = breakout_evidence(side if side in ("CE", "PE") else "BOTH", self.market_state, sc)
-                keys = ("direction", "agree", "against", "measured", "strong", "lines")
-                ins["plans"][str(p.get("strategy"))] = {k: ev.get(k) for k in keys}
-                if not ev.get("strong") and not p.get("blocked"):
-                    p["blocked"] = (f"INSIDE_OPENING_RANGE: no strong breakout evidence ({ev.get('agree')}/5 agree, "
-                                    f"{ev.get('against')} against)")  # fmt: skip
-        if not recheck:
-            self.inside_range = ins
+        # owner 2026-12-14 02:01: the "no trade inside the opening range" rule (01:13) is removed; the opening range
+        # stays a soft sizing / context input (engine/strat/day_context.py)
         return out
 
     def _execute_structure(  # noqa: PLR0917
@@ -1179,10 +1202,9 @@ class Orchestrator:
             "entry_gate": self.gate or None,
             "trend": self.trend or None,
             "router": self.router or None,
-            "day_context": {**self.day_ctx, "size": self.ctx_size, "inside_range": self.inside_range or None}
-            if self.day_ctx
-            else None,
+            "day_context": {**self.day_ctx, "size": self.ctx_size} if self.day_ctx else None,
             "orb_review": self.orb_review,
+            "learning": self.learner.report(),
             "regime": self.regime or None,
             "direction": self.direction or None,
             "selection": self.selection or None,

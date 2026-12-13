@@ -139,6 +139,7 @@ interface Orch {
   trade_quality?: Obj | null;
   day_context?: Obj | null;
   orb_review?: Obj | null;
+  learning?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -553,6 +554,7 @@ export function TradingSystemPanel({
         {o?.trade_quality ? <TradeQuality q={o.trade_quality} /> : null}
         {o?.day_context ? <DayContext c={o.day_context} /> : null}
         {o?.orb_review ? <OrbReview r={o.orb_review} /> : null}
+        {o?.learning ? <Learning l={o.learning} /> : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
           in; START arms trading, STOP halts it and closes every open position
@@ -1204,19 +1206,45 @@ const show = (x: unknown): string =>
     ? String(x)
     : "—";
 
+function Learning({ l }: { l: Obj }) {
+  const f = Object.entries(
+    (l["factors"] as Record<string, Obj> | undefined) ?? {},
+  );
+  const rg = (l["range"] as Obj | undefined) ?? {};
+  const dk = (l["desks"] as Obj | null) ?? null;
+  const w = Object.entries(
+    (dk?.["weights"] as Record<string, number> | undefined) ?? {},
+  );
+  return (
+    <div className="muted">
+      <div>
+        <b>Learning</b> (calibrated every session from paper / live outcomes) ·
+        expected-range multiplier ×{show(rg["multiplier"] ?? 1)} (n{" "}
+        {show(rg["n"] ?? 0)})
+      </div>
+      {f.map(([k, v]) => (
+        <div key={k}>
+          {k}: ×{show(v["value"])} · {show(v.status ?? "—")}
+        </div>
+      ))}
+      {w.length > 0 ? (
+        <div>
+          desk weights: {w.map(([a, x]) => `${a} ${x.toFixed(3)}`).join(" · ")}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function OrbReview({ r }: { r: Obj }) {
   const st = ((r["stats_now"] ?? r["stats"]) as Obj | undefined) ?? {};
   const wr = typeof st["win_rate"] === "number" ? st["win_rate"] : null;
   return (
     <div className="muted">
-      <b>ORB win-rate rule</b> (≥ 60 % after 10 paper trades):{" "}
-      <b>{show(r.verdict)}</b> · {show(st["wins"] ?? 0)}/
-      {show(st["trades"] ?? 0)} won
+      <b>ORB paper statistics</b> (kept by the owner; history 48.9 % wins, PF
+      1.30) · {show(st["wins"] ?? 0)}/{show(st["trades"] ?? 0)} won
       {wr === null ? "" : ` = ${(wr * 100).toFixed(1)} %`} · net ₹
       {show(st["net_pnl"] ?? 0)} · PF {show(st["profit_factor"] ?? "—")}
-      {r["effective_from"]
-        ? ` · removed from ${show(r["effective_from"])}`
-        : ""}
     </div>
   );
 }
@@ -1226,10 +1254,6 @@ function DayContext({ c }: { c: Obj }) {
   const gate = (c["opening_gate"] as Obj | undefined) ?? {};
   const g = (c["gamma"] as Obj | undefined) ?? {};
   const sz = (c["size"] as Obj | null) ?? null;
-  const ins = (c["inside_range"] as Obj | null) ?? null;
-  const insPlans = Object.entries(
-    (ins?.["plans"] as Record<string, Obj> | undefined) ?? {},
-  );
   return (
     <div className="muted">
       <div>
@@ -1240,16 +1264,7 @@ function DayContext({ c }: { c: Obj }) {
       </div>
       <div>
         Opening range: <b>{show(gate.state)}</b> · {show(gate["why"])}
-        {ins?.["inside"] === true
-          ? " · price INSIDE the range: entries need strong breakout evidence (≥ 4 of 5 lines, none against)"
-          : ""}
       </div>
-      {insPlans.map(([sid, e]) => (
-        <div key={sid}>
-          {sid}: breakout {show(e.direction)} {show(e["agree"])}/5 agree,{" "}
-          {show(e["against"])} against → {e["strong"] ? "allowed" : "blocked"}
-        </div>
-      ))}
       <div>
         Gamma regime: <b>{show(g.regime)}</b> g {show(g["g"] ?? "—")} · flip{" "}
         {show(g["flip"] ?? "—")} · walls {show(g["put_wall"] ?? "—")} /{" "}

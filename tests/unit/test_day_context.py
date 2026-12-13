@@ -184,25 +184,3 @@ def test_size_factor_penalises_gamma_mismatch_a_target_beyond_the_range_and_the_
     pe = {"side": "PE", "archetype": "BREAKOUT", "management": {"t1_pts": 30.0}}
     assert context_size_factor(pe, up, 25000.0)["opening_range"] == 0.75
     assert context_size_factor({**rev, "side": "PE"}, up, 25000.0)["opening_range"] == 1.0  # fades not penalised
-
-
-def test_breakout_evidence_needs_four_independent_lines_and_none_against() -> None:
-    from engine.strat.day_context import breakout_evidence, inside_opening_range
-
-    ms = {"day": {"direction": "BULLISH", "strength": "STRONG"}, "immediate": {"pressure": "BUYING"},
-          "fusion": {"families": {"ORDER_FLOW": {"value": 0.4}, "OPTIONS": {"value": 0.3}}}}  # fmt: skip
-    up = breakout_evidence("CE", ms, 0.5)
-    assert up["strong"]
-    assert up["agree"] == 5
-    assert not breakout_evidence("PE", ms, 0.5)["strong"]
-    weak = {**ms, "day": {"direction": "BULLISH", "strength": "MODERATE"}}  # a moderate trend is not strong evidence
-    assert breakout_evidence("CE", weak, 0.0)["agree"] == 3
-    assert not breakout_evidence("CE", weak, 0.0)["strong"]
-    conflict = {**ms, "fusion": {"families": {"ORDER_FLOW": {"value": 0.4}, "OPTIONS": {"value": -0.3}}}}
-    assert not breakout_evidence("CE", conflict, 0.5)["strong"]  # options against: never strong
-    assert breakout_evidence("BOTH", ms, 0.5)["direction"] == "UP"  # a straddle: strong either way
-    gate = {"state": "INSIDE", "or_high": 25010.0, "or_low": 24990.0}
-    assert inside_opening_range(gate, 25000.0) is True
-    assert inside_opening_range(gate, 25011.0) is False
-    assert inside_opening_range({"state": "FORMING"}, None) is True
-    assert inside_opening_range({"state": "NO_OPENING_RANGE_DATA"}, 25000.0) is None
