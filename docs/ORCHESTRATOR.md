@@ -787,6 +787,12 @@ the ledger and earns weight only out of sample.
 Reading: B made 12 trades vs 1 and +₹4,666 vs +₹522, with a far smaller drawdown than the code simulation (₹4,229 vs
 ₹15,108). The expectancy interval includes zero (n 12): not evidence of edge. Thresholds were not tuned on these days.
 
+**Correction 2026-12-13 (trade-price audit, docs/AUDIT_2026-12-12.md):** the agents' fills above were priced on option
+depth books that carried another strike's price (agents/facts.py `leg_quote` now uses a book only when it agrees with
+the socket / chain quote). Re-run on ca95096 with every fill verified at the recorded ask / bid (max gap ₹0.00): B =
+12 trades, 5 won, **+₹4,024**, expectancy +₹335 (−1,154 … +1,825), PF 1.64, max drawdown ₹4,388; not-traded candidates
+5 winners (+₹4,669) / 6 losers (−₹6,397), VOC −₹1,728. The +₹4,666 row is superseded.
+
 ## 24. Day context (India VIX range, 15-minute opening-range gate, gamma regime) and the structure-first exit engine (owner 2026-12-14 00:05)
 
 Owner: "How approximately big move could be for the day is … indicated by India VIX … Divide VIX by 19 where the result
