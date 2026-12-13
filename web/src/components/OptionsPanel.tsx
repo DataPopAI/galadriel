@@ -262,7 +262,12 @@ export function OptionsPanel({ date }: { date: string }): React.JSX.Element {
           }}
         >
           {cur ? (
-            <Chart candles={five} trades={cur.trades} num={num} />
+            <Chart
+              key={cur.symbol}
+              candles={five}
+              trades={cur.trades}
+              num={num}
+            />
           ) : (
             <div style={{ flex: "1 1 0" }} />
           )}
@@ -273,6 +278,20 @@ export function OptionsPanel({ date }: { date: string }): React.JSX.Element {
   );
 }
 
+interface View {
+  i0: number;
+  i1: number;
+  ylo: number | null; // null = auto-fit the visible candles and trade lines
+  yhi: number | null;
+}
+type Drag =
+  | { k: "pan"; x: number; y: number; v: View; lo: number; hi: number }
+  | { k: "yscale"; y: number; lo: number; hi: number }
+  | { k: "xscale"; x: number; v: View };
+
+/** The 5-minute option chart. Navigation as on the futures chart (owner 2026-12-14 05:04): drag in the plot pans
+ * time and price · wheel zooms time around the cursor · wheel over the price axis (or shift + wheel) and dragging
+ * the price axis scale price · dragging the time axis scales time · double-click or ↺ resets. */
 function Chart({
   candles,
   trades,
@@ -283,11 +302,31 @@ function Chart({
   num: (t: Trade) => number;
 }): React.JSX.Element {
   const [ref, size] = useSize();
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const W = size.w;
   const H = size.h;
-  const geo = useMemo(() => {
+  const plotW = Math.max(40, W - PAD_L - PAD_R);
+  const plotH = Math.max(40, H - PAD_T - PAD_B);
+  const n = candles.length;
+  // null = the home view (the whole day, following new candles); any pan / zoom stores the owner's own view
+  const [user, setUser] = useState<View | null>(null);
+  const homeV: View = {
+    i0: -0.5,
+    i1: Math.max(n, 12) - 0.5,
+    ylo: null,
+    yhi: null,
+  };
+  const view = user ?? homeV;
+  const setView = (f: View | ((v: View) => View)): void => {
+    setUser((u) => (typeof f === "function" ? f(u ?? homeV) : f));
+  };
+  const span = view.i1 - view.i0;
+  const vis = candles.filter(
+    (_, i) => i >= Math.floor(view.i0) && i <= Math.ceil(view.i1),
+  );
+  const auto = useMemo(() => {
     const prices: number[] = [];
-    for (const k of candles) prices.push(k.h, k.l);
+    for (const k of vis) prices.push(k.h, k.l);
     for (const t of trades) {
       for (const p of [
         t.entry,
@@ -302,16 +341,113 @@ function Chart({
     const hi = prices.length ? Math.max(...prices) : 1;
     const pad = (hi - lo) * 0.08 || 1;
     return { lo: lo - pad, hi: hi + pad };
-  }, [candles, trades]);
-  const n = Math.max(candles.length, 1);
-  const cw = (W - PAD_L - PAD_R) / n;
-  const y = (p: number): number =>
-    PAD_T + ((geo.hi - p) / (geo.hi - geo.lo)) * (H - PAD_T - PAD_B);
+  }, [vis, trades]);
+  const ylo = view.ylo ?? auto.lo;
+  const yhi = view.yhi ?? auto.hi;
+  const xOf = (i: number): number => PAD_L + ((i - view.i0) / span) * plotW;
+  const iAt = (px: number): number => view.i0 + ((px - PAD_L) / plotW) * span;
+  const y = (p: number): number => PAD_T + ((yhi - p) / (yhi - ylo)) * plotH;
+  const pAt = (py: number): number =>
+    yhi - ((py - PAD_T) / plotH) * (yhi - ylo);
+  const cw = plotW / span;
   const idx = new Map(candles.map((k, i) => [k.t.slice(0, 16), i]));
   const x = (iso: string | null | undefined): number | null => {
     const i = idx.get(bucket(iso));
-    return i === undefined ? null : PAD_L + (i + 0.5) * cw;
+    return i === undefined ? null : xOf(i);
   };
+  const [mouse, setMouse] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<Drag | null>(null);
+
+  const onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const el = svgRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    const k = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+    if (e.shiftKey || px > PAD_L + plotW) {
+      const at = pAt(Math.min(Math.max(py, PAD_T), PAD_T + plotH));
+      setView((v) => ({
+        ...v,
+        yhi: at + (yhi - at) * k,
+        ylo: at - (at - ylo) * k,
+      }));
+      return;
+    }
+    const at = iAt(px);
+    setView((v) => {
+      const s = Math.min(Math.max(6, (v.i1 - v.i0) * k), n + 40);
+      const f = (at - v.i0) / (v.i1 - v.i0);
+      return { ...v, i0: at - f * s, i1: at + (1 - f) * s };
+    });
+  };
+  const wheelRef = useRef(onWheel);
+  useEffect(() => {
+    wheelRef.current = onWheel;
+  });
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const h = (e: WheelEvent): void => {
+      wheelRef.current(e);
+    };
+    el.addEventListener("wheel", h, { passive: false }); // the page never scrolls under the chart
+    return () => {
+      el.removeEventListener("wheel", h);
+    };
+  }, []);
+
+  const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
+    if (e.button !== 0) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (px > PAD_L + plotW)
+      drag.current = { k: "yscale", y: py, lo: ylo, hi: yhi };
+    else if (py > PAD_T + plotH) drag.current = { k: "xscale", x: px, v: view };
+    else drag.current = { k: "pan", x: px, y: py, v: view, lo: ylo, hi: yhi };
+  };
+  const onMove = (e: React.PointerEvent<SVGSVGElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    setMouse({ x: px, y: py });
+    const d = drag.current;
+    if (!d) return;
+    if (d.k === "pan") {
+      const di = (-(px - d.x) / plotW) * (d.v.i1 - d.v.i0);
+      const dy = py - d.y;
+      const dp = (dy / plotH) * (d.hi - d.lo);
+      const keepAuto = d.v.ylo === null && Math.abs(dy) < 4;
+      setView({
+        i0: d.v.i0 + di,
+        i1: d.v.i1 + di,
+        ylo: keepAuto ? null : d.lo + dp,
+        yhi: keepAuto ? null : d.hi + dp,
+      });
+    } else if (d.k === "yscale") {
+      const k = Math.exp((py - d.y) / 150);
+      const mid = (d.lo + d.hi) / 2;
+      setView((v) => ({
+        ...v,
+        ylo: mid - (mid - d.lo) * k,
+        yhi: mid + (d.hi - mid) * k,
+      }));
+    } else {
+      const k = Math.exp(-(px - d.x) / 200);
+      const s = Math.min(Math.max(6, (d.v.i1 - d.v.i0) * k), n + 40);
+      setView((v) => ({ ...v, i0: d.v.i1 - s, i1: d.v.i1 }));
+    }
+  };
+  const onUp = (): void => {
+    drag.current = null;
+  };
+  const reset = (): void => {
+    setUser(null);
+  };
+
   const bubble = (
     key: string,
     cx: number,
@@ -343,23 +479,90 @@ function Chart({
     );
   };
   const ticks = 6;
+  const step = Math.max(1, Math.round(span / Math.max(3, plotW / 70)));
+  const inPlot =
+    mouse !== null &&
+    mouse.x >= PAD_L &&
+    mouse.x <= PAD_L + plotW &&
+    mouse.y >= PAD_T &&
+    mouse.y <= PAD_T + plotH;
+  const hi = inPlot ? Math.round(iAt(mouse.x)) : -1;
+  const hc = hi >= 0 && hi < n ? candles[hi] : undefined;
   return (
-    <div ref={ref} style={{ flex: "1 1 0", minHeight: 0 }}>
-      <svg width={W} height={H} role="img" aria-label="Option 5-minute chart">
+    <div
+      ref={ref}
+      style={{ flex: "1 1 0", minHeight: 0, position: "relative" }}
+    >
+      <button
+        type="button"
+        className="btn"
+        onClick={reset}
+        title="Reset zoom and pan (or double-click the chart)"
+        style={{
+          position: "absolute",
+          right: PAD_R + 4,
+          top: 2,
+          zIndex: 1,
+          padding: "0 6px",
+          fontSize: 12,
+        }}
+      >
+        ↺
+      </button>
+      {hc ? (
+        <div
+          className="muted"
+          style={{
+            position: "absolute",
+            left: PAD_L + 4,
+            top: 0,
+            fontSize: 11,
+            zIndex: 1,
+          }}
+        >
+          {hhmm(hc.t)} O {hc.o.toFixed(2)} H {hc.h.toFixed(2)} L{" "}
+          {hc.l.toFixed(2)} C {hc.c.toFixed(2)}
+          {hc.v !== null ? ` V ${String(hc.v)}` : ""}
+        </div>
+      ) : null}
+      <svg
+        ref={svgRef}
+        width={W}
+        height={H}
+        role="img"
+        aria-label="Option 5-minute chart"
+        style={{
+          touchAction: "none",
+          cursor: "crosshair",
+          userSelect: "none",
+        }}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerLeave={() => {
+          setMouse(null);
+        }}
+        onDoubleClick={reset}
+      >
+        <defs>
+          <clipPath id="opt-plot-clip">
+            <rect x={PAD_L} y={PAD_T} width={plotW} height={plotH} />
+          </clipPath>
+        </defs>
         {Array.from({ length: ticks + 1 }, (_, i) => {
-          const p = geo.lo + ((geo.hi - geo.lo) * i) / ticks;
+          const p = ylo + ((yhi - ylo) * i) / ticks;
           return (
             <g key={i}>
               <line
                 x1={PAD_L}
-                x2={W - PAD_R}
+                x2={PAD_L + plotW}
                 y1={y(p)}
                 y2={y(p)}
                 stroke="currentColor"
                 opacity={0.08}
               />
               <text
-                x={W - PAD_R + 4}
+                x={PAD_L + plotW + 4}
                 y={y(p) + 4}
                 fontSize={10}
                 fill="currentColor"
@@ -370,89 +573,133 @@ function Chart({
             </g>
           );
         })}
-        {candles.map((k, i) => {
-          const cx = PAD_L + (i + 0.5) * cw;
-          const col = k.c >= k.o ? "#16a34a" : "#dc2626";
-          return (
-            <g key={k.t}>
-              <line x1={cx} x2={cx} y1={y(k.h)} y2={y(k.l)} stroke={col} />
-              <rect
-                x={cx - Math.max(cw * 0.35, 0.5)}
-                width={Math.max(cw * 0.7, 1)}
-                y={y(Math.max(k.o, k.c))}
-                height={Math.max(Math.abs(y(k.o) - y(k.c)), 1)}
-                fill={col}
-              />
-              {i % 6 === 0 ? (
-                <text
-                  x={cx}
-                  y={H - 6}
-                  fontSize={10}
-                  fill="currentColor"
-                  opacity={0.6}
-                  textAnchor="middle"
-                >
-                  {hhmm(k.t)}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
-        {trades.map((t, ti) => {
-          const k = String(num(t));
-          const xe = x(t.entry_ts);
-          const exits =
-            t.legs.length > 0
-              ? t.legs.map((l) => ({ ts: l.ts, p: l.exit }))
-              : [{ ts: t.exit_ts, p: t.exit }];
-          return (
-            <g key={ti}>
-              {typeof t.stop === "number" ? (
-                <line
-                  x1={xe ?? PAD_L}
-                  x2={W - PAD_R}
-                  y1={y(t.stop)}
-                  y2={y(t.stop)}
-                  stroke="#dc2626"
-                  strokeDasharray="4 3"
+        <g clipPath="url(#opt-plot-clip)">
+          {candles.map((k, i) => {
+            if (i < view.i0 - 1 || i > view.i1 + 1) return null;
+            const cx = xOf(i);
+            const col = k.c >= k.o ? "#16a34a" : "#dc2626";
+            return (
+              <g key={k.t}>
+                <line x1={cx} x2={cx} y1={y(k.h)} y2={y(k.l)} stroke={col} />
+                <rect
+                  x={cx - Math.max(cw * 0.35, 0.5)}
+                  width={Math.max(cw * 0.7, 1)}
+                  y={y(Math.max(k.o, k.c))}
+                  height={Math.max(Math.abs(y(k.o) - y(k.c)), 1)}
+                  fill={col}
                 />
-              ) : null}
-              {typeof t.target === "number" ? (
-                <line
-                  x1={xe ?? PAD_L}
-                  x2={W - PAD_R}
-                  y1={y(t.target)}
-                  y2={y(t.target)}
-                  stroke="#16a34a"
-                  strokeDasharray="4 3"
-                />
-              ) : null}
-              {xe !== null && typeof t.entry === "number"
-                ? bubble(
-                    "b",
-                    xe,
-                    t.entry,
-                    `B${k} ${t.entry.toFixed(1)}`,
-                    true,
-                    `Trade ${k}: BUY ${rupee(t.entry)} at ${hhmm(t.entry_ts)} (ask) · ${t.strategy ?? ""}`,
-                  )
-                : null}
-              {exits.map((e, ei) => {
-                const xx = x(e.ts);
-                return xx !== null && typeof e.p === "number"
+              </g>
+            );
+          })}
+          {trades.map((t, ti) => {
+            const k = String(num(t));
+            const xe = x(t.entry_ts);
+            const exits =
+              t.legs.length > 0
+                ? t.legs.map((l) => ({ ts: l.ts, p: l.exit }))
+                : [{ ts: t.exit_ts, p: t.exit }];
+            return (
+              <g key={ti}>
+                {typeof t.stop === "number" ? (
+                  <line
+                    x1={xe ?? PAD_L}
+                    x2={PAD_L + plotW}
+                    y1={y(t.stop)}
+                    y2={y(t.stop)}
+                    stroke="#dc2626"
+                    strokeDasharray="4 3"
+                  />
+                ) : null}
+                {typeof t.target === "number" ? (
+                  <line
+                    x1={xe ?? PAD_L}
+                    x2={PAD_L + plotW}
+                    y1={y(t.target)}
+                    y2={y(t.target)}
+                    stroke="#16a34a"
+                    strokeDasharray="4 3"
+                  />
+                ) : null}
+                {xe !== null && typeof t.entry === "number"
                   ? bubble(
-                      `s${String(ei)}`,
-                      xx,
-                      e.p,
-                      `S${k} ${e.p.toFixed(1)}`,
-                      false,
-                      `Trade ${k}: SELL ${rupee(e.p)} at ${hhmm(e.ts)} (bid)`,
+                      "b",
+                      xe,
+                      t.entry,
+                      `B${k} ${t.entry.toFixed(1)}`,
+                      true,
+                      `Trade ${k}: BUY ${rupee(t.entry)} at ${hhmm(t.entry_ts)} (ask) · ${t.strategy ?? ""}`,
                     )
-                  : null;
-              })}
-            </g>
-          );
-        })}
+                  : null}
+                {exits.map((e, ei) => {
+                  const xx = x(e.ts);
+                  return xx !== null && typeof e.p === "number"
+                    ? bubble(
+                        `s${String(ei)}`,
+                        xx,
+                        e.p,
+                        `S${k} ${e.p.toFixed(1)}`,
+                        false,
+                        `Trade ${k}: SELL ${rupee(e.p)} at ${hhmm(e.ts)} (bid)`,
+                      )
+                    : null;
+                })}
+              </g>
+            );
+          })}
+        </g>
+        {candles.map((k, i) =>
+          i % step === 0 && i >= view.i0 && i <= view.i1 ? (
+            <text
+              key={`t${k.t}`}
+              x={xOf(i)}
+              y={H - 6}
+              fontSize={10}
+              fill="currentColor"
+              opacity={0.6}
+              textAnchor="middle"
+            >
+              {hhmm(k.t)}
+            </text>
+          ) : null,
+        )}
+        {inPlot ? (
+          <g pointerEvents="none">
+            <line
+              x1={mouse.x}
+              x2={mouse.x}
+              y1={PAD_T}
+              y2={PAD_T + plotH}
+              stroke="currentColor"
+              opacity={0.3}
+              strokeDasharray="3 3"
+            />
+            <line
+              x1={PAD_L}
+              x2={PAD_L + plotW}
+              y1={mouse.y}
+              y2={mouse.y}
+              stroke="currentColor"
+              opacity={0.3}
+              strokeDasharray="3 3"
+            />
+            <rect
+              x={PAD_L + plotW + 1}
+              y={mouse.y - 8}
+              width={PAD_R - 2}
+              height={16}
+              fill="#334155"
+              rx={3}
+            />
+            <text
+              x={PAD_L + plotW + 4}
+              y={mouse.y + 4}
+              fontSize={10}
+              fill="#fff"
+            >
+              {pAt(mouse.y).toFixed(2)}
+            </text>
+          </g>
+        ) : null}
       </svg>
     </div>
   );
