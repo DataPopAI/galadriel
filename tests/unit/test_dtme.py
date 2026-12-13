@@ -571,3 +571,19 @@ def test_positive_gamma_pin_weakens_confirmation_negative_gamma_beyond_flip_stre
     assert pin["score"] < base
     acc = confirmation(ds, CFG, {"g": -0.8, "flip": 25500.0, "basis": 0.0}, "CE", 25630.0, 200.0)
     assert acc["score"] > base
+
+
+def test_structure_before_the_entry_cannot_end_the_trade() -> None:
+    # replay 32a7e3f, 8 Dec 09:40: a turn entry closed 2 minutes in as REVERSED on swings that predated it
+    v = view(REVERSED)
+    first = dt.datetime.fromisoformat(str(v["bars"][0]["t"]))
+    last = dt.datetime.fromisoformat(str(v["bars"][-1]["t"]))
+    assert structure5("CE", v, {}, CFG, ATR, N1, first)["state"] == "REVERSED"  # LL made during the trade
+    s = structure5("CE", v, {}, CFG, ATR, N1, last)  # entered after the LH + LL had formed
+    assert s["state"] != "REVERSED"
+    assert s.get("prior_structure_against") is True
+    # a break bar that closed before the entry is not a break of this trade
+    b = view(BROKEN)
+    assert structure5("CE", b, {}, CFG, ATR, N1, dt.datetime.fromisoformat(str(b["bars"][0]["t"])))["state"] == "BROKEN"
+    late = structure5("CE", b, {}, CFG, ATR, N1, dt.datetime.fromisoformat(str(b["bars"][-1]["t"])))
+    assert late["state"] not in ("BROKEN", "BREAK_PENDING", "REVERSED")

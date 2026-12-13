@@ -606,7 +606,7 @@ S5_SCORE = {"INTACT": 80.0, "COUNTER_SWING": 30.0, "FADING": -20.0, "BREAK_PENDI
 
 def structure5(  # noqa: PLR0917
     side: str, view: Mapping[str, Any], mgmt: Mapping[str, Any], cfg: Mapping[str, Any], atr: float | None,
-    now: dt.datetime | None = None,
+    now: dt.datetime | None = None, opened: dt.datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """The Structure Engine: is the trade's thesis still structurally valid on CONFIRMED 5-minute swings?
 
@@ -615,7 +615,13 @@ def structure5(  # noqa: PLR0917
     BREAK_PENDING (one 5-minute close below HL − buffer) → EXIT candidate pending; BROKEN (the next close fails to
     reclaim, or the break bar displaced ≥ ``displacement_atr5`` × ATR5) → EXIT candidate; REVERSED (LH + LL) → strong
     EXIT evidence. BUILDING: fewer confirmed 5-minute swings than a judgement needs (the approved stop protects).
-    The 15-minute swings are context only."""
+    The 15-minute swings are context only.
+
+    Only structure that formed while the trade was open can end it (fix 2026-12-14, replay 32a7e3f, 8 Dec 09:40
+    absorption_breakout closed 2 minutes after entry as REVERSED on swings from before the entry): with ``opened``
+    given, a break counts only on 5-minute bars of the entry bucket or later, and REVERSED needs its new extreme in
+    the trade's adverse direction (the lower low for a long) to be a swing at or after the entry bucket. A reversal
+    or turn entry is taken against the prior structure by design; that prior structure is not new evidence."""
     c5 = cfg.get("structure5") or DEFAULTS["structure5"]
     up = 1.0 if side == "CE" else -1.0
     b5 = bars_n(view.get("bars") or [], 5, now)
@@ -648,7 +654,13 @@ def structure5(  # noqa: PLR0917
         d = (prot_sw[-1][1] - prot_sw[-2][1]) * up
         pat.append(("HL" if up > 0 else "LH") if d > 0 else ("LL" if up > 0 else "HH") if d < 0 else "EQ")
     t_prot = prot_sw[-1][0]
-    after = [b for b in b5 if str(b["t"]) > str(t_prot)]
+    t0 = None if opened is None else opened.replace(minute=opened.minute - opened.minute % 5, second=0, microsecond=0)
+
+    def _since(t: Any) -> bool:
+        tt = _ts(t)
+        return t0 is None or (tt is not None and tt >= t0)
+
+    after = [b for b in b5 if str(b["t"]) > str(t_prot) and _since(b["t"])]
     beyond = [i for i, b in enumerate(after) if (b["c"] - level) * up < 0]
     state = "INTACT"
     against_pat = (up > 0 and pat == ["LH", "LL"]) or (up < 0 and pat == ["HL", "HH"])
@@ -674,8 +686,10 @@ def structure5(  # noqa: PLR0917
             state = "FADING"
         elif counter:
             state = "COUNTER_SWING"
-    if against_pat:  # LH + LL (long) established on confirmed swings: the opposite structure is confirmed
+    if against_pat and _since(prot_sw[-1][0]):  # LH + LL (long) confirmed, its new low made during the trade
         state = "REVERSED"
+    elif against_pat:
+        ext["prior_structure_against"] = True  # the pattern predates the entry: context, not an exit
     return {"state": state, "score": S5_SCORE[state], "pattern": "+".join(pat) or None, "protective": round(prot, 2),
             "protective_t": str(t_prot)[11:16], "exit_level": round(level, 2), **ext}  # fmt: skip
 
@@ -815,7 +829,7 @@ def decide(
     # ---- Trade Exit Engine (owner 2026-12-14): the 5-minute Structure Engine is primary, the Confirmation Engine
     # secondary; the hard rules above (flat, loss, approved stop, backstop) stay independent and come first ----
     gain0 = (fut - float(mgmt["entry_fut"])) * up
-    s5 = structure5(side, v, mgmt, cfg, atr, now)
+    s5 = structure5(side, v, mgmt, cfg, atr, now, opened)
     dc_ = day_ctx or {}
     gm = dict(dc_.get("gamma") or {})
     od = (v.get("options") or {}).get("desk") or {}
