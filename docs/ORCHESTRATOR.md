@@ -786,3 +786,67 @@ the ledger and earns weight only out of sample.
 
 Reading: B made 12 trades vs 1 and +₹4,666 vs +₹522, with a far smaller drawdown than the code simulation (₹4,229 vs
 ₹15,108). The expectancy interval includes zero (n 12): not evidence of edge. Thresholds were not tuned on these days.
+
+## 24. Day context (India VIX range, 15-minute opening-range gate, gamma regime) and the structure-first exit engine (owner 2026-12-14 00:05)
+
+Owner: "How approximately big move could be for the day is … indicated by India VIX … Divide VIX by 19 where the result
+will be in % … Integrate this information in trading system for it to plan and trade strategies using all available data
+sources. In this specific case wait for the price/candle to close above or below high and low of the first 15 minutes
+candle and then trade strategies." / "make 5-minute price structure (HH, HL, LH, LL) the primary decision input for HOLD
+versus EXIT, with orderflow, options data and indicators acting as secondary confirmation … a single lower high or lower
+low should not automatically trigger an exit … Keep hard stop-loss, maximum loss and emergency risk rules independent …
+use the 15-minute chart for broader context and the 1-minute/live feed for early warnings" / "confirm that gamma regime is
+playing important part in trading decisions or not. If not then make sure gamma regime plays an important mathematical
+role". Built and deployed 8787e21 (PAPER).
+
+**Gamma before this change: NOT a decision input.** `opt_gamma_regime` was inert (×1, flagged GAMMA_UNVALIDATED,
+engine/strat/guards.py); the GEX walls were excluded from level scoring (v3 = 0) and the gamma-pin regime was advisory —
+because the dealer-sign convention cannot be observed on Fyers (no dealer positioning data).
+
+**Day context** (`engine/strat/day_context.py`, computed every agent cycle in `Orchestrator._plans`, on the dashboard as
+"Day context", in the Strategies agent's payload as `day_context`):
+1. Expected range: R = open × (VIX / 19) % (VIX at the first quote from 09:15); consumed (H − L)/R, projections L + R_eff
+   and H − R_eff, gap vs the previous close. A gap / trend day may exceed it: context and sizing, never a block.
+2. Opening-range gate (an objective, code-checkable hard veto): no entry of any strategy (registry, straddle, trend)
+   until a CLOSED 5-minute bar closes beyond the 09:15–09:30 high or low (`OPENING_RANGE_NOT_BROKEN`). The ORB triggers on
+   that very close. Missing 09:15–09:30 bars → `NO_OPENING_RANGE_DATA`, not applied that day (flagged) rather than
+   blocking the session.
+3. Gamma regime under the configured convention (dealers long calls / short puts — ASSUMED, flagged): g = sign(net GEX) ×
+   |tanh((ref − flip)/(0.5 R))|; POSITIVE ≥ 0.2, NEGATIVE ≤ −0.2, NEAR_FLIP between; UNKNOWN when GEX is null, OI stale or
+   the OI unit unverified. Its mathematical roles now:
+   - **sizing**: f_gamma = 1 − 0.5 × max(0, need × g) (need +1 for breakout / continuation / trend-day / long straddle,
+     −1 for reversal / magnet): a breakout in strong positive gamma trades at ½ size, a fade in strong negative gamma at ½;
+   - **range**: R_eff = R × (1 − 0.25 g), clipped [0.75 R, 1.25 R];
+   - **room sizing**: f_room = clip(room to L + R_eff (CE) or H − R_eff (PE) ÷ T1 distance, 0.5, 1);
+   - **exits**: positive gamma with the wall in the trade's direction within 0.15 R → confirmation −20·g (pin); negative
+     gamma beyond the flip in the trade's direction → +10·|g| (moves extend).
+   The entry multiplier is f_gamma × f_room (≤ 1; never raises size; one lot minimum as before) on top of the regime,
+   selection-allocation and trade-quality multipliers.
+
+**Structure-first exit** (`engine/strat/dtme.py`):
+- *Structure Engine* `structure5`: confirmed 5-minute swings (2 closed 5-minute bars each side, no look-ahead), volatility
+  buffer 0.3 × ATR5 (ATR5 = ATR1 × √5). Long states (mirrored for PE): INTACT (HH + HL) → HOLD; COUNTER_SWING (LH, the
+  protective HL intact) → HOLD / MONITOR; FADING (HL probed ≥ 2 times without a close below) → MONITOR; BREAK_PENDING (one
+  5-minute close below HL − buffer) → MONITOR; BROKEN (the next close fails to reclaim, or the break bar displaced ≥ 1 ATR5)
+  → EXIT candidate; REVERSED (LH + LL confirmed) → strong EXIT evidence; BUILDING (not enough swings) → HOLD (approved stop
+  protects). 15-minute swings give context WITH / AGAINST / MIXED only.
+- *Confirmation Engine* `confirmation`: order flow, delta / CVD, options, indicators, volume profile (the continuation
+  components without structure, renormalised) ± the gamma evidence above.
+- *Trade Exit Engine* (in `decide`, after the unchanged hard rules: hard flat, max-loss emergency, approved stop, premium
+  backstop): REVERSED and C ≤ +25 → CLOSE `STRUCTURE_REVERSED_5M`; BROKEN and (C ≤ −25, or C ≤ 0 with 15-minute context
+  against) → CLOSE `STRUCTURE_BROKEN_5M`; BROKEN otherwise → book half once with ≥ 2 lots (`STRUCTURE_BROKEN_5M_PARTIAL`,
+  stop to breakeven only when in profit), else monitor. The old 1-minute structural invalidation may close only when the
+  5-minute structure is NOT intact (INTACT / COUNTER_SWING / FADING block it); the weakening partial needs FADING or worse.
+  Deterioration stage on the dashboard: CONTINUING / SLOWING / FADING / REVERSAL_DEVELOPING / REVERSED; display blend
+  E = 0.55·S + 0.45·C (decisions follow the hierarchy, not E).
+- *Trail*: the structural trail now follows confirmed 5-MINUTE higher lows (lower highs) − max(0.5 × ATR1, the 5-minute
+  buffer), only swings confirmed after entry; a 1-minute swing no longer moves the stop (a 1-minute trail was an ordinary
+  exit on 1-minute structure). Never wider than the current stop (unchanged).
+- Unchanged by design: the 15-minute ORB keeps its tested HOLD_TO_CLOSE exit (opening-range stop, backstop, hard flat);
+  strategy time stops and targets; the straddle's own management.
+
+Tests: tests/unit/test_dtme.py (states, BREAK_PENDING monitor, BROKEN close / partial, REVERSED close, a 1-minute reversal
+read held by an intact 5-minute structure, hard stop overrides structure, gamma confirmation, 5-minute trail at any index
+level), tests/unit/test_day_context.py (VIX/19 = owner's 0.8 % → 200 pts example, gamma-scaled range, the gate incl. a wick,
+missing opening bars, gamma regime, size factor), tests/unit/test_agents.py (orchestrator blocks plans before the
+break). 1,188 tests pass. Every constant is a starting value (OPEN_VALUES "Day context").
