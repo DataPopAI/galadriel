@@ -63,7 +63,7 @@ from agents.straddle import STRATEGY_ID as STRADDLE_ID
 from agents.straddle import straddle_plan
 from agents.strategist import MemoryAgent, StrategiesAgent
 from agents.supervisor import Supervisor, open_structure
-from agents.trace import Tracer, report_status
+from agents.trace import Tracer, report_status, view_inputs
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
@@ -315,6 +315,9 @@ class Orchestrator:
         snap = make_snapshot(view, now)
         tr = self.tracer
         tr.sample("data_age_ms", None if snap.get("age_sec") is None else float(snap["age_sec"]) * 1000)
+        vin = view_inputs(view, now)  # market event → desks → view → agent (trace stage CYCLE.inputs)
+        tr.sample("ingest_to_view_ms", vin["ingest_to_view_ms"])
+        tr.sample("view_to_agent_ms", vin["view_to_agent_ms"])
         for d, h in health.items():
             if h.get("age_sec") is not None:
                 tr.sample(f"feed_age_ms.{d}", float(h["age_sec"]) * 1000)
@@ -487,7 +490,7 @@ class Orchestrator:
             setup = {**dec["code_setup"], "strategies_agent": dict(setup or {})}
         tr.sample("entry_cycle", (time.perf_counter() - t_cycle) * 1000)
         ms = self.market_state.get("day") or {}
-        tr.event(now, "CYCLE", snap["id"], data_age_sec=snap.get("age_sec"), timing_ms=timing,
+        tr.event(now, "CYCLE", snap["id"], data_age_sec=snap.get("age_sec"), timing_ms=timing, inputs=vin,
                  reports={a: report_status(self.reports.get(a)) for a in SPECIALISTS},
                  strategies={"status": setup.get("status"), "strategy": setup.get("strategy"),
                              "setup_valid": setup.get("setup_valid")},
@@ -852,7 +855,15 @@ class Orchestrator:
                 item = self.queue.get_nowait()
             except queue.Empty:
                 break
-            self._approve_and_execute(item, now, view, armed, t_open, t_close)
+            try:
+                self._approve_and_execute(item, now, view, armed, t_open, t_close)
+            except Exception as exc:  # audit 2026-12-14: a dequeued decision was lost silently on an exception
+                log.exception("decision processing failed; nothing was ordered for it")
+                self.tracer.count("decisions_failed")
+                dec = item.get("decision") or {}
+                why = f"PROCESSING_ERROR: {exc!r}"[:300]
+                sid = (item.get("snapshot") or {}).get("id")
+                self.tracer.event(now, "NOT_SENT", sid, decision_id=dec.get("decision_id"), reason=why)
         self.tracer.counters["decisions_pending"] = self.queue.qsize()
 
     def _approve_and_execute(  # noqa: PLR0917

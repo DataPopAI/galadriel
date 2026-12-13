@@ -4,7 +4,9 @@ the desks, agents, strategy decision, risk approval and simulated order").
 One trace id per analysed market snapshot (``market_snapshot_id``). Every stage of a cycle is timed and every hand-off
 is written as one JSON line to ``<state>/agents/trace/<date>.jsonl``:
 
-    VIEW        the view's market time vs the wall clock (ingestion → agents), each desk's input age
+    CYCLE.inputs the market-data → desk leg (``view_inputs``): each desk's own input time (order book receive, option
+                chain snapshot, strategy evaluation, OI analysis), the newest record, the view's write time, and the
+                ingest → view and view → agent delays — so a decision is traceable back to the market event
     CYCLE       the analysis stages' durations (price state, plans, MRTIE, selection, specialists, Strategies agent,
                 decision), the reports used (desk, snapshot id, status, why rejected), MRTIE and selection results
     DECISION    decision id, side, strategy, consensus — enqueued for risk approval
@@ -31,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-__all__ = ["KEEP", "Tracer", "pct"]
+__all__ = ["KEEP", "Tracer", "pct", "view_inputs"]
 
 log = logging.getLogger("galadriel.trace")
 KEEP = 5000
@@ -134,6 +136,7 @@ class Tracer:
                 "decisions_enqueued": enq,
                 "decisions_processed": done,
                 "decisions_lost": max(0, enq - done - c.get("decisions_pending", 0)),
+                "decisions_failed": c.get("decisions_failed", 0),  # processing raised: traced NOT_SENT, no order
                 "duplicate_orders_blocked": c.get("orders_duplicate", 0),
             },
         }
@@ -149,3 +152,40 @@ def report_status(rep: Mapping[str, Any] | None) -> dict[str, Any]:
         return {"status": "MISSING"}
     return {k: rep.get(k) for k in ("market_snapshot_id", "status", "direction", "confidence", "data_quality",
                                      "timestamp")}  # fmt: skip
+
+
+def _ts(x: Any) -> dt.datetime | None:
+    if x is None:
+        return None
+    if isinstance(x, (int, float)) and x > 1e15:  # nanoseconds
+        return dt.datetime.fromtimestamp(float(x) / 1e9, dt.UTC)
+    try:
+        t = dt.datetime.fromisoformat(str(x))
+    except ValueError:
+        return None
+    return t if t.tzinfo else None
+
+
+def view_inputs(view: Mapping[str, Any] | None, now: dt.datetime) -> dict[str, Any]:
+    """The market-data → desk → view → agent leg of one snapshot (owner 2026-12-14 05:04: every market event
+    traceable through the desks). Times are ISO; ages are milliseconds before ``now`` (None when absent)."""
+    v = view or {}
+    live = v.get("live") or {}
+    opt = v.get("options") or {}
+    pts = {
+        "newest_record": live.get("data_ts"),
+        "view_written": live.get("ts"),
+        "orderbook_received": (v.get("orderbook") or {}).get("ts_receive"),
+        "option_chain": opt.get("snapshot_ts"),
+        "oi_analysis": ((opt.get("desk") or {}).get("oi_analysis") or {}).get("ts"),
+        "strategy_eval": (v.get("strategies") or {}).get("eval_ts"),
+    }
+    out: dict[str, Any] = {}
+    for k, x in pts.items():
+        t = _ts(x)
+        out[k] = None if t is None else t.isoformat(timespec="milliseconds")
+        out[f"{k}_age_ms"] = None if t is None else round((now - t).total_seconds() * 1000)
+    rec, wrote = _ts(pts["newest_record"]), _ts(pts["view_written"])
+    out["ingest_to_view_ms"] = None if rec is None or wrote is None else round((wrote - rec).total_seconds() * 1000)
+    out["view_to_agent_ms"] = None if wrote is None else round((now - wrote).total_seconds() * 1000)
+    return out

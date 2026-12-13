@@ -105,6 +105,10 @@ def test_trace_links_snapshot_decision_approval_and_order(tmp_path: Path) -> Non
     assert o["approval_id"] == r["approval_id"]
     assert o["filled"] > 0
     assert not o["duplicate"]
+    # the market-data → desk → view → agent leg rides on the same trace id (owner 2026-12-14)
+    inp = ev[0]["inputs"]
+    assert {"newest_record", "view_written", "orderbook_received", "option_chain", "ingest_to_view_ms",
+            "view_to_agent_ms"} <= set(inp)  # fmt: skip
     s = rt.orch.tracer.summary()
     assert s["integrity"]["decisions_enqueued"] == s["integrity"]["decisions_processed"] == 1
     assert s["integrity"]["decisions_lost"] == 0
@@ -282,3 +286,42 @@ def test_journal_mode_follows_the_broker_that_fills(tmp_path: Path) -> None:
     assert x is not None
     assert x["trade"]["mode"] == "LIVE"
     assert trades_from([]) == []
+
+
+def test_view_inputs_measures_ingest_and_handoff_delays() -> None:
+    from agents.trace import view_inputs
+
+    now = dt.datetime(2026, 12, 14, 10, 0, 5, tzinfo=IST)
+    v = {"live": {"data_ts": "2026-12-14T10:00:03+05:30", "ts": "2026-12-14T10:00:04+05:30"},
+         "orderbook": {"ts_receive": int(dt.datetime(2026, 12, 14, 10, 0, 2, tzinfo=IST).timestamp() * 1e9)},
+         "options": {"snapshot_ts": "2026-12-14T09:59:59+05:30"}, "strategies": {"eval_ts": None}}  # fmt: skip
+    x = view_inputs(v, now)
+    assert x["ingest_to_view_ms"] == 1000
+    assert x["view_to_agent_ms"] == 1000
+    assert x["orderbook_received_age_ms"] == 3000
+    assert x["option_chain_age_ms"] == 6000
+    assert x["strategy_eval"] is None
+    assert view_inputs(None, now)["view_to_agent_ms"] is None
+
+
+def test_a_decision_that_fails_processing_is_traced_not_lost(tmp_path: Path, monkeypatch: Any) -> None:
+    import json
+
+    from tests.unit.test_agents import runtime
+
+    rt = runtime(tmp_path)
+    o = rt.orch
+    o.tracer.directory = tmp_path / "trace"
+    now = dt.datetime(2026, 12, 14, 10, 0, tzinfo=IST)
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("forced")
+
+    monkeypatch.setattr(o, "_approve_and_execute", boom)
+    for i in range(2):
+        o.queue.put({"decision": {"decision_id": f"D{i}"}, "setup": {}, "snapshot": {"id": "S1"}, "t_enq": None})
+    o.tick(now, None, None, None, True, dt.time(9, 15), dt.time(15, 30))
+    assert o.queue.qsize() == 0  # the second decision was still processed after the first failed
+    assert o.tracer.summary()["integrity"]["decisions_failed"] == 2
+    ev = [json.loads(x) for x in (tmp_path / "trace" / "2026-12-14.jsonl").read_text().splitlines()]
+    assert [e["decision_id"] for e in ev if e["kind"] == "NOT_SENT"] == ["D0", "D1"]
