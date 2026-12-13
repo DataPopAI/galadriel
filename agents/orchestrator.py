@@ -70,6 +70,7 @@ from engine.plumbing.opportunities import read_signals
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
 from engine.strat.arbitration import market_read
+from engine.strat.day_context import context_size_factor, day_context, vix_of
 from engine.strat.dtme import load_config_rows, merge_config
 from engine.strat.inputs import _event_near
 
@@ -124,6 +125,7 @@ class Orchestrator:
         self.approver = RiskApprover(guard)
         self.supervisor = Supervisor(cfg, s, guard, book, broker, store, lot, alert)
         self.supervisor.reports = lambda: self.reports  # evidence for the trade-management engine, never orders
+        self.supervisor.day_ctx = lambda: self.day_ctx  # gamma regime + expected range for the exit engine
         self.gate: dict[str, Any] = {}
         self.trend: dict[str, Any] = {}
         self.trend_entries: list[dt.datetime] = []
@@ -131,6 +133,11 @@ class Orchestrator:
         self.router: dict[str, Any] = {}
         self.orb_ctx: dict[str, Any] = {}
         self.orb_state: dict[str, Any] = {}
+        # day context (engine/strat/day_context.py; owner 2026-12-14): India VIX expected range, the 15-minute
+        # opening-range gate, the gamma regime; the VIX is taken at the session's first quote from 09:15
+        self.day_ctx: dict[str, Any] = {}
+        self.vix_open: float | None = None
+        self.ctx_size: dict[str, Any] | None = None
         # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
         self.regime_clf = RegimeClassifier()
         # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
@@ -275,6 +282,7 @@ class Orchestrator:
             # daily context for the router / ORB: daily ATR, previous 5-minute closes, time-of-day volume
             self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
             self.orb_state = {}
+            self.day_ctx, self.vix_open, self.ctx_size = {}, None, None
             self._load_selection(now)
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
@@ -415,6 +423,8 @@ class Orchestrator:
             "trend_lifecycle": self.lifecycle or None,
             # the unified market state (all desks fused): the trend the strategies must reason from
             "market_state": _ms_brief(self.market_state),
+            # India VIX expected range (VIX / 19 % of the open), the opening-range gate and the gamma regime
+            "day_context": self.day_ctx or None,
         }
         with tr.span("strategies_agent", timing):
             setup = self.strategies.run(now, snap, payload, plans)
@@ -554,6 +564,15 @@ class Orchestrator:
         p0 = next((x for x in plans if x.get("strategy") == top), None) if top else None
         return None if p0 is None else {**p0, "selection_score": order[0][1], "selection_regime": reg}
 
+    def _ctx_factor(self, dec: Mapping[str, Any], view: Mapping[str, Any]) -> float:
+        """Gamma-regime fit × room left in the India VIX expected range (≤ 1; engine/strat/day_context.py)."""
+        p = dec.get("plan") or {}
+        if not self.day_ctx:
+            self.ctx_size = None
+            return 1.0
+        self.ctx_size = {**context_size_factor(p, self.day_ctx, _price(view)), "strategy": p.get("strategy")}
+        return float(self.ctx_size["factor"])
+
     def _ledger_cycle(  # noqa: PLR0917
         self, now: dt.datetime, view: Mapping[str, Any], setup: Mapping[str, Any], live: list[dict[str, Any]],
         quality: Mapping[str, Mapping[str, Any]], dec: dict[str, Any],
@@ -639,6 +658,19 @@ class Orchestrator:
                 p["router"] = "allowed" if ok else why
                 if not ok and not p.get("blocked"):
                     p["blocked"] = f"ROUTER: {why}"
+        if not recheck:
+            if self.vix_open is None and now.time() >= dt.time(9, 15):
+                self.vix_open = vix_of(view)
+            self.day_ctx = day_context(view, now, self.orb_ctx.get("prev_close"), self.vix_open)
+        gate = self.day_ctx.get("opening_gate") or {}
+        if self.day_ctx and not gate.get("open"):
+            # owner 2026-12-14: no strategy trades until a 5-minute candle closes beyond the first 15-minute candle's
+            # high or low (the ORB below triggers on that very close and is unaffected)
+            for p in plans:
+                if not p.get("blocked"):
+                    p["blocked"] = f"OPENING_RANGE_NOT_BROKEN: {gate.get('why')}"
+            if tp is not None and not tp.get("blocked"):
+                tp = {**tp, "blocked": f"OPENING_RANGE_NOT_BROKEN: {gate.get('why')}"}
         ost = copy.deepcopy(self.orb_state) if recheck else self.orb_state
         op = orb_plan(view, self.cfg, now, self.orb_ctx, ost) if self.orb_ctx.get("atr_d") else None
         if op is not None and str(self.s.orb_mode).upper() != "ACTIVE" and not op.get("blocked"):
@@ -678,7 +710,7 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec),
+            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec) * self._ctx_factor(dec, view),
         )
         self.risk = risk
         if risk["verdict"] != "APPROVE" or qce is None or qpe is None:
@@ -788,7 +820,7 @@ class Orchestrator:
             t_close,
             armed and not self.supervisor.error,
             plan_now,
-            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec),
+            regime_size_mult(view) * self._allocation(dec) * _size_factor(dec) * self._ctx_factor(dec, view),
         )
         tr.sample("risk_review", (time.perf_counter() - t_risk) * 1000)
         tr.event(now, "RISK", snap.get("id"), decision_id=dec.get("decision_id"), approval_id=risk.get("approval_id"),
@@ -1100,6 +1132,7 @@ class Orchestrator:
             "entry_gate": self.gate or None,
             "trend": self.trend or None,
             "router": self.router or None,
+            "day_context": {**self.day_ctx, "size": self.ctx_size} if self.day_ctx else None,
             "regime": self.regime or None,
             "direction": self.direction or None,
             "selection": self.selection or None,
@@ -1130,6 +1163,15 @@ class Orchestrator:
             "journal": None if self.store is None else self.store.status(),
             "cycles_today": self.cycles_day,
         }
+
+
+def _price(view: Mapping[str, Any]) -> float | None:
+    ob = view.get("orderbook")
+    v = ob.get("last_price") if isinstance(ob, Mapping) else None
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _size_factor(dec: Mapping[str, Any]) -> float:
@@ -1188,7 +1230,8 @@ def _dtme_view(pos: Mapping[str, Any]) -> dict[str, Any] | None:
     if not ds:
         return None
     return {k: ds.get(k) for k in ("score", "band", "coverage", "quality", "structure", "components", "warnings",
-                                   "breakout_mode", "last_eval")} | {
+                                   "breakout_mode", "last_eval", "structure5", "confirmation",
+                                   "exit_engine")} | {
         "events": list(ds.get("events") or [])[-8:], "last_decision": pos.get("last_decision"),
         "previous_rules": {k: (pos.get("legacy") or {}).get(k) for k in ("exits", "done")},
     }  # fmt: skip

@@ -65,6 +65,17 @@ DEFAULTS: dict[str, Any] = {
     "invalidation_score": -60.0,  # H at or below this (hysteresis-confirmed) can confirm STRUCTURAL_INVALIDATION
     "option_efficiency_min": 0.35,  # premium change / (|delta| × index change) below this = the option lags
     "held_report_every_sec": 300.0,  # a POSITION_HELD event at most this often
+    # owner 2026-12-14: 5-minute price structure is the PRIMARY HOLD / EXIT input (starting design values)
+    "structure5": {
+        "pivot_bars": 2,  # a 5-minute swing is confirmed by 2 closed 5-minute bars on each side
+        "buffer_atr5_k": 0.3,  # volatility buffer = k × ATR(5-min) (ATR5 ≈ ATR1 × √5) beyond the swing
+        "displacement_atr5": 1.0,  # a break bar closing this × ATR5 beyond the swing = accepted at once
+        "hl_tests": 2,  # 5-minute bars probing within the buffer of the protective swing = FADING
+        "ctx15_pivot": 1,  # 15-minute context swings (context only, never an exit on its own)
+        "close_conf_max": 25.0,  # REVERSED closes unless confirmation C is above this
+        "against_conf": -25.0,  # BROKEN closes when C is at or below this (or ≤ 0 with 15-min context against)
+        "primary_weight": 0.55,  # display blend E = w·S + (1 − w)·C (decisions follow the hierarchy, not E)
+    },
 }  # fmt: skip
 
 BANDS = ("STRONG_CONTINUATION", "CONTINUATION", "NEUTRAL", "WEAKENING", "REVERSAL")
@@ -552,6 +563,160 @@ def continuation(  # noqa: PLR0917
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Structure Engine (owner 2026-12-14): 5-minute HH / HL / LH / LL is the primary HOLD / EXIT input
+# ---------------------------------------------------------------------------------------------------------------
+def _ts(x: Any) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(x))
+    except ValueError:
+        return None
+
+
+def bars_n(bars: Sequence[Mapping[str, Any]], minutes: int, now: dt.datetime | None = None) -> list[dict[str, Any]]:
+    """Closed ``minutes``-minute bars from closed 1-minute bars (a bucket is closed once its last minute closed, a
+    later minute exists, or ``now`` is past its end) — no forming bar, no look-ahead."""
+    cb = _closed(bars)
+    out: dict[dt.datetime, dict[str, Any]] = {}
+    last_t = None
+    for b in cb:
+        t = _ts(b["t"])
+        if t is None:
+            continue
+        k = t.replace(minute=t.minute - t.minute % minutes, second=0, microsecond=0)
+        x = out.get(k)
+        if x is None:
+            out[k] = {"t": k.isoformat(), "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "v": b["v"],
+                      "delta": b["delta"], "last": t}  # fmt: skip
+        else:
+            x.update(h=max(x["h"], b["h"]), l=min(x["l"], b["l"]), c=b["c"], v=x["v"] + b["v"], last=t)
+        last_t = t if last_t is None or t > last_t else last_t
+    res = []
+    for k in sorted(out):
+        end = k + dt.timedelta(minutes=minutes)
+        x = out[k]
+        if x["last"] >= end - dt.timedelta(minutes=1) or (last_t is not None and last_t >= end) or (
+                now is not None and now >= end):  # fmt: skip
+            res.append({kk: v for kk, v in x.items() if kk != "last"})
+    return res
+
+
+S5_SCORE = {"INTACT": 80.0, "COUNTER_SWING": 30.0, "FADING": -20.0, "BREAK_PENDING": -40.0, "BROKEN": -70.0,
+            "REVERSED": -100.0}  # fmt: skip
+
+
+def structure5(  # noqa: PLR0917
+    side: str, view: Mapping[str, Any], mgmt: Mapping[str, Any], cfg: Mapping[str, Any], atr: float | None,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """The Structure Engine: is the trade's thesis still structurally valid on CONFIRMED 5-minute swings?
+
+    Long (mirrored for a PE): INTACT (HH + HL) → HOLD; COUNTER_SWING (a lower high, the protective higher low intact)
+    → HOLD / MONITOR; FADING (the protective HL probed ≥ ``hl_tests`` times without a close below) → MONITOR;
+    BREAK_PENDING (one 5-minute close below HL − buffer) → EXIT candidate pending; BROKEN (the next close fails to
+    reclaim, or the break bar displaced ≥ ``displacement_atr5`` × ATR5) → EXIT candidate; REVERSED (LH + LL) → strong
+    EXIT evidence. BUILDING: fewer confirmed 5-minute swings than a judgement needs (the approved stop protects).
+    The 15-minute swings are context only."""
+    c5 = cfg.get("structure5") or DEFAULTS["structure5"]
+    up = 1.0 if side == "CE" else -1.0
+    b5 = bars_n(view.get("bars") or [], 5, now)
+    k = int(c5["pivot_bars"])
+    atr5 = atr * math.sqrt(5) if atr and atr > 0 else None
+    if atr5 is None and len(b5) >= 3:
+        atr5 = sum(b["h"] - b["l"] for b in b5[-6:]) / len(b5[-6:])
+    buf = float(c5["buffer_atr5_k"]) * (atr5 or 0.0)
+    highs, lows = confirmed_swings(b5, k)
+    ext: dict[str, Any] = {"bars5": len(b5), "buffer_pts": round(buf, 2),
+                           "atr5": None if atr5 is None else round(atr5, 2)}  # fmt: skip
+    # 15-minute context: the direction of the last two confirmed 15-minute swing highs and lows
+    b15 = bars_n(view.get("bars") or [], 15, now)
+    h15, l15 = confirmed_swings(b15, int(c5["ctx15_pivot"]))
+    ctx = 0
+    if len(h15) >= 2 and len(l15) >= 2:
+        dh, dl = (h15[-1][1] - h15[-2][1]) * up, (l15[-1][1] - l15[-2][1]) * up
+        ctx = 1 if dh > 0 and dl > 0 else -1 if dh < 0 and dl < 0 else 0
+    ext["ctx15"] = {1: "WITH", -1: "AGAINST", 0: "MIXED"}[ctx]
+    prot_sw, opp_sw = (lows, highs) if up > 0 else (highs, lows)
+    if not prot_sw or len(b5) < 2 * k + 2:
+        return {"state": "BUILDING", "score": None, "pattern": None, "protective": None, **ext}
+    prot = prot_sw[-1][1]
+    level = prot - up * buf
+    pat = []
+    if len(opp_sw) >= 2:  # the swings in the trade's direction (highs for a long)
+        d = (opp_sw[-1][1] - opp_sw[-2][1]) * up
+        pat.append(("HH" if up > 0 else "LL") if d > 0 else ("LH" if up > 0 else "HL") if d < 0 else "EQ")
+    if len(prot_sw) >= 2:
+        d = (prot_sw[-1][1] - prot_sw[-2][1]) * up
+        pat.append(("HL" if up > 0 else "LH") if d > 0 else ("LL" if up > 0 else "HH") if d < 0 else "EQ")
+    t_prot = prot_sw[-1][0]
+    after = [b for b in b5 if str(b["t"]) > str(t_prot)]
+    beyond = [i for i, b in enumerate(after) if (b["c"] - level) * up < 0]
+    state = "INTACT"
+    against_pat = (up > 0 and pat == ["LH", "LL"]) or (up < 0 and pat == ["HL", "HH"])
+    counter = (up > 0 and pat[:1] == ["LH"]) or (up < 0 and pat[:1] == ["HL"])
+    if beyond:
+        i0 = beyond[0]
+        brk = after[i0]
+        disp = (level - brk["c"]) * up
+        reclaimed = any((b["c"] - level) * up >= 0 for b in after[i0 + 1 :])
+        following = after[i0 + 1 :]
+        if reclaimed:
+            state = "INTACT" if not counter else "COUNTER_SWING"
+            ext["reclaimed"] = True
+        elif following or (atr5 and disp >= float(c5["displacement_atr5"]) * atr5):
+            state = "BROKEN"
+        else:
+            state = "BREAK_PENDING"
+        ext["break"] = {"t": str(brk["t"])[11:16], "close": brk["c"], "displacement_pts": round(disp, 2)}
+    if state in ("INTACT", "COUNTER_SWING"):
+        probes = sum(1 for b in after if (b["l"] if up > 0 else b["h"]) * up <= (prot + up * buf) * up)
+        ext["probes"] = probes
+        if probes >= int(c5["hl_tests"]):
+            state = "FADING"
+        elif counter:
+            state = "COUNTER_SWING"
+    if against_pat:  # LH + LL (long) established on confirmed swings: the opposite structure is confirmed
+        state = "REVERSED"
+    return {"state": state, "score": S5_SCORE[state], "pattern": "+".join(pat) or None, "protective": round(prot, 2),
+            "protective_t": str(t_prot)[11:16], "exit_level": round(level, 2), **ext}  # fmt: skip
+
+
+def confirmation(  # noqa: PLR0917
+    ds: Mapping[str, Any], cfg: Mapping[str, Any], gamma: Mapping[str, Any] | None = None, side: str = "CE",
+    fut: float | None = None, range_pts: float | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """The Confirmation Engine: order flow, delta / CVD, options, indicators and volume profile (the continuation
+    components WITHOUT structure, renormalised), plus the gamma regime's pin / acceleration evidence."""
+    w = {k: v for k, v in (cfg.get("weights") or {}).items() if k != "structure"}
+    comps = ds.get("components") or {}
+    num = den = 0.0
+    for k, wt in w.items():
+        sc = (comps.get(k) or {}).get("score")
+        if sc is not None:
+            num += float(wt) * float(sc)
+            den += float(wt)
+    c = num / den if den > 0 else None
+    ev = []
+    gam: Mapping[str, Any] = gamma or {}
+    g = gam.get("g")
+    if c is not None and g is not None and fut is not None and range_pts:
+        up = 1.0 if side == "CE" else -1.0
+        basis = float(gam["basis"]) if isinstance(gam.get("basis"), (int, float)) else 0.0
+        wall = gam.get("call_wall") if up > 0 else gam.get("put_wall")
+        if g >= 0.2 and wall is not None and 0 <= (float(wall) + basis - fut) * up <= PIN_ROOM_R5 * range_pts:
+            c -= 20.0 * float(g)
+            ev.append(f"positive gamma pin: {'call' if up > 0 else 'put'} wall {float(wall):g} within reach")
+        flip = gam.get("flip")
+        if g <= -0.2 and flip is not None and (fut - (float(flip) + basis)) * up > 0:
+            c += 10.0 * abs(float(g))
+            ev.append("negative gamma beyond the flip in the trade's direction: moves extend")
+        c = _clip(c)
+    return {"score": None if c is None else round(c, 1), "coverage": round(den, 2), "evidence": ev}
+
+
+PIN_ROOM_R5 = 0.15  # = engine/strat/day_context.py PIN_ROOM_R
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Structural trailing stop (§6)
 # ---------------------------------------------------------------------------------------------------------------
 def _round_tick(x: float, tick: float, up: float) -> float:
@@ -564,13 +729,17 @@ def structural_trail(  # noqa: PLR0917
     side: str, view: Mapping[str, Any], mgmt: Mapping[str, Any], cfg: Mapping[str, Any],
     atr: float | None, fut: float | None, opened: dt.datetime | None,
 ) -> tuple[float | None, str]:  # fmt: skip
-    """Candidate stop = latest confirmed higher low − k·ATR (long) / lower high + k·ATR (short), only from swings
-    confirmed AFTER entry. Returns (candidate or None, why)."""
+    """Candidate stop = latest confirmed 5-minute higher low − buffer (long) / lower high + buffer (short), only from
+    swings confirmed AFTER entry; buffer = max(k·ATR, the Structure Engine's 5-minute volatility buffer). Owner
+    2026-12-14: the 5-minute structure decides HOLD / EXIT, so a 1-minute swing no longer moves the stop (a 1-minute
+    trail was an ordinary exit on 1-minute structure). Returns (candidate or None, why)."""
     if fut is None or not atr or atr <= 0:
         return None, "no index price / ATR"
     up = 1.0 if side == "CE" else -1.0
-    cb = view.get("bars") or []
-    highs, lows = confirmed_swings(cb, int(cfg["pivot_bars"]))
+    c5 = cfg.get("structure5") or DEFAULTS["structure5"]
+    cb = bars_n(view.get("bars") or [], 5)
+    highs, lows = confirmed_swings(cb, int(c5["pivot_bars"]))
+    buf = max(float(cfg["trail_atr_k"]) * atr, float(c5["buffer_atr5_k"]) * atr * math.sqrt(5))
     sw = lows if up > 0 else highs
     if opened is not None:
         t0 = opened.isoformat(timespec="seconds")[:16]
@@ -579,10 +748,11 @@ def structural_trail(  # noqa: PLR0917
         return None, "no swing confirmed since entry"
     if len(sw) >= 2 and (sw[-1][1] - sw[-2][1]) * up <= 0:
         return None, "latest swing is not a higher low" if up > 0 else "latest swing is not a lower high"
-    cand = sw[-1][1] - up * float(cfg["trail_atr_k"]) * atr
+    cand = sw[-1][1] - up * buf
     if (fut - cand) * up < float(cfg["trail_min_gap_atr"]) * atr:
         return None, "would sit inside the noise band"
-    return _round_tick(cand, float(cfg["tick"]), up), f"confirmed swing {sw[-1][1]:.1f} at {str(sw[-1][0])[11:16]}"
+    return _round_tick(cand, float(cfg["tick"]), up), (
+        f"confirmed 5-min swing {sw[-1][1]:.1f} at {str(sw[-1][0])[11:16]}")  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -615,6 +785,7 @@ def decide(
     bid: float | None, atr: float | None, now: dt.datetime, hard_flat: dt.time, lots: int,
     opened: dt.datetime | None, view: Mapping[str, Any] | None, hard_loss: bool = False,
     time_stop_min: float | None = None, paid_premium: float | None = None, target_premium: float | None = None,
+    day_ctx: Mapping[str, Any] | None = None,
 ) -> Decision:  # fmt: skip
     """One management decision on the CURRENT remaining ``lots``. Mutates ``mgmt`` (stops, flags, best price) and
     ``ds``. Continuous checks (flat / risk / stops) come first with no confirmation delay; the continuation
@@ -641,11 +812,54 @@ def decide(
     band = str(ds.get("band") or "NEUTRAL")
     rank = _RANK[band]
     v = view or {}
+    # ---- Trade Exit Engine (owner 2026-12-14): the 5-minute Structure Engine is primary, the Confirmation Engine
+    # secondary; the hard rules above (flat, loss, approved stop, backstop) stay independent and come first ----
+    gain0 = (fut - float(mgmt["entry_fut"])) * up
+    s5 = structure5(side, v, mgmt, cfg, atr, now)
+    dc_ = day_ctx or {}
+    gm = dict(dc_.get("gamma") or {})
+    od = (v.get("options") or {}).get("desk") or {}
+    ref = _f(od.get("underlying_ref"))
+    gm["basis"] = None if ref is None else fut - ref  # walls / flip are spot strikes; the position is on futures
+    er = dc_.get("expected_range") or {}
+    conf = confirmation(ds, cfg, gm, side, fut, _f(er.get("range_eff_pts")))
+    c5 = cfg.get("structure5") or DEFAULTS["structure5"]
+    st5, cs = s5["state"], conf["score"]
+    w5 = float(c5["primary_weight"])
+    blend = None if s5["score"] is None or cs is None else round(w5 * s5["score"] + (1 - w5) * cs, 1)
+    stage = ("REVERSED" if st5 == "REVERSED" else "REVERSAL_DEVELOPING" if st5 in ("BROKEN", "BREAK_PENDING") else
+             "FADING" if st5 == "FADING" else "SLOWING" if cs is not None and cs < 0 else
+             "CONTINUING" if st5 in ("INTACT", "COUNTER_SWING") else "BUILDING")  # fmt: skip
+    verdict = {"INTACT": "HOLD", "COUNTER_SWING": "HOLD_MONITOR", "FADING": "MONITOR", "BREAK_PENDING": "MONITOR",
+               "BROKEN": "EXIT_CANDIDATE", "REVERSED": "EXIT", "BUILDING": "HOLD"}[st5]  # fmt: skip
+    ds["structure5"], ds["confirmation"] = s5, conf
+    ds["exit_engine"] = {"structure_state": st5, "stage": stage, "confirmation": cs, "blend": blend,
+                         "verdict": verdict, "ctx15": s5.get("ctx15"), "gamma": gm.get("regime")}  # fmt: skip
+    if st5 == "REVERSED" and (cs is None or cs <= float(c5["close_conf_max"])):
+        return Decision("CLOSE", "STRUCTURE_REVERSED_5M", lots=lots,
+                        triggered=("STRUCTURE_5M_REVERSED", f"pattern {s5.get('pattern')}", f"C={cs}"))  # fmt: skip
+    if st5 == "BROKEN":
+        ctx_against = s5.get("ctx15") == "AGAINST"
+        if cs is not None and (cs <= float(c5["against_conf"]) or (ctx_against and cs <= 0)):
+            return Decision("CLOSE", "STRUCTURE_BROKEN_5M", lots=lots,
+                            triggered=("STRUCTURE_5M_BROKEN", f"beyond {s5.get('exit_level')}", f"C={cs}",
+                                       f"15m {s5.get('ctx15')}"))  # fmt: skip
+        if lots >= 2 and not ds.get("partial5_done"):
+            ds["partial5_done"] = True
+            n = _partial_lots(lots, float(cfg["partial_frac"]))
+            if n > 0:
+                if gain0 > 0:
+                    _breakeven(mgmt)
+                return Decision("PARTIAL_EXIT", "STRUCTURE_BROKEN_5M_PARTIAL", float(mgmt["stop_fut"]), lots=n,
+                                triggered=("STRUCTURE_5M_BROKEN", f"C={cs} not confirming"))  # fmt: skip
+    # the 1-minute structural invalidation is an early warning: it may close only when the 5-minute structure is not
+    # intact (owner: the 1-minute feed must not trigger an ordinary exit against intact 5-minute structure)
+    struct_ok = st5 in ("INTACT", "COUNTER_SWING", "FADING")
     # structural invalidation: price closed beyond the protective swing AND the hysteresis band says REVERSAL AND
     # executed flow and delta are both against — never the score alone, never one agent (§7)
     comps = ds.get("components") or {}
     of, dc = (comps.get("orderflow") or {}).get("score"), (comps.get("delta_cvd") or {}).get("score")
-    if (ds.get("structure") == "REVERSING" and band == "REVERSAL" and ds.get("quality") != "LOW"
+    if (not struct_ok and ds.get("structure") == "REVERSING" and band == "REVERSAL" and ds.get("quality") != "LOW"
             and (ds.get("score") or 0) <= float(cfg["invalidation_score"])
             and of is not None and of <= -25 and dc is not None and dc <= -25):  # fmt: skip
         return Decision("CLOSE", "STRUCTURAL_INVALIDATION", lots=lots,
@@ -672,6 +886,7 @@ def decide(
         return Decision("CLOSE", "TARGET2", lots=lots, triggered=("OBJECTIVE_T2", band))
     # deterioration without a confirmed reversal: book once (in profit, ≥ 2 lots, strategy allows partials)
     if (cfg.get("weak_partial") and band == "WEAKENING" and not ds.get("weak_partial_done") and lots >= 2
+            and st5 not in ("INTACT", "COUNTER_SWING")
             and gain >= risk and (fut - float(mgmt["entry_fut"])) * up > 0):  # fmt: skip
         ds["weak_partial_done"] = True
         n = _partial_lots(lots, float(cfg["partial_frac"]))

@@ -137,6 +137,7 @@ interface Orch {
   trend_lifecycle?: Obj | null;
   market_state?: Obj | null;
   trade_quality?: Obj | null;
+  day_context?: Obj | null;
   entry_gate?: Obj | null;
   supervisor_error: string | null;
   journal: Obj | null;
@@ -301,8 +302,19 @@ function DtmeBlock({ d }: { d: Obj }): React.JSX.Element {
   const comps = (d.components ?? {}) as Record<string, Obj>;
   const evs = (Array.isArray(d.events) ? d.events : []) as Obj[];
   const score = typeof d.score === "number" ? d.score : null;
+  const ee = (d["exit_engine"] ?? null) as Obj | null;
+  const s5 = (d["structure5"] ?? {}) as Obj;
   return (
     <div className="sys-dtme">
+      {ee ? (
+        <div>
+          5-min structure <b>{s(ee["structure_state"])}</b>
+          {s5["pattern"] ? ` (${s(s5["pattern"])})` : ""} · exit level{" "}
+          {s(s5["exit_level"])} · stage <b>{s(ee["stage"])}</b> · verdict{" "}
+          <b>{s(ee.verdict)}</b> · confirmation {s(ee["confirmation"])} · 15-min{" "}
+          {s(ee["ctx15"])} · gamma {s(ee["gamma"])}
+        </div>
+      ) : null}
       <div>
         Continuation{" "}
         <b
@@ -538,6 +550,7 @@ export function TradingSystemPanel({
           />
         ) : null}
         {o?.trade_quality ? <TradeQuality q={o.trade_quality} /> : null}
+        {o?.day_context ? <DayContext c={o.day_context} /> : null}
         <div className="muted">
           Data, charts and the code&apos;s analysis run whenever Fyers is signed
           in; START arms trading, STOP halts it and closes every open position
@@ -1188,6 +1201,35 @@ const show = (x: unknown): string =>
   typeof x === "number" || typeof x === "string" || typeof x === "boolean"
     ? String(x)
     : "—";
+
+function DayContext({ c }: { c: Obj }) {
+  const er = (c["expected_range"] as Obj | null) ?? null;
+  const gate = (c["opening_gate"] as Obj | undefined) ?? {};
+  const g = (c["gamma"] as Obj | undefined) ?? {};
+  const sz = (c["size"] as Obj | null) ?? null;
+  return (
+    <div className="muted">
+      <div>
+        <b>Day context</b> ·{" "}
+        {er
+          ? `India VIX ${show(er["vix"])} ÷ 19 = ${show(er["pct"])} % → expected range ${show(er["range_pts"])} pts (effective ${show(er["range_eff_pts"])}) · used ${show(er["consumed"])} · up to ${show(er["up_to"])} / down to ${show(er["down_to"])} · gap ${show(er["gap_pts"] ?? "—")}`
+          : "expected range: no VIX / bars yet"}
+      </div>
+      <div>
+        Opening range: <b>{show(gate.state)}</b> · {show(gate["why"])}
+      </div>
+      <div>
+        Gamma regime: <b>{show(g.regime)}</b> g {show(g["g"] ?? "—")} · flip{" "}
+        {show(g["flip"] ?? "—")} · walls {show(g["put_wall"] ?? "—")} /{" "}
+        {show(g["call_wall"] ?? "—")} ·{" "}
+        {list(g["flags"]).join(", ") || "validated"}
+        {sz
+          ? ` · last entry size ×${show(sz["factor"])} (gamma fit ×${show(sz["gamma_fit"])}, range room ×${show(sz["range_room"])})`
+          : ""}
+      </div>
+    </div>
+  );
+}
 
 function TradeQuality({ q }: { q: Obj }) {
   const last = (q["last"] as Obj | undefined) ?? {};

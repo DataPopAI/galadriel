@@ -70,6 +70,7 @@ class Supervisor:
         self.exit_attempts = 0
         self.dtme_cfg = merge_config(None)  # galadriel.dtme_config rows overlay these (Orchestrator)
         self.reports: Callable[[], Mapping[str, Mapping[str, Any]]] = dict  # the specialists' current reports
+        self.day_ctx: Callable[[], Mapping[str, Any]] = dict  # gamma regime + India VIX expected range
         self.lock = threading.RLock()
 
     # -- entry ---------------------------------------------------------------------------------------
@@ -238,7 +239,7 @@ class Supervisor:
         dec = dtme_decide(
             dm, ds, cfg, side=str(pos["side"]), fut=fut, bid=bid, atr=atr, now=now, hard_flat=hard_flat,
             lots=int(pos["lots"]), opened=opened, view=view, hard_loss=hard, time_stop_min=pos.get("time_stop_min"),
-            paid_premium=pos.get("paid_premium"), target_premium=pos.get("target"),
+            paid_premium=pos.get("paid_premium"), target_premium=pos.get("target"), day_ctx=self.day_ctx(),
         )  # fmt: skip
         if dec.rejected_stop is not None:
             self._event(pos, "STOP_MODIFICATION_REJECTED", dec, now, {"proposed": dec.rejected_stop,

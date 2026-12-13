@@ -15,12 +15,15 @@ from agents.broker import Order
 from engine.plumbing.clock import IST
 from engine.strat.dtme import (
     DEFAULTS,
+    bars_n,
+    confirmation,
     confirmed_swings,
     continuation,
     decide,
     merge_config,
     new_dtme_state,
     structural_trail,
+    structure5,
 )
 from engine.strat.position_rules import new_position_state
 
@@ -48,6 +51,22 @@ def bars(
 UP = [25500, 25506, 25512, 25518, 25524, 25520, 25515, 25512, 25516, 25522, 25530, 25536, 25531, 25527, 25524,
       25529, 25536, 25544, 25552, 25560]  # fmt: skip
 DOWN = [2 * 25530 - x for x in UP]
+
+
+def _blocks(pairs: list[tuple[float, float]]) -> list[float]:
+    """1-minute closes: each (open, close) pair is one 5-minute bar of five evenly spaced 1-minute closes."""
+    out: list[float] = []
+    for o, c in pairs:
+        out += [round(o + (c - o) * (i + 1) / 5, 2) for i in range(5)]
+    return out
+
+
+# owner 2026-12-14 (5-minute structure decides HOLD / EXIT): an uptrend whose 5-minute swing lows are confirmed by two
+# 5-minute bars each side — a swing low 25,523 (b2), then a higher low 25,543 (b6), then continuation
+# (the 4 trailing minutes align the blocks on the 5-minute clock: ``bars`` ends the path 2 minutes before NOW)
+UP5 = [*_blocks([(25550, 25540), (25540, 25545), (25545, 25525), (25525, 25550), (25550, 25575), (25575, 25590),
+                 (25590, 25545), (25545, 25580), (25580, 25610)]), 25612.0, 25615.0, 25618.0, 25620.0]  # fmt: skip
+UP5_HL = 25543.0
 
 
 def view(path: list[float], *, fi: float = 0.6, buy_x: float = 900, sell_x: float = 200, i5: float = 0.2,
@@ -85,12 +104,13 @@ def mgmt(
 
 
 def run(side: str, v: dict[str, Any], m: dict[str, Any], ds: dict[str, Any], *, lots: int = 4, n: int = 1,
-        reports: dict[str, Any] | None = None, now: dt.datetime = NOW, bid: float = 120.0, **kw: Any) -> Any:  # fmt: skip
+        reports: dict[str, Any] | None = None, now: dt.datetime = NOW, bid: float = 120.0,
+        opened: dt.datetime | None = None, **kw: Any) -> Any:  # fmt: skip
     fut = float(v["live"]["price"])
     for _ in range(n):
         continuation(side, v, m, ds, CFG, now, ATR, reports, bid, fut, 0.5)
     return decide(m, ds, CFG, side=side, fut=fut, bid=bid, atr=ATR, now=now, hard_flat=HF, lots=lots,
-                  opened=now - dt.timedelta(minutes=30), view=v, **kw)  # fmt: skip
+                  opened=opened or now - dt.timedelta(minutes=30), view=v, **kw)  # fmt: skip
 
 
 def rep(
@@ -201,32 +221,41 @@ def test_7_objective_with_strong_continuation_books_part_and_keeps_the_runner() 
     assert d2.kind != "CLOSE"
 
 
+def _buf(atr: float) -> float:
+    return max(0.5 * atr, 0.3 * atr * 5**0.5)  # max(trail k × ATR, the 5-minute structure buffer)
+
+
 def test_8_new_confirmed_higher_low_trails_the_stop() -> None:
-    v = view(UP)
-    m = mgmt(entry=25500.0, stop=25470.0, t1=100.0)
+    # owner 2026-12-14: the trail follows CONFIRMED 5-MINUTE higher lows (a 1-minute swing no longer moves the stop)
+    v = view(UP5)
+    m = mgmt(entry=25540.0, stop=25470.0, t1=200.0)
     m["be_done"], m["stop_fut"] = True, 25502.0
-    opened = NOW - dt.timedelta(minutes=30)
-    cand, why = structural_trail("CE", v, m, CFG, ATR, 25560.0, opened)
+    opened = NOW - dt.timedelta(minutes=33)
+    cand, why = structural_trail("CE", v, m, CFG, ATR, 25610.0, opened)
     assert cand is not None
-    assert "confirmed swing" in why
-    _, lows = confirmed_swings(v["bars"], 3)
-    assert cand == round(lows[-1][1] - 0.5 * ATR, 2)  # the latest higher low − k × ATR, on the tick
-    ds = new_dtme_state(25500.0, v, 100.0)
-    d = run("CE", v, m, ds)
+    assert "confirmed 5-min swing" in why
+    _, lows = confirmed_swings(bars_n(v["bars"], 5), 2)
+    assert lows[-1][1] == UP5_HL
+    assert abs(cand - (UP5_HL - _buf(ATR))) <= 0.05  # the latest 5-minute higher low − buffer, on the tick
+    assert cand <= UP5_HL - _buf(ATR)  # rounded away from price
+    # a 1-minute-only uptrend (no confirmed 5-minute swing) does not move the stop
+    assert structural_trail("CE", view(UP), m, CFG, ATR, 25560.0, opened)[0] is None
+    ds = new_dtme_state(25540.0, v, 100.0)
+    d = run("CE", v, m, ds, opened=opened)
     assert d.kind == "PROTECT"
     assert d.reason.startswith("STRUCTURAL_TRAIL")
     assert m["stop_fut"] == cand
 
 
 def test_9_a_wider_trail_proposal_is_rejected() -> None:
-    v = view(UP)
-    m = mgmt(entry=25500.0, stop=25470.0, t1=100.0)
-    m["be_done"], m["stop_fut"] = True, 25540.0  # already tighter than the swing − buffer
-    ds = new_dtme_state(25500.0, v, 100.0)
-    d = run("CE", v, m, ds)
+    v = view(UP5)
+    m = mgmt(entry=25540.0, stop=25470.0, t1=200.0)
+    m["be_done"], m["stop_fut"] = True, 25560.0  # already tighter than the 5-minute swing − buffer
+    ds = new_dtme_state(25540.0, v, 100.0)
+    d = run("CE", v, m, ds, opened=NOW - dt.timedelta(minutes=33))
     assert d.rejected_stop is not None
-    assert d.rejected_stop < 25540.0
-    assert m["stop_fut"] == 25540.0
+    assert d.rejected_stop < 25560.0
+    assert m["stop_fut"] == 25560.0
     assert ds["rejected_stops"] == 1
 
 
@@ -429,10 +458,116 @@ def test_decisions_are_the_same_at_any_index_level_and_volatility(base: float, k
                 opened=opened, view=bv)  # fmt: skip
     assert bd.kind == "CLOSE"
     assert bd.reason == "STRUCTURAL_INVALIDATION"
-    # 3. the structural trail sits at the latest higher low − 0.5 ATR, whatever the level
-    tm = new_position_state("CE", p(25500), p(25470), 100 * k, None, 4, "sweep_reversal", 2 * k, 40.0)
-    tm["be_done"], tm["stop_fut"] = True, p(25502)
-    cand, _ = structural_trail("CE", v, tm, CFG, atr, v["live"]["price"], opened)
-    _, lows = confirmed_swings(v["bars"], 3)
+    # 3. the structural trail sits at the latest 5-minute higher low − buffer, whatever the level
+    v5 = relocate(view(UP5), base, k)
+    tm = new_position_state("CE", p(25540), p(25470), 200 * k, None, 4, "sweep_reversal", 2 * k, 40.0)
+    tm["be_done"], tm["stop_fut"] = True, p(25542)
+    cand, _ = structural_trail("CE", v5, tm, CFG, atr, v5["live"]["price"], NOW - dt.timedelta(minutes=33))
+    _, lows = confirmed_swings(bars_n(v5["bars"], 5), 2)
     assert cand is not None
-    assert abs(cand - (lows[-1][1] - 0.5 * atr)) <= 0.05  # within one tick (rounded away from price)
+    assert abs(cand - (lows[-1][1] - _buf(atr))) <= 0.05  # within one tick (rounded away from price)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Owner 2026-12-14: 5-minute structure is the PRIMARY HOLD / EXIT input; confirmation is secondary; hard rules first
+# ---------------------------------------------------------------------------------------------------------------
+B5 = [(25550, 25540), (25540, 25545), (25545, 25525), (25525, 25550), (25550, 25575), (25575, 25590), (25590, 25545),
+      (25545, 25580), (25580, 25610)]  # fmt: skip
+N1 = NOW - dt.timedelta(minutes=1)  # the trailing 4 minutes stay a forming 5-minute bucket
+BEAR = {"fi": -0.7, "buy_x": 100, "sell_x": 1200, "i5": -0.4, "slope": -5.0, "lean_pe": 1e4, "lean_ce": 1e4,
+        "delta": 400, "ltp_ce": -5.0}  # fmt: skip
+PENDING = [*_blocks([*B5, (25610, 25530)]), 25531.0, 25532.0, 25533.0, 25534.0]
+BROKEN = [*_blocks([*B5, (25610, 25530), (25530, 25520)]), 25519.0, 25518.0, 25517.0, 25516.0]
+REVERSED = [*_blocks([*B5, (25610, 25560), (25560, 25520), (25520, 25500), (25500, 25560), (25560, 25585),
+                      (25585, 25550), (25550, 25510), (25510, 25480), (25480, 25500), (25500, 25505)]),
+            25506.0, 25507.0, 25508.0, 25509.0]  # fmt: skip
+COUNTER = [*_blocks([*B5, (25610, 25600), (25600, 25588), (25588, 25598), (25598, 25604), (25604, 25590),
+                     (25590, 25600), (25600, 25602)]), 25603.0, 25604.0, 25605.0, 25606.0]  # fmt: skip
+
+
+@pytest.mark.parametrize(("path", "state", "pattern"), [
+    (UP5, "INTACT", "HL"), (COUNTER, "COUNTER_SWING", "LH+HL"), (PENDING, "BREAK_PENDING", "HL"),
+    (REVERSED, "REVERSED", "LH+LL")])  # fmt: skip
+def test_structure_engine_states_on_confirmed_5_minute_swings(path: list[float], state: str, pattern: str) -> None:
+    s = structure5("CE", view(path), {}, CFG, ATR, N1)
+    assert s["state"] == state, s
+    assert s["pattern"] == pattern
+    if state in ("INTACT", "BREAK_PENDING"):
+        assert s["protective"] == UP5_HL
+        assert abs(s["exit_level"] - (UP5_HL - 0.3 * ATR * 5**0.5)) < 0.01  # HL − volatility buffer
+
+
+def test_broken_needs_a_failed_reclaim_or_displacement() -> None:
+    s = structure5("CE", view(BROKEN), {}, CFG, ATR, N1)
+    assert s["state"] == "BROKEN"
+    assert s["break"]["close"] == 25530.0
+    # one close below that displaces ≥ 1 ATR(5-min) is accepted at once
+    hard = [*_blocks([*B5, (25610, 25500)]), 25501.0, 25502.0, 25503.0, 25504.0]
+    assert structure5("CE", view(hard), {}, CFG, ATR, N1)["state"] == "BROKEN"
+
+
+def test_intact_5_minute_structure_holds_through_a_one_minute_reversal_reading() -> None:
+    # every 1-minute / flow input reads REVERSAL (the old engine closed here); the 5-minute HL is intact → HOLD
+    v, m = view(UP5), mgmt(entry=25560.0, stop=25470.0, t1=300.0)
+    ds = new_dtme_state(25560.0, v, 110.0)
+    ds.update(structure="REVERSING", band="REVERSAL", score=-80.0, quality="HIGH",
+              components={"orderflow": {"score": -60.0}, "delta_cvd": {"score": -60.0}})  # fmt: skip
+    d = decide(m, ds, CFG, side="CE", fut=25600.0, bid=120.0, atr=ATR, now=N1, hard_flat=HF, lots=4,
+               opened=NOW - dt.timedelta(minutes=30), view=v)  # fmt: skip
+    assert d.kind != "CLOSE"
+    assert ds["exit_engine"]["structure_state"] == "INTACT"
+    assert ds["exit_engine"]["stage"] == "SLOWING"  # structure intact + weakening confirmation = trend slowing
+
+
+def test_break_pending_is_monitor_not_exit() -> None:
+    v, m = view(PENDING, **BEAR), mgmt(entry=25560.0, stop=25470.0, t1=300.0)
+    ds = new_dtme_state(25560.0, v, 110.0)
+    d = run("CE", v, m, ds, now=N1, n=3)
+    assert ds["exit_engine"]["verdict"] == "MONITOR"
+    assert d.reason not in ("STRUCTURE_BROKEN_5M", "STRUCTURE_REVERSED_5M")
+
+
+def test_confirmed_break_with_bearish_confirmation_exits() -> None:
+    v, m = view(BROKEN, **BEAR), mgmt(entry=25560.0, stop=25470.0, t1=300.0)
+    ds = new_dtme_state(25560.0, v, 110.0)
+    d = run("CE", v, m, ds, now=N1, n=3)
+    assert d.kind == "CLOSE"
+    assert d.reason == "STRUCTURE_BROKEN_5M"
+    assert ds["exit_engine"]["stage"] == "REVERSAL_DEVELOPING"
+
+
+def test_confirmed_break_without_confirmation_books_part_or_monitors() -> None:
+    v = view(BROKEN)  # order flow / options still bullish: not confirming the breakdown
+    m, ds = mgmt(entry=25500.0, stop=25470.0, t1=300.0), new_dtme_state(25500.0, v, 110.0)
+    d = run("CE", v, m, ds, now=N1, lots=4)
+    assert d.kind == "PARTIAL_EXIT"
+    assert d.reason == "STRUCTURE_BROKEN_5M_PARTIAL"
+    assert d.lots == 2
+    m1, ds1 = mgmt(entry=25500.0, stop=25470.0, t1=300.0, lots=1), new_dtme_state(25500.0, v, 110.0)
+    d1 = run("CE", v, m1, ds1, now=N1, lots=1)
+    assert d1.kind != "CLOSE"  # one lot, confirmation positive: EXIT candidate, monitored
+
+
+def test_reversed_structure_is_strong_exit_evidence() -> None:
+    v, m = view(REVERSED, **BEAR), mgmt(entry=25560.0, stop=25400.0, t1=300.0)
+    ds = new_dtme_state(25560.0, v, 110.0)
+    d = run("CE", v, m, ds, now=N1)
+    assert d.kind == "CLOSE"
+    assert d.reason == "STRUCTURE_REVERSED_5M"
+
+
+def test_hard_rules_override_an_intact_structure() -> None:
+    v, m = view(UP5), mgmt(entry=25600.0, stop=25630.0, t1=300.0)  # the approved stop is above price (25,620)
+    ds = new_dtme_state(25600.0, v, 110.0)
+    d = run("CE", v, m, ds, now=N1)
+    assert d.kind == "CLOSE"
+    assert d.triggered == ("APPROVED_STOP",)
+
+
+def test_positive_gamma_pin_weakens_confirmation_negative_gamma_beyond_flip_strengthens() -> None:
+    ds = {"components": {"orderflow": {"score": 40.0}, "delta_cvd": {"score": 40.0}}}
+    base = confirmation(ds, CFG)["score"]
+    pin = confirmation(ds, CFG, {"g": 0.8, "call_wall": 25650.0, "basis": 0.0}, "CE", 25630.0, 200.0)
+    assert pin["score"] < base
+    acc = confirmation(ds, CFG, {"g": -0.8, "flip": 25500.0, "basis": 0.0}, "CE", 25630.0, 200.0)
+    assert acc["score"] > base
