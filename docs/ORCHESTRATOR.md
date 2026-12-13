@@ -1082,3 +1082,56 @@ weakening 4, put long unwinding 4, possible call squeeze 1. One rule was correct
 compared the two expiries' PCR **levels** (always different) and fired in most samples; it now needs their PCR
 **changes** since the open to move in opposite directions (each ≥ 0.05). These are descriptions of one day, not a
 validation: the module's predictive value is unmeasured until outcomes are stored (§27.4).
+
+## 28. Overnight 13→14 Dec (owner 05:04): IV history, expiry isolation, option chart navigation, journal, sign-in status, audit
+
+**ATM IV history** — `tools/backfill.py rfr iv --force` at 05:05 IST (owner-approved; refused 08:45–15:45): risk-free
+rate 1,992 days to 11 Dec; IV calc_version 2 rebuilt in one transaction (delete + insert): 1,923 ATM days, 5,372
+strike rows, 48 Fyers requests, 23 days skipped (no synchronised bar). The first attempt failed on Fyers'
+expiry-dates call (code −99) before any write; the retry succeeded. Coverage now to **7 Dec**: the job uses expired
+contracts only, so days whose trade expiry is 15 Dec fill after that expiry.
+
+**Secondary-expiry isolation (owner: the desk summary showed the next expiry for ~3 s).** The next-expiry chain
+(polled every Nth cycle) ran the whole Options Desk and replaced its published snapshot — which also feeds the
+strategy inputs (`asm.assemble`), the IVP / VRP gate and key levels — and mixed the two expiries inside the desk's
+shared state (ATM-IV EWMA, smile and level trackers keyed by strike, expiry identity). Now `OptionsDesk.on_chain
+(…, primary=False)` feeds only the OI module's cross-expiry history; the live view, opt_replay, strat_replay and
+gamma_calibrate pass `primary` from the chain's role. Test: a secondary chain leaves the snapshot, IV and identity
+unchanged and still reaches the OI history.
+
+**Option chart navigation** — the futures chart's controls: drag in the plot pans time and price; wheel zooms time
+around the cursor; wheel over the price axis (or shift + wheel) and dragging it scale price; dragging the time axis
+scales time; double-click or ↺ resets (the home view follows new candles); crosshair with price tag and OHLC
+readout. Checked in a browser (zoom, pan, readout; no errors).
+
+**Trading journal, every day, paper and live.** Live path unchanged (supervisor → WAL → `trade_log`), but every
+journal row was hard-coded `PAPER`: a LIVE fill would have been journalled as paper. Now the mode comes from the
+broker that fills (`PaperBroker.mode` PAPER, `FyersLiveBroker` / `LiveBroker` LIVE; fill model PAPER_V1 or
+BROKER_FILL; the book's FILL rows carry the same mode). `ops/postsession.sh` (Mon–Fri 16:00) now runs
+`tools.journal_backfill` every trading day: idempotent by trade_id (same id as the supervisor's), mode from the
+file, and a per-day check (closed trades in `agents_journal.jsonl` vs `trade_log` rows) — exit 2 when a day still
+misses trades. Straddles (two legs) are journalled live only.
+
+**Sign-in status.** Fyers ends every access token at 06:30 IST; the stored token was issued at 00:05, so it dies at
+06:30 and cannot pass START (valid through 15:45) — that message was correct. "WAITING FOR FYERS SIGN-IN" was not:
+the live view reports WAITING whenever today's recording has not started (recorder 08:50). The top bar now says
+"SIGNED IN · DATA STARTS AT 08:50" (token lasts the session), "TOKEN ENDS 06:30 · SIGN IN AGAIN AFTER 06:30", or
+"SIGNED IN · TOKEN ENDS 06:30 · AUTO-RENEWS 08:35" (refresh token + PIN). Auto-renewal needs the owner's FYERS_PIN
+in /etc/galadriel/env (a secret: the owner adds it; the dashboard shows only whether it is present).
+
+**Audit findings fixed (with regression tests):**
+- *Trace gap:* the market-data → desk leg was not linked per trace id (the VIEW stage existed only in the
+  docstring). Every traced CYCLE now carries `inputs`: newest record, view write time, order-book receive time,
+  option-chain snapshot, OI-analysis time, strategy evaluation time and their ages, plus the samples
+  `ingest_to_view_ms` and `view_to_agent_ms` in the latency table.
+- *Lost decision:* a dequeued decision whose approval raised an exception vanished (no event, no counter) and held up
+  the rest of the queue for that tick. Each decision now fails alone, is traced `NOT_SENT` with
+  `PROCESSING_ERROR`, and is counted in `integrity.decisions_failed`.
+- *Misread data:* the secondary-expiry snapshot (above); the journal mode (above).
+- *Replay script:* its end-of-run sweep moved every other day's signals file out of the live signals folder — a
+  replay finishing during or after a live session would have taken that day's real trades off the chart. It now
+  sweeps only days before 2026-12-14 and never today.
+- Code map: graphify, 7,475 nodes / 19,761 edges; the OI module's consumers are the desk, the live view, the agents'
+  facts, opt_replay and its tests only.
+
+Tests: 1,231 pass. Deployed 475b383 at ~05:19 IST (health 302); f9bca14 (replay script) pulled.
