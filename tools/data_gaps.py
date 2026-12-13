@@ -19,15 +19,20 @@ from zoneinfo import ZoneInfo
 import psycopg
 
 IST = ZoneInfo("Asia/Kolkata")
-CHECKS: dict[str, str] = {
-    # name -> SQL returning one date column (distinct dates present since %(since)s)
-    "candles_1m FUT": "SELECT DISTINCT session_date FROM galadriel.candles_1m WHERE instrument = 'FUT' AND session_date >= %(since)s",
-    "candles_1m SPOT": "SELECT DISTINCT session_date FROM galadriel.candles_1m WHERE instrument = 'SPOT' AND session_date >= %(since)s",
-    "footprint_1m (buy/sell split)": "SELECT DISTINCT session_date FROM galadriel.footprint_1m WHERE session_date >= %(since)s",
-    "session_indicators": "SELECT DISTINCT session_date FROM galadriel.session_indicators WHERE session_date >= %(since)s",
-    "candles_daily VIX": "SELECT DISTINCT trade_date FROM galadriel.candles_daily WHERE instrument = 'VIX' AND trade_date >= %(since)s",
-    "candles_daily FUT": "SELECT DISTINCT trade_date FROM galadriel.candles_daily WHERE instrument = 'FUT' AND trade_date >= %(since)s",
-    "iv_history_atm": "SELECT DISTINCT trade_date FROM galadriel.iv_history_atm WHERE trade_date >= %(since)s",
+
+
+def _q(col: str, table: str, where: str = "") -> str:
+    return f"SELECT DISTINCT {col} FROM galadriel.{table} WHERE {where}{col} >= %(since)s"  # noqa: S608 (constants only)
+
+
+CHECKS: dict[str, str] = {  # name -> SQL returning the distinct dates present since %(since)s
+    "candles_1m FUT": _q("session_date", "candles_1m", "instrument = 'FUT' AND "),
+    "candles_1m SPOT": _q("session_date", "candles_1m", "instrument = 'SPOT' AND "),
+    "footprint_1m (buy/sell split)": _q("session_date", "footprint_1m"),
+    "session_indicators": _q("session_date", "session_indicators"),
+    "candles_daily VIX": _q("trade_date", "candles_daily", "instrument = 'VIX' AND "),
+    "candles_daily FUT": _q("trade_date", "candles_daily", "instrument = 'FUT' AND "),
+    "iv_history_atm": _q("trade_date", "iv_history_atm"),
 }
 
 
