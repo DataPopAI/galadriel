@@ -373,13 +373,14 @@ main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 490px;
   /* fixed rows (owner 2026-12-12 10:18): no card may grow with its content; each scrolls inside */
-  grid-template-rows: 640px 300px auto;
+  /* owner 2026-12-14 03:25: the options chart window is the same size as the futures chart window (640 px each) */
+  grid-template-rows: 640px 640px 300px auto;
   gap: 8px;
   flex: none;
 }
 /* AI agents panel (briefs, decision, position): its own full-width row under the terminal and the circles */
 .main-grid .ag-card {
-  grid-row: 3;
+  grid-row: 4;
   grid-column: 1 / -1;
   min-height: 0;
   max-height: 960px;
@@ -411,8 +412,8 @@ main {
   flex-direction: column;
 }
 .bottom-left {
-  grid-row: 2;
-  grid-column: 1;
+  grid-row: 3;
+  grid-column: 1 / -1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
   gap: 8px;
@@ -479,12 +480,22 @@ main {
 .network {
   display: none;
 }
+.opt-card {
+  grid-row: 2;
+  grid-column: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+}
 .main-grid .network {
   display: block;
   grid-row: 2;
   grid-column: 2;
   background: #000;
-  height: 300px;
+  height: 640px;
   min-height: 0;
   overflow: hidden;
 }
@@ -506,25 +517,30 @@ main {
 @media (max-width: 1100px) {
   .main-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: 560px 640px auto 300px auto;
+    grid-template-rows: 560px 560px 640px auto 420px auto;
+  }
+  .opt-card {
+    grid-row: 2;
+    grid-column: 1;
   }
   .right-col {
-    grid-row: 2;
+    grid-row: 3;
     grid-column: 1;
     min-height: 0;
   }
   .bottom-left {
-    grid-row: 3;
+    grid-row: 4;
     grid-column: 1;
     grid-template-columns: 1fr;
   }
   .main-grid .network {
-    grid-row: 4;
+    grid-row: 5;
     grid-column: 1;
+    height: 420px;
     min-height: 240px;
   }
   .main-grid .ag-card {
-    grid-row: 5;
+    grid-row: 6;
     grid-column: 1;
   }
 }
@@ -1053,10 +1069,8 @@ main {
   width: 100%;
   height: 100%;
 }
-.agents .graph line {
-  stroke: #7dd3fc;
-  stroke-opacity: 0.55;
-  stroke-width: 0.6;
+.agents .graph {
+  pointer-events: none;
 }
 .node {
   position: absolute;
@@ -2415,11 +2429,38 @@ table.health td {
 }
 
 /* MRTIE desk contributions (agents/mrtie.py) */
-.td-fusion { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
-.td-contrib { display: grid; grid-template-columns: 92px 1fr 48px auto; gap: 8px; align-items: center; }
-.td-fam { font-size: 12px; }
-.td-bar { height: 6px; background: var(--line, rgba(127, 127, 127, 0.2)); border-radius: 3px; overflow: hidden; }
-.td-bar > span { display: block; height: 100%; }
-.pos-bg { background: var(--pos, #2e9e6b); }
-.neg-bg { background: var(--neg, #d0544c); }
-.td-why { margin: 4px 0 0; padding-left: 16px; }
+.td-fusion {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.td-contrib {
+  display: grid;
+  grid-template-columns: 92px 1fr 48px auto;
+  gap: 8px;
+  align-items: center;
+}
+.td-fam {
+  font-size: 12px;
+}
+.td-bar {
+  height: 6px;
+  background: var(--line, rgba(127, 127, 127, 0.2));
+  border-radius: 3px;
+  overflow: hidden;
+}
+.td-bar > span {
+  display: block;
+  height: 100%;
+}
+.pos-bg {
+  background: var(--pos, #2e9e6b);
+}
+.neg-bg {
+  background: var(--neg, #d0544c);
+}
+.td-why {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}

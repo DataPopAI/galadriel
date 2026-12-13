@@ -928,3 +928,45 @@ confirmation levels) and per-strategy targets / time stops need each closed trad
 alternative exits; the DTME already journals every exit audit (DTME_AUDIT) and the recordings hold the paths — an
 exit-parameter learner on those is the next step once ≥ 30 closed trades exist.
 
+
+## 26. Dashboard: option chart window and the real agent-flow diagram (owner 2026-12-14 02:28 / 03:25)
+
+**Option prices (02:28).** The wrong paper prices came from TBT option depth books that keep stale price levels while
+their quantities still update (so their age reads 0). `agents/facts.leg_quote` uses a depth book only when its mid
+agrees with a fresh (≤ 10 s) socket quote or chain row within half the spread + 0.5 % (minimum ₹0.10); otherwise it
+prices from the socket / chain, and a book with no fresh reference is not trusted (`depth_check` on the quote).
+Checked on 7 / 8 Dec: max |booked − recorded quote| = ₹0.00 (`tools/verify_trades.py --flagged`). The stale levels
+are guarded, not fixed at their source.
+
+**Option chart window (02:28, 03:25).** Under the futures chart, a card of the same size (both 640 px rows of
+`.main-grid`; the network card and lower rows moved down) lists the option contracts the system used that day
+(paper / live trades, replay / simulation trades, evaluated candidates — `GET /api/options/contracts`). Selecting one
+loads `GET /api/options/candles`: Fyers' own 1-minute history candles (`engine/plumbing/option_chart.py`, cached in
+`<state>/option_candles/<day>/`, 30 s TTL in session; recorded-tick candles labelled RECORDED_TICKS only when Fyers
+returns none), aggregated in the browser to **5-minute candles only** (open first, high max, low min, close last,
+volume sum; `toFive` in `web/src/components/OptionsPanel.tsx`). Trades are drawn as numbered bubbles: green
+**B n price** under the buy fill, red **S n price** over each sell (every partial-exit leg carries the same n);
+n = the trade's place in the day's sequence for its source (paper / live / replay / sim), by entry time. Stop and
+target are dashed lines. Fills are at ask (buy) / bid (sell); the candles plot last traded price, so a fill can sit
+up to one spread away from a candle — the same as on Fyers.
+
+**Agent diagram (03:25).** The old diagram was partly wrong: Memory → Decision does not exist (`decide()` takes no
+memory), Indicators → Router does not exist (the router reads price bars), MRTIE, the selection engine, the
+trade-quality model, day context and learning were missing, and the lines had no direction. It now shows every call
+path, as directed arrows (`web/src/components/AgentNetwork.tsx`):
+
+| From | To | Path in code |
+|---|---|---|
+| Specialists (Orderbook, Indicators, Options — never to each other) | MRTIE, Selection, Strategies, Decision, Supervisor | `mrtie.update(…reports…)`, `select(…reports…)`, Strategies payload, `decide(snap, reports, …)`, `supervisor.reports` (exit evidence, never orders) |
+| MRTIE | specialists (context), Strategies, Selection | `market_state_context`, payload, `select(trend=…)` |
+| Memory | specialists, Strategies, Selection | `memory_context`, payload `memory`, `select(memory=…)` + `perf_stats` |
+| Day-type router | Strategies, Selection | blocks plans (`blocked = "ROUTER: …"`) before either sees them |
+| Day context (VIX range, measured gamma, opening range) | Strategies, Risk, Supervisor | payload `day_context`, `_ctx_factor` sizing, `supervisor.day_ctx` exit engine |
+| Selection | Strategies, Decision | payload `selection_engine`, `decide(selected=…)` |
+| Strategies | Trade quality, Decision | its p_win into `quality.evaluate`, `decide(setup)` |
+| Trade quality | Decision | `decide(quality=…)`; a STATISTICAL_VETO skips that choice |
+| Decision → Risk → Execution → Supervisor ⇄ Execution | | approval → PAPER broker → supervisor; exits go back through Execution |
+| Supervisor (closed trades, counterfactual ledger) | Learning → Decision, Day context | desk weights (`WEIGHTS`), day-context factors and the expected-range multiplier |
+
+IT shows system health only and has no data edge. Edge styles: solid = reports / plans, dashed = context (no vote),
+thick green = order path, dotted amber = learning from outcomes.

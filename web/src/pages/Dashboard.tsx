@@ -351,14 +351,16 @@ export function Dashboard({
               {eod?.session ? (
                 <EodChart key={eod.session.date} eod={eod} />
               ) : null}
-              {eod?.session ? (
-                <OptionsPanel
-                  key={`opt-${eod.session.date}`}
-                  date={eod.session.date}
-                />
-              ) : null}
             </>
           )}
+        </div>
+        <div className="card opt-card">
+          {eod?.session ? (
+            <OptionsPanel
+              key={`opt-${eod.session.date}`}
+              date={eod.session.date}
+            />
+          ) : null}
         </div>
         <div className="right-col">
           {eng && pos.length > 0 ? (
