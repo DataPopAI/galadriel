@@ -66,6 +66,7 @@ class OptionsDesk:
         self.oi = OiWindow(float(o.OI_WINDOW_MIN) * 60)
         self.oi_prev: dict[str, float] = {}
         self.oi_changed: dict[str, float] = {}  # symbol → when its OI last changed (strat OI_STALE_MIN)
+        self.open_ltp: dict[str, float] = {}  # symbol → premium at the session's first chain (OI_SESSION_INFERRED)
         self.writers = WriterBook(float(o.WRITER_SEED_SHARE), float(o.OI_WINDOW_MIN) * 60)
         self.smile = SmileTracker(
             float(o.IV_WALL_HALFLIFE_MIN) * 60, float(o.IV_WALL_PERSIST_MIN) * 60, float(o.IV_WALL_PERSIST_FRAC)
@@ -234,10 +235,20 @@ class OptionsDesk:
         lot_mult = None if self.oi_unit is None else (float(self.lot_size) if self.oi_unit == "CONTRACTS" else 1.0)
         rows = [(x.strike, x.kind, x.oi, iv_now.get(x.symbol)) for x in chain.legs]
         writer_map = {(k, kind): f.writer for (k, kind), f in self.flows.items()}
+        day_map: dict[tuple[float, str], tuple[float | None, str | None]] = {}
+        for x in chain.legs:  # today's positioning: OI added since the previous session × premium move since the open
+            if x.ltp is not None and x.ltp > 0:
+                self.open_ltp.setdefault(x.symbol, float(x.ltp))
+            d_day = x.oich if x.oich is not None else (None if x.oi is None or x.prev_oi is None else x.oi - x.prev_oi)
+            p0 = self.open_ltp.get(x.symbol)
+            cls = None
+            if d_day is not None and d_day > 0 and p0 is not None and x.ltp is not None and x.ltp != p0:
+                cls = "WRITING" if x.ltp < p0 else "BUYING_OPEN"
+            day_map[(x.strike, x.kind)] = (d_day, cls)
         step = strike_step(chain.strikes()) or 50.0
         price = ref
         self.gex = gex_reading(
-            strikes_from(rows, writer_map),
+            strikes_from(rows, writer_map, day_map),
             price,
             t,
             lot_mult,

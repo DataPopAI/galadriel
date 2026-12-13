@@ -21,7 +21,12 @@ from engine.core import black76_greeks
 
 __all__ = ["CONVENTIONS", "GexReading", "gex_reading", "net_gex"]
 
-CONVENTIONS = ("DEALER_LONG_CALLS_SHORT_PUTS", "DEALER_SHORT_BOTH", "OI_CHANGE_INFERRED")
+CONVENTIONS = ("DEALER_LONG_CALLS_SHORT_PUTS", "DEALER_SHORT_BOTH", "OI_CHANGE_INFERRED", "OI_SESSION_INFERRED")
+# OI_SESSION_INFERRED (2026-12-14): positioning measured from TODAY's flows only — per strike, the OI added since the
+# previous session (the feed's OI change) classified by the premium move since the session's first chain: OI up with
+# the premium down = customers writing (the counterparty holds the gamma: +), OI up with the premium up = customers
+# buying (−), OI down = positions closed (no contribution). Whether any convention's sign describes the market is not
+# assumed: engine/opt/gamma_regime.py scores each against realised mean reversion and weights it only on evidence.
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,9 +36,13 @@ class Strike:
     oi: float
     iv: float
     writer: str | None  # the §4.11 classification, for OI_CHANGE_INFERRED
+    day_oi: float | None = None  # OI added since the previous session (OI_SESSION_INFERRED)
+    day_writer: str | None = None  # WRITING / BUYING_OPEN from the premium move since the session's first chain
 
 
 def _sign(conv: str, s: Strike) -> float:
+    if conv == "OI_SESSION_INFERRED":
+        return 1.0 if s.day_writer == "WRITING" else -1.0 if s.day_writer == "BUYING_OPEN" else 0.0
     if conv == "DEALER_LONG_CALLS_SHORT_PUTS":
         return 1.0 if s.kind == "CE" else -1.0
     if conv == "DEALER_SHORT_BOTH":
@@ -55,7 +64,8 @@ def net_gex(strikes: Sequence[Strike], price: float, t: float, lot_mult: float |
         g = black76_greeks(s.kind, price, s.strike, t, s.iv)  # type: ignore[arg-type]
         if g is None:
             continue
-        tot += g.gamma * s.oi * lot_mult * price * price * 0.01 * _sign(conv, s)
+        oi = (abs(s.day_oi) if s.day_oi else 0.0) if conv == "OI_SESSION_INFERRED" else s.oi
+        tot += g.gamma * oi * lot_mult * price * price * 0.01 * _sign(conv, s)
     return tot
 
 
@@ -123,7 +133,11 @@ def gex_reading(  # noqa: PLR0917
 
 
 def strikes_from(
-    legs: Sequence[tuple[float, str, float | None, float | None]], writer: Mapping[tuple[float, str], str]
+    legs: Sequence[tuple[float, str, float | None, float | None]],
+    writer: Mapping[tuple[float, str], str],
+    day: Mapping[tuple[float, str], tuple[float | None, str | None]] | None = None,
 ) -> list[Strike]:
-    """(strike, kind, oi, iv) rows with both known → GEX inputs."""
-    return [Strike(k, kind, oi, iv, writer.get((k, kind))) for k, kind, oi, iv in legs if oi is not None and iv]
+    """(strike, kind, oi, iv) rows with both known → GEX inputs; ``day`` = (OI added today, today's classification)."""
+    d = day or {}
+    return [Strike(k, kind, oi, iv, writer.get((k, kind)), *d.get((k, kind), (None, None)))
+            for k, kind, oi, iv in legs if oi is not None and iv]  # fmt: skip

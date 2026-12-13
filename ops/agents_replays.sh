@@ -18,6 +18,11 @@ run_day() {
   install -d -o galadriel -g galadriel "$sd"
   ln -s "$LIVE/recordings" "$sd/recordings"
   [ -d "$LIVE/cache" ] && ln -s "$LIVE/cache" "$sd/cache"
+  # the measured gamma regime's calibration (a COPY: replay scoring never writes the production file)
+  if [ -f "$LIVE/agents/gamma_calibration.json" ]; then
+    install -d -o galadriel -g galadriel "$sd/agents"
+    install -o galadriel -g galadriel -m 644 "$LIVE/agents/gamma_calibration.json" "$sd/agents/gamma_calibration.json"
+  fi
   sudo -u galadriel bash -lc "cd $REPO && set -a && . /etc/galadriel/env && set +a && \
     GALADRIEL_STATE_DIR=$sd GALADRIEL_TELEGRAM_OFF=1 GALADRIEL_HISTORY_SIGNALS_DIR=${HISTORY:-$LIVE/signals} \
     .venv/bin/python -m tools.agents_replay $day $OUT" \

@@ -757,21 +757,21 @@ def test_leg_quote_rejects_depth_book_that_disagrees_with_socket_and_chain():
     assert q["depth_check"] == "AGREES"
 
 
-def test_no_strategy_plan_is_live_before_a_close_beyond_the_15_minute_opening_range(tmp_path: Path) -> None:
-    """Owner 2026-12-14: wait for a 5-minute close beyond the first 15-minute candle's high / low, then trade."""
+def test_the_15_minute_opening_range_is_a_soft_input_never_a_block(tmp_path: Path) -> None:
+    """Owner 2026-12-14 00:55: the opening range informs decisions (sizing, context); it never blocks an entry."""
     rt = runtime(tmp_path)
     v = view()
     now = dt.datetime.fromisoformat(str(v["live"]["ts"]))
     t0 = now.replace(hour=9, minute=15)
     n = int((now - t0).total_seconds() // 60)
-    # 09:15 → now: every 1-minute bar inside 25,500 ± 3 → the opening range is never closed beyond
     v["bars"] = [{"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "o": 25500.0, "h": 25503.0, "l": 25497.0,
                   "c": 25500.0 + (i % 3) - 1, "v": 1000.0, "forming": False} for i in range(n)]  # fmt: skip
     plans = rt.orch._plans(v, now)
     sweep = next(p for p in plans if p.get("strategy") == "sweep_reversal")
-    assert str(sweep.get("blocked") or "").startswith("OPENING_RANGE_NOT_BROKEN")
+    assert not str(sweep.get("blocked") or "").startswith("OPENING_RANGE")
     assert rt.orch.day_ctx["opening_gate"]["state"] == "INSIDE"
-    # one closed 5-minute bar beyond the high opens it
+    size = rt.orch._ctx_factor({"plan": {**sweep, "side": "CE"}}, v)
+    assert size <= 0.75  # sized down while the range is unbroken
     v["bars"][-10:-5] = [{**b, "h": 25520.0, "c": 25515.0} for b in v["bars"][-10:-5]]
     rt.orch._plans(v, now)
     assert rt.orch.day_ctx["opening_gate"]["state"] == "BROKEN_UP"

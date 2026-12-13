@@ -66,6 +66,7 @@ from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
 from engine.opt.buildup import chain_buildup
+from engine.opt.gamma_regime import GammaCalibration
 from engine.plumbing.opportunities import read_signals
 from engine.plumbing.paths import state_dir
 from engine.risk.regime import profile_shape, regime_size_mult
@@ -138,6 +139,9 @@ class Orchestrator:
         self.day_ctx: dict[str, Any] = {}
         self.vix_open: float | None = None
         self.ctx_size: dict[str, Any] | None = None
+        # measured gamma regime: historical VR distribution + per-convention evidence (tools/gamma_calibrate.py, live)
+        self.gamma_cal = GammaCalibration(state_dir() / "agents" / "gamma_calibration.json")
+        self.gamma_saved: dt.datetime | None = None
         # strategy selection and orchestration engine (agents/selection.py; owner brief 2026-12-12 16:13)
         self.regime_clf = RegimeClassifier()
         # the day's trend (5-/15-minute structure) and immediate 1-minute pressure, kept apart (owner 17:08)
@@ -661,16 +665,14 @@ class Orchestrator:
         if not recheck:
             if self.vix_open is None and now.time() >= dt.time(9, 15):
                 self.vix_open = vix_of(view)
-            self.day_ctx = day_context(view, now, self.orb_ctx.get("prev_close"), self.vix_open)
-        gate = self.day_ctx.get("opening_gate") or {}
-        if self.day_ctx and not gate.get("open"):
-            # owner 2026-12-14: no strategy trades until a 5-minute candle closes beyond the first 15-minute candle's
-            # high or low (the ORB below triggers on that very close and is unaffected)
-            for p in plans:
-                if not p.get("blocked"):
-                    p["blocked"] = f"OPENING_RANGE_NOT_BROKEN: {gate.get('why')}"
-            if tp is not None and not tp.get("blocked"):
-                tp = {**tp, "blocked": f"OPENING_RANGE_NOT_BROKEN: {gate.get('why')}"}
+            self.day_ctx = day_context(view, now, self.orb_ctx.get("prev_close"), self.vix_open, self.gamma_cal)
+            # online scoring of every gamma sign convention against realised behaviour (persisted across sessions)
+            g = (((view.get("options") or {}).get("desk") or {}).get("gamma") or {}).get("net_gex") or {}
+            self.gamma_cal.observe(now, g, view.get("bars") or [])
+            if self.gamma_cal.dirty and (self.gamma_saved is None or (now - self.gamma_saved).total_seconds() >= 60):
+                self.gamma_cal.save()
+                self.gamma_saved = now
+        # owner 2026-12-14 00:55: the 15-minute opening range is a soft input (sizing + context), never a block
         ost = copy.deepcopy(self.orb_state) if recheck else self.orb_state
         op = orb_plan(view, self.cfg, now, self.orb_ctx, ost) if self.orb_ctx.get("atr_d") else None
         if op is not None and str(self.s.orb_mode).upper() != "ACTIVE" and not op.get("blocked"):

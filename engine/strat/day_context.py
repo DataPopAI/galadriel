@@ -1,5 +1,6 @@
-"""Day context for planning, sizing and exits (owner 2026-12-14 00:05): the India VIX expected range, the 15-minute
-opening-range gate and the gamma regime. Deterministic, read from the live view only (no model, no look-ahead).
+"""Day context for planning, sizing and exits (owner 2026-12-14 00:05 / 00:55): the India VIX expected range, the
+15-minute opening range (soft) and the measured gamma regime. Deterministic, read from the live view only (no model,
+no look-ahead).
 
 **Expected daily range (India VIX).** Owner: "Divide VIX by 19 where the result will be in % … if Nifty is at 25000
 then 0.8 % means NIFTY will give 200 points move in any direction (nifty's range movement for the day). Nifty might
@@ -12,32 +13,34 @@ one-day σ in %.)
 * consumed ``u = (H − L) / R`` so far; projections ``up_to = L + R`` (how far an up-move is expected to reach) and
   ``down_to = H − R``; ``gap = open − previous close``. ``u > 1`` = the expected range is spent (a gap / trend day can
   exceed it: context, never a block).
-* ``R_eff = R × (1 − GAMMA_RANGE_K × g)`` clipped to [0.75 R, 1.25 R]: negative gamma (dealers amplify moves) widens the
-  expected travel, positive gamma (dealers dampen) narrows it.
+* ``R_eff = R × (1 − GAMMA_RANGE_K × g)`` clipped to [0.75 R, 1.25 R]: negative gamma (moves extend) widens the expected
+  travel, positive gamma (moves revert) narrows it.
 * room for a new trade: CE ``(L + R_eff) − price``, PE ``price − (H − R_eff)``; the sizing factor
   ``f_room = clip(room / T1 distance, 0.5, 1)`` (a target beyond the expected range takes at most half size; never a
   block, never above full size).
 
-**Opening-range gate.** Owner: "wait for the price / candle to close above or below high and low of the first 15
-minutes candle and then trade strategies." OR = 09:15–09:30 (three closed 5-minute bars of the futures); until a CLOSED
-5-minute bar closes beyond the OR high or low, every entry is blocked (``OPENING_RANGE_NOT_BROKEN``). The ORB setup
-itself triggers on that very close, so it is not delayed. When the 09:15–09:30 bars are missing (a feed gap) the gate
-cannot be evaluated and is not applied that day (``NO_OPENING_RANGE_DATA``, flagged) rather than blocking the session.
+**Opening range (a soft input, owner 2026-12-14 00:55: "not a hard rule but just a simple part of trading system which
+can be used in taking trading decisions").** OR = 09:15–09:30 (three closed 5-minute futures bars). State FORMING →
+INSIDE → BROKEN_UP / BROKEN_DOWN at the first CLOSED 5-minute bar beyond the high / low (a wick does not count);
+NO_OPENING_RANGE_DATA when the 09:15–09:30 bars are missing. It never blocks an entry. It sizes: before the break
+×``OR_INSIDE_FACTOR`` 0.75; after the break a directional trade against the break side ×``OR_AGAINST_FACTOR`` 0.75
+(fades are not penalised: fading a failed break is their job); with the break ×1. It is also shown to the agents and
+on the dashboard. The ORB setup is the strategy that trades the break itself.
 
-**Gamma regime.** The Options desk computes net GEX per dealer-sign convention and the flip (engine/opt/gex.py). The
-configured convention (``GEX_SIGN_CONVENTION``, default dealers long calls / short puts) is an ASSUMPTION — Fyers does
-not publish dealer positioning; every output carries ``ASSUMED_CONVENTION`` until the §4.4.8 test validates one
-(realised range vs regime, tracked in OPEN_VALUES). Owner 2026-12-14: the gamma regime must play an important
-mathematical role, so it is used now, in PAPER, with that flag:
+**Gamma regime — measured, not assumed** (engine/opt/gamma_regime.py): realised mean reversion vs trending of the
+futures (variance ratio scaled by its 8-year history) plus the chain's net GEX under each sign convention, a convention
+counting only after its sign has beaten chance against realised behaviour (historical recordings, then live). ``g`` ∈
+[−1, 1]; POSITIVE ≥ +0.2 (moves revert), NEGATIVE ≤ −0.2 (moves extend), NEUTRAL, UNKNOWN (nothing measurable → no
+gamma effect anywhere). How it is used to raise the win rate:
 
-* ``g = sign(net GEX) × |tanh((ref − flip) / (0.5 × R))|`` ∈ [−1, 1] (``ref`` = the desk's underlying reference; no
-  flip within the ±300-pt scan → |g| = 1). POSITIVE ≥ +0.2, NEGATIVE ≤ −0.2, else NEAR_FLIP (transition).
-* strategy fit (sizing): a directional strategy (breakout / continuation / trend day) in positive gamma, a fade
-  (reversal) or magnet in negative gamma, a long straddle in positive gamma are mismatches:
-  ``f_gamma = 1 − GAMMA_FIT_K × max(0, mismatch × |g|)`` ∈ [0.5, 1] (κ 0.5). Never above full size.
-* range: ``R_eff`` above. Exits (engine/strat/dtme.py): in positive gamma a position whose path runs into the wall
-  in its direction (call wall for CE, put wall for PE) within 0.15 R gets PIN evidence against continuation; in
-  negative gamma beyond the flip in the trade's direction, evidence for it.
+* strategy fit (sizing): a directional strategy (breakout / continuation / trend day) or a long straddle needs moves to
+  extend and is the mismatch in positive gamma; a fade (reversal) or magnet needs reversion and is the mismatch in
+  negative gamma: ``f_gamma = 1 − GAMMA_FIT_K × max(0, need × g)`` ∈ [0.5, 1]. Never above full size.
+* range: ``R_eff`` above (negative gamma widens the expected travel, positive narrows it) → the room factor.
+* exits (engine/strat/dtme.py): in positive gamma a wall in the trade's direction within 0.15 R (walls only when their
+  convention has evidence) weakens confirmation; in negative gamma, beyond an evidenced flip in the trade's direction,
+  strengthens it.
+* context for every agent (Strategies payload, dashboard).
 
 Every constant here is a starting research value (OPEN_VALUES "day context"), not fitted.
 """
@@ -48,6 +51,8 @@ import datetime as dt
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from engine.opt.gamma_regime import GammaCalibration, combine
 
 __all__ = [
     "GAMMA_FIT_K",
@@ -65,6 +70,8 @@ GAMMA_RANGE_K = 0.25
 GAMMA_FIT_K = 0.5
 GAMMA_BAND = 0.2
 ROOM_FLOOR = 0.5
+OR_INSIDE_FACTOR = 0.75  # no 5-minute close beyond the 15-minute opening range yet (soft, owner 2026-12-14 00:55)
+OR_AGAINST_FACTOR = 0.75  # a trade against the side the opening range broke to
 PIN_ROOM_R = 0.15
 OPEN_T = dt.time(9, 15)
 OR_END = dt.time(9, 30)
@@ -180,34 +187,24 @@ def opening_gate(view: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
             "why": f"no 5-min close beyond {lo:.1f}–{hi:.1f} yet"}  # fmt: skip
 
 
-def gamma_regime(view: Mapping[str, Any], range_pts: float | None) -> dict[str, Any]:
+def gamma_regime(
+    view: Mapping[str, Any], range_pts: float | None, calib: GammaCalibration | None = None,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """The measured gamma regime (engine/opt/gamma_regime.py): realised mean reversion vs trending of the futures,
+    plus the chain's net GEX under each convention weighted only by its scored evidence. No assumed sign."""
     o = view.get("options") or {}
     d = o.get("desk") or {}
-    g = d.get("gamma") or {}
-    conv = str(g.get("convention") or "")
-    net = _f((g.get("net_gex") or {}).get(conv))
-    flip = _f((g.get("flip_level") or {}).get(conv))
     ref = _f(d.get("underlying_ref")) or _f(o.get("spot"))
-    flags = list(g.get("flags") or [])
-    if not g.get("validated"):
-        flags.append("ASSUMED_CONVENTION")
-    base = {"convention": conv or None, "net_gex": net, "flip": flip, "ref": ref, "call_wall": _f(g.get("call_wall")),
-            "put_wall": _f(g.get("put_wall")), "validated": bool(g.get("validated")), "flags": flags}  # fmt: skip
-    if net is None or net == 0 or ref is None or "GEX_OI_STALE" in flags or "OI_UNIT_UNVERIFIED" in flags:
-        return {**base, "g": None, "regime": "UNKNOWN"}
-    scale = 0.5 * range_pts if range_pts and range_pts > 0 else 100.0
-    mag = 1.0 if flip is None else abs(math.tanh((ref - flip) / scale))
-    gv = math.copysign(mag, net)
-    reg = "POSITIVE" if gv >= GAMMA_BAND else "NEGATIVE" if gv <= -GAMMA_BAND else "NEAR_FLIP"
-    return {**base, "g": round(gv, 3), "regime": reg,
-            "flip_distance_pts": None if flip is None else round(ref - flip, 1)}  # fmt: skip
+    return combine(d.get("gamma"), view.get("bars") or [], calib or GammaCalibration(None), ref, range_pts, now)
 
 
 def day_context(
-    view: Mapping[str, Any], now: dt.datetime, prev_close: float | None, vix_open: float | None
-) -> dict[str, Any]:
+    view: Mapping[str, Any], now: dt.datetime, prev_close: float | None, vix_open: float | None,
+    calib: GammaCalibration | None = None,
+) -> dict[str, Any]:  # fmt: skip
     er0 = expected_range(view, now, prev_close, vix_open)
-    gr = gamma_regime(view, None if er0 is None else er0["range_pts"])
+    gr = gamma_regime(view, None if er0 is None else er0["range_pts"], calib, now)
     er = expected_range(view, now, prev_close, vix_open, gr.get("g")) if er0 is not None else None
     return {"expected_range": er, "opening_gate": opening_gate(view, now), "gamma": gr}
 
@@ -229,5 +226,13 @@ def context_size_factor(plan: Mapping[str, Any], ctx: Mapping[str, Any], price: 
     if er and price is not None and side in ("CE", "PE") and t1 and t1 > 0:
         room = (float(er["up_to"]) - price) if side == "CE" else (price - float(er["down_to"]))
         f_room = max(ROOM_FLOOR, min(1.0, room / t1)) if room > 0 else ROOM_FLOOR
-    return {"factor": round(f_gamma * f_room, 3), "gamma_fit": round(f_gamma, 3), "range_room": round(f_room, 3),
+    gate = ctx.get("opening_gate") or {}
+    st = str(gate.get("state") or "")
+    f_or = 1.0
+    if st in ("FORMING", "INSIDE"):
+        f_or = OR_INSIDE_FACTOR
+    elif st in ("BROKEN_UP", "BROKEN_DOWN") and side in ("CE", "PE") and grp != "FADE":
+        f_or = 1.0 if (side == "CE") == (st == "BROKEN_UP") else OR_AGAINST_FACTOR
+    return {"factor": round(f_gamma * f_room * f_or, 3), "gamma_fit": round(f_gamma, 3),
+            "range_room": round(f_room, 3), "opening_range": round(f_or, 3),
             "room_pts": None if room is None else round(room, 1), "group": grp, "g": g}  # fmt: skip

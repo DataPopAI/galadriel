@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import math
+import random
 from typing import Any
 
+from engine.opt.gamma_regime import GammaCalibration, variance_ratio, wilson
 from engine.plumbing.clock import IST
 from engine.strat.day_context import context_size_factor, day_context, expected_range, gamma_regime, opening_gate
 
@@ -79,32 +80,107 @@ def test_missing_opening_bars_do_not_block_the_whole_day() -> None:
     assert g["open"]
 
 
-def test_gamma_regime_sign_and_strength_from_the_flip_distance() -> None:
-    gr = gamma_regime(view([25000.0]), 200.0)
-    assert gr["regime"] == "POSITIVE"
-    assert gr["g"] == round(math.tanh(100.0 / 100.0), 3)  # (ref − flip) / (0.5 × R)
-    assert "ASSUMED_CONVENTION" in gr["flags"]
-    neg = {"net_gex": {"C": -3e9}, "flip_level": {"C": 25150.0}, "convention": "C", "validated": False, "flags": []}
-    gn = gamma_regime(view([25000.0], gamma=neg), 200.0)
+HIST = {"median": 1.0, "iqr": 0.4, "p33": 0.85, "p67": 1.15}
+
+
+def zigzag(n: int, amp: float = 6.0) -> list[float]:
+    """Mean-reverting closes (each move undone): VR well below 1."""
+    return [25000.0 + (amp if i % 2 else -amp) + (i % 7) * 0.1 for i in range(n)]
+
+
+def trend(n: int, phi: float = 0.6) -> list[float]:
+    """Positively autocorrelated returns (moves extend): VR above 1."""
+    rng = random.Random(7)
+    out, r = [25000.0], 0.0
+    for _ in range(n - 1):
+        r = phi * r + rng.gauss(0.0, 2.0)
+        out.append(out[-1] + r)
+    return out
+
+
+def cal(conventions: dict[str, Any] | None = None) -> GammaCalibration:
+    c = GammaCalibration(None)
+    c.d["vr"] = HIST
+    c.d["conventions"] = conventions or {}
+    return c
+
+
+def test_variance_ratio_separates_mean_reversion_from_trend() -> None:
+    vr_mr, ac_mr = variance_ratio(zigzag(60))
+    vr_tr, _ = variance_ratio(trend(60))
+    assert vr_mr is not None
+    assert vr_tr is not None
+    assert vr_mr < 0.5
+    assert vr_tr > 1.0
+    assert ac_mr is not None
+    assert ac_mr < 0
+
+
+def test_gamma_regime_is_measured_never_assumed() -> None:
+    # no historical VR distribution and no scored convention: nothing measurable → UNKNOWN (no gamma effect anywhere)
+    assert gamma_regime(view(zigzag(60)), 200.0)["regime"] == "UNKNOWN"
+    # realised mean reversion → POSITIVE; realised trending → NEGATIVE (the chain's GEX has no evidence: weight 0)
+    gp = gamma_regime(view(zigzag(60)), 200.0, cal())
+    assert gp["regime"] == "POSITIVE"
+    assert gp["basis_of_regime"] == "realised"
+    assert all(not c["used"] for c in gp["conventions"])
+    assert gp["call_wall"] is None  # walls need evidence for their convention
+    gn = gamma_regime(view(trend(60)), 200.0, cal())
     assert gn["regime"] == "NEGATIVE"
-    assert gn["g"] < -0.2
-    near = {"net_gex": {"C": 1e9}, "flip_level": {"C": 24990.0}, "convention": "C", "validated": False, "flags": []}
-    assert gamma_regime(view([25000.0], gamma=near), 200.0)["regime"] == "NEAR_FLIP"
-    stale = {**neg, "flags": ["GEX_OI_STALE"]}
-    assert gamma_regime(view([25000.0], gamma=stale), 200.0)["regime"] == "UNKNOWN"
 
 
-def test_size_factor_penalises_gamma_mismatch_and_a_target_beyond_the_range() -> None:
-    ctx = day_context(view([25000.0, 25010.0, 25020.0]), t(9, 20), None, 15.2)
+def test_a_convention_counts_only_after_beating_chance() -> None:
+    conv = "DEALER_LONG_CALLS_SHORT_PUTS"
+    weak = cal({conv: {"n": 20, "hits": 18}})  # too few scored windows
+    assert weak.weights()[conv]["weight"] == 0.0
+    chance = cal({conv: {"n": 200, "hits": 104}})  # not better than chance
+    assert chance.weights()[conv]["evidence"] == "NOT_BETTER_THAN_CHANCE"
+    good = cal({conv: {"n": 120, "hits": 90}})
+    w = good.weights()[conv]
+    assert w["evidence"] == "BEATS_CHANCE"
+    assert w["weight"] == 0.5
+    lo, _ = wilson(90, 120)
+    assert lo > 0.5
+    # the evidenced chain reading (net GEX positive, price 100 pts above the flip) joins the realised reading
+    flat = [25000.0] * 2 + zigzag(58, amp=0.0001)
+    g = gamma_regime(view(flat), 200.0, good)
+    assert g["basis_of_regime"] == "realised + positioning"
+    assert g["call_wall"] == 25200.0
+    inverse = cal({conv: {"n": 120, "hits": 30}})
+    assert inverse.weights()[conv]["orientation"] == -1.0
+
+
+def test_online_scoring_resolves_after_30_minutes() -> None:
+    c = cal()
+    t0 = t(10, 0)
+    bars = bars_from(zigzag(120), start=t(9, 15))
+    c.observe(t0, {"A": 5.0, "B": -5.0}, bars)
+    assert len(c.d["pending"]) == 1
+    c.observe(t0 + dt.timedelta(minutes=31), {"A": 5.0, "B": -5.0}, bars)
+    st = c.d["conventions"]
+    assert st["A"] == {"n": 1, "hits": 1}  # positive sign, realised mean reversion
+    assert st["B"] == {"n": 1, "hits": 0}
+
+
+def test_size_factor_penalises_gamma_mismatch_a_target_beyond_the_range_and_the_unbroken_opening_range() -> None:
+    ctx = day_context(view(zigzag(60)), t(10, 15), None, 15.2, cal())
     assert ctx["gamma"]["regime"] == "POSITIVE"
     brk = {"side": "CE", "archetype": "BREAKOUT", "management": {"t1_pts": 30.0}}
     rev = {"side": "CE", "archetype": "REVERSAL", "management": {"t1_pts": 30.0}}
-    fb, fr = context_size_factor(brk, ctx, 25020.0), context_size_factor(rev, ctx, 25020.0)
+    fb, fr = context_size_factor(brk, ctx, 25000.0), context_size_factor(rev, ctx, 25000.0)
     assert fb["gamma_fit"] < 1.0  # a breakout in positive gamma: dealers dampen the move
     assert fr["gamma_fit"] == 1.0  # a fade in positive gamma fits
     assert fb["gamma_fit"] >= 0.5
     far = {"side": "CE", "archetype": "REVERSAL", "management": {"t1_pts": 400.0}}
-    ff = context_size_factor(far, ctx, 25020.0)
+    ff = context_size_factor(far, ctx, 25000.0)
     assert ff["range_room"] < 1.0  # T1 lies beyond the expected range
     assert ff["range_room"] >= 0.5
-    assert all(0.25 <= x["factor"] <= 1.0 for x in (fb, fr, ff))  # never above full size
+    assert all(0.1 <= x["factor"] <= 1.0 for x in (fb, fr, ff))  # never above full size
+    # the opening range is soft: no 5-minute close beyond it yet → ×0.75, never a block
+    assert ctx["opening_gate"]["state"] == "INSIDE"
+    assert fr["opening_range"] == 0.75
+    up = {**ctx, "opening_gate": {"state": "BROKEN_UP", "open": True}}
+    assert context_size_factor(brk, up, 25000.0)["opening_range"] == 1.0
+    pe = {"side": "PE", "archetype": "BREAKOUT", "management": {"t1_pts": 30.0}}
+    assert context_size_factor(pe, up, 25000.0)["opening_range"] == 0.75
+    assert context_size_factor({**rev, "side": "PE"}, up, 25000.0)["opening_range"] == 1.0  # fades not penalised

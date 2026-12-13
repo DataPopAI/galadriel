@@ -813,13 +813,26 @@ because the dealer-sign convention cannot be observed on Fyers (no dealer positi
 "Day context", in the Strategies agent's payload as `day_context`):
 1. Expected range: R = open × (VIX / 19) % (VIX at the first quote from 09:15); consumed (H − L)/R, projections L + R_eff
    and H − R_eff, gap vs the previous close. A gap / trend day may exceed it: context and sizing, never a block.
-2. Opening-range gate (an objective, code-checkable hard veto): no entry of any strategy (registry, straddle, trend)
-   until a CLOSED 5-minute bar closes beyond the 09:15–09:30 high or low (`OPENING_RANGE_NOT_BROKEN`). The ORB triggers on
-   that very close. Missing 09:15–09:30 bars → `NO_OPENING_RANGE_DATA`, not applied that day (flagged) rather than
-   blocking the session.
-3. Gamma regime under the configured convention (dealers long calls / short puts — ASSUMED, flagged): g = sign(net GEX) ×
-   |tanh((ref − flip)/(0.5 R))|; POSITIVE ≥ 0.2, NEGATIVE ≤ −0.2, NEAR_FLIP between; UNKNOWN when GEX is null, OI stale or
-   the OI unit unverified. Its mathematical roles now:
+2. Opening range — **soft since 2026-12-14 00:55** (owner: "not a hard rule but just a simple part of trading system
+   which can be used in taking trading decisions"): state FORMING / INSIDE / BROKEN_UP / BROKEN_DOWN (first CLOSED
+   5-minute bar beyond the 09:15–09:30 high / low) / NO_OPENING_RANGE_DATA; never blocks; sizes ×0.75 before the break
+   and ×0.75 for a directional trade against the break side (fades not penalised); shown to the agents. (00:05–00:55 it
+   was a hard block, `OPENING_RANGE_NOT_BROKEN` — withdrawn.)
+3. Gamma regime — **measured, no assumed sign (2026-12-14 00:55; `engine/opt/gamma_regime.py`)**. Owner: "from options
+   data live feed and if required from historical data calculate gamma regime and use it. Do not use assumptions."
+   (00:05–00:55 it used the configured dealer convention flagged ASSUMED — withdrawn.)
+   - *Realised gamma* (the effect, always measured): VR(5) of the last 60 closed 1-minute futures bars and lag-1
+     autocorrelation; r = clip((median − VR)/IQR, −1, 1) against the 8-year distribution of the same statistic
+     (`tools/gamma_calibrate.py`, galadriel.candles_1m FUT). VR < 1 = moves revert (positive-gamma behaviour).
+   - *Positioning gamma* (the chain, live): net GEX at the reference under four conventions — dealers long calls /
+     short puts, dealers short both, the short-window OI-flow classification, and new **OI_SESSION_INFERRED** (OI added
+     since the previous session per strike, classified by the premium move since the session's first chain). Each is
+     scored every 5 minutes against the realised regime of the next 30 minutes (VR beyond the historical terciles);
+     history from the recorded chain sessions, then every live / paper session (`live_days`, no double counting).
+     Weight |2p̂ − 1| only with n ≥ 30 and the Wilson 95 % interval excluding ½ (orientation by the side it beats);
+     otherwise 0. GEX walls / flip are used only when their convention has positive evidence.
+   - g = (r + Σ w_c·o_c·sign(net_c)·|tanh((ref − flip_c)/(0.5 R))|) / (1 + Σ w_c); POSITIVE ≥ 0.2, NEGATIVE ≤ −0.2,
+     NEUTRAL, UNKNOWN (nothing measurable → no gamma effect anywhere). Its mathematical roles:
    - **sizing**: f_gamma = 1 − 0.5 × max(0, need × g) (need +1 for breakout / continuation / trend-day / long straddle,
      −1 for reversal / magnet): a breakout in strong positive gamma trades at ½ size, a fade in strong negative gamma at ½;
    - **range**: R_eff = R × (1 − 0.25 g), clipped [0.75 R, 1.25 R];
