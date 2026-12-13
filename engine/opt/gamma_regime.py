@@ -14,7 +14,8 @@ the gamma (Fyers has no dealer-positioning data), so this module does not posit 
 2. **Positioning gamma** (a forecast, from the live option chain): net GEX at the reference price under each sign
    convention the Options desk computes (engine/opt/gex.py: dealers long calls / short puts, dealers short both, the
    short-window OI-flow classification, and today's OI added since the previous session classified by its premium
-   move). Each convention is SCORED: every 30 minutes (non-overlapping windows) its sign is recorded and, 30 minutes later, compared with the
+   move). Each convention is SCORED: every 30 minutes (non-overlapping windows) its sign is recorded and, 30 minutes
+   later, compared with the
    realised regime over those 30 minutes (VR below the historical lower tercile = +, above the upper tercile = −, in
    between = not scored). Hits / n per convention persist across sessions (history from the chain recordings, then
    every live / paper session). Weight w_c = |2p̂ − 1| only when the Wilson 95 % interval excludes ½ with n ≥
@@ -168,8 +169,8 @@ class GammaCalibration:
         return 1.0 if vr <= float(hist["p33"]) else -1.0 if vr >= float(hist["p67"]) else None
 
     def observe(self, now: dt.datetime, nets: Mapping[str, Any], bars: Sequence[Mapping[str, Any]]) -> None:
-        """Online scoring (live / paper / replay): a sample of every convention's sign every 30 minutes (non-overlapping), resolved 30
-        minutes later against the realised VR of that window."""
+        """Online scoring (live / paper / replay): a sample of every convention's sign every 30 minutes
+        (non-overlapping windows), resolved 30 minutes later against the realised VR of that window."""
         ts = now.timestamp()
         if self.last_sample is None or ts - self.last_sample >= SAMPLE_EVERY_SEC:
             signs = {c: (1.0 if v > 0 else -1.0) for c, v in nets.items() if _f(v) not in (None, 0.0)}
