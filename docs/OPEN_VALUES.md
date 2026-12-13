@@ -185,7 +185,7 @@ Owner: data must be live and in sync on every trading day; after any restart eac
 ## Dynamic Trade Management Engine values (2026-12-12; engine/strat/dtme.py DEFAULTS, overridable in galadriel.dtme_config)
 - Mode ACTIVE (PAPER). Weights structure 0.25, order flow 0.25, delta/CVD 0.15, volume profile 0.15, options 0.15, indicators 0.05 (owner brief, initial).
 - Bands +60 / +25 / −24 / −59 (owner brief, initial). Hysteresis: 2 evaluations and ≥ 2 opposing components (≤ −25) for a drop into a negative band. Min coverage 0.60.
-- Evaluation every 15 s and on each closed bar; confirmed swing = 3 bars each side; structural trail k 0.5 × ATR, never closer than 0.5 × ATR to price; tick 0.05; stop moves < 0.5 pt ignored.
+- Evaluation every 15 s and on each closed bar; confirmed swing = 3 bars each side; structural trail k 0.5 × ATR, never closer than 0.5 × ATR to price; tick 0.05; stop moves < 0.5 pt ignored. **Superseded 2026-12-14:** the trail follows confirmed 5-minute swings − max(0.5 × ATR1, 0.3 × ATR5) (section "Day context and structure-first exit values"); the 1-minute swings (3 bars) remain only in the continuation score's structure component (early warning).
 - Partial fraction 0.5 at T1; one weakening partial (in profit ≥ 1R, ≥ 2 lots); structural invalidation needs H ≤ −60 with flow and delta ≤ −25; option lagging when premium change < 0.35 × Δ × index move.
 - AI budget per day: $25 (AGENTS_DAILY_BUDGET_USD default; owner 2026-12-12 09:12 confirmed "cap each day's live budget to $25"); replays use the same cap per replayed day.
 - All research defaults — calibrate on separate training / validation / out-of-sample sessions after the PAPER month.
