@@ -233,3 +233,4 @@ web/dist/
 .DS_Store
 .vscode/
 .idea/
+graphify-out/
