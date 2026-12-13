@@ -241,3 +241,44 @@ def test_m5_a_refiring_setup_is_the_same_opportunity() -> None:
     assert _opportunity_key(a) != _opportunity_key(c)
     assert _opportunity_key(a) != _opportunity_key(d)
     assert _opportunity_key({"strategy": "flow_ofi_thin_book", "side": "CE", "level_price": None})[2] == "-"
+
+
+def test_journal_mode_follows_the_broker_that_fills(tmp_path: Path) -> None:
+    """Owner 2026-12-14: paper AND live trades are journalled; every journal row was hard-coded PAPER before."""
+    import json
+
+    from agents.broker import LiveBroker, PaperBroker
+    from agents.risk import Quote
+    from agents.supervisor import Supervisor
+    from tests.unit.test_agents import runtime
+    from tools.journal_backfill import rows_for, trades_from
+
+    rt = runtime(tmp_path)
+    sup = rt.orch.supervisor
+    assert isinstance(rt.broker, PaperBroker)
+    assert sup.mode == "PAPER"
+    assert sup.fill_model == "PAPER_V1"
+    live = Supervisor(sup.cfg, sup.s, sup.guard, rt.book, LiveBroker(), sup.store, sup.lot, sup.alert)
+    assert live.mode == "LIVE"
+    assert live.fill_model == "BROKER_FILL"
+    assert rt.book.mode == "LIVE"  # the book's FILL rows carry the same mode
+    rt.book.mode = "PAPER"
+    now = dt.datetime(2026, 12, 14, 10, 0, tzinfo=IST)
+    pos = {"trade_id": "T2", "symbol": "NSE:NIFTY2612225500CE", "side": "CE", "strike": 25500.0, "lots": 1,
+           "units": 65, "entry": 100.0, "stop": 80.0, "target": 130.0, "opened": now.isoformat(),
+           "mgmt": {"state": "OPEN"}}  # fmt: skip
+    rt.book.st["position"] = pos
+    rt.broker.st["positions"][pos["symbol"]] = 65
+    q = Quote(pos["symbol"], 25500.0, "CE", bid=109.0, ask=111.0, ltp=110.0, age_sec=0.0, ask_qty5=5000)
+    sup._sell(pos, 1, "TARGET", q, now)
+    rows = [json.loads(x) for x in rt.book.journal.read_text().splitlines()]
+    assert {r["mode"] for r in rows if r.get("event", "").startswith("FILL")} == {"PAPER"}
+    t = {
+        "buy": {**pos, "mode": "LIVE", "expiry": "2026-12-22"},
+        "sell": {"closed": now.isoformat(), "lots": 1, "exit": 109.0, "pnl": 500.0, "costs": 85.0},
+        "parts": [],
+    }
+    x = rows_for(t, "h")
+    assert x is not None
+    assert x["trade"]["mode"] == "LIVE"
+    assert trades_from([]) == []

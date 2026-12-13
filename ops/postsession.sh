@@ -14,6 +14,10 @@ if [[ -f "$REC/$today/manifest.json" ]]; then
 else
   echo "postsession: no finished recording for $today (holiday or recorder down); archive skipped"
 fi
+# every trading day: reconcile the day's paper / live trades into the Trading Journal (trade_log). Idempotent by
+# trade_id; the supervisor already journals live through the WAL — this catches anything the WAL could not write
+# (owner 2026-12-14 05:04). Exit 2 = a day still has trades missing from the journal (logged, alerts the unit).
+.venv/bin/python -m tools.journal_backfill || rc=1
 if [[ -n "${RECORDINGS_S3_BUCKET:-}" ]]; then
   .venv/bin/python tools/upload_recordings.py || rc=1
 else

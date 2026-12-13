@@ -67,6 +67,8 @@ class Broker(Protocol):
 
 
 class PaperBroker:
+    mode = "PAPER"
+
     def __init__(self, path: Path, quote_max_age_sec: float = 10.0) -> None:
         self.path, self.max_age = path, quote_max_age_sec
         self.st: dict[str, Any] = {"day": "", "orders": {}, "positions": {}, "seq": 0}
@@ -142,6 +144,8 @@ class PaperBroker:
 class LiveBroker:
     """The locked placeholder: every call refuses. The real Fyers broker is agents/live_broker.FyersLiveBroker, built
     by agents/runner.make_broker only when every LIVE gate passes."""
+
+    mode = "LIVE"
 
     def place(self, *_a: Any, **_k: Any) -> Order:
         raise RuntimeError("LIVE is locked; PAPER only")

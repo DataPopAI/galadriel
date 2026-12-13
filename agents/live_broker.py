@@ -137,6 +137,8 @@ def _tick(px: float, up: bool) -> float:
 
 
 class FyersLiveBroker:
+    mode = "LIVE"
+
     def __init__(  # noqa: PLR0917
         self,
         client: FyersClient,

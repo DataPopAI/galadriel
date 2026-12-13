@@ -65,6 +65,11 @@ class Supervisor:
     ) -> None:
         self.cfg, self.s, self.guard, self.book, self.broker, self.store = cfg, s, guard, book, broker, store
         self.lot, self.alert = lot, alert
+        # the journal's mode comes from the broker that actually fills (owner 2026-12-14: paper AND live trades are
+        # registered); before, every journal row was hard-coded PAPER — a LIVE fill would have been journalled as paper
+        self.mode = str(getattr(broker, "mode", "PAPER"))
+        self.fill_model = "PAPER_V1" if self.mode == "PAPER" else "BROKER_FILL"
+        book.mode = self.mode
         self.error: str | None = None
         self.last_action: dict[str, Any] | None = None
         self.exit_attempts = 0
@@ -337,7 +342,7 @@ class Supervisor:
         seq = int(pos.get("dtme_seq") or 0) + 1
         pos["dtme_seq"] = seq
         row = {
-            "trade_id": pos["trade_id"], "mode": "PAPER", "seq": seq, "ts": now.isoformat(timespec="seconds"),
+            "trade_id": pos["trade_id"], "mode": self.mode, "seq": seq, "ts": now.isoformat(timespec="seconds"),
             "event": event, "action": None if act is None else act.kind, "reason": None if act is None else act.reason,
             "continuation_score": ds.get("score"), "band": ds.get("band"), "structure": ds.get("structure"),
             "components": {k: v.get("score") for k, v in (ds.get("components") or {}).items()},
@@ -403,7 +408,7 @@ class Supervisor:
             j = self.store.journal_for(now)
             j.stop(
                 str(pos["trade_id"]),
-                "PAPER",
+                self.mode,
                 now,
                 float(act.stop_fut or 0),
                 f"Stop to Nifty {pts(float(act.stop_fut or 0))} ({act.reason.lower()}).",
@@ -467,7 +472,7 @@ class Supervisor:
             if self.store is not None:
                 self.store.journal_for(now).scale_out(
                     str(pos["trade_id"]),
-                    "PAPER",
+                    self.mode,
                     now,
                     sold,
                     float(o.avg_price),
@@ -510,8 +515,8 @@ class Supervisor:
         expiry = pos.get("expiry") or now.date().isoformat()
         trade = {
             "trade_id": pos["trade_id"],
-            "mode": "PAPER",
-            "fill_model": "PAPER_V1",
+            "mode": self.mode,
+            "fill_model": self.fill_model,
             "trade_group_id": pos["trade_id"],
             "session_date": now.date(),
             "session_type": "NORMAL",
@@ -552,7 +557,7 @@ class Supervisor:
             j.entry(trade, reasons, desc)
             j.stop(
                 str(pos["trade_id"]),
-                "PAPER",
+                self.mode,
                 now,
                 float(m["stop_fut"]),
                 f"Stop set at Nifty {pts(m['stop_fut'])} (premium backstop {inr(float(m['backstop_premium'] or 0))}).",
@@ -578,7 +583,7 @@ class Supervisor:
             j = self.store.journal_for(now)
             j.exit(
                 str(pos["trade_id"]),
-                "PAPER",
+                self.mode,
                 now,
                 int(trade["lots"]),
                 float(trade["exit"]),
@@ -769,8 +774,8 @@ def open_structure(  # noqa: PLR0917
                 sup.store.journal_for(now).entry(
                     {
                         "trade_id": f"{trade_id}-{lg['side']}",
-                        "mode": "PAPER",
-                        "fill_model": "PAPER_V1",
+                        "mode": sup.mode,
+                        "fill_model": sup.fill_model,
                         "trade_group_id": trade_id,
                         "session_date": now.date(),
                         "session_type": "NORMAL",
@@ -875,7 +880,7 @@ def sell_structure(
                 gross = (float(lg.get("exit") or 0) - float(lg["entry"])) * units
                 self.store.journal_for(now).exit(
                     f"{pos['trade_id']}-{lg['side']}",
-                    "PAPER",
+                    self.mode,
                     now,
                     int(pos["lots"]),
                     float(lg.get("exit") or 0),

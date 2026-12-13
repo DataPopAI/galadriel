@@ -77,6 +77,7 @@ def rows_for(t: Mapping[str, Any], config_hash: str) -> dict[str, Any] | None:
         dt.date.fromisoformat(str(b["expiry"])[:10]) if b.get("expiry") else expiry_of(str(b["symbol"]), opened.date())
     )
     tid = str(b.get("trade_id") or f"A{opened:%Y%m%d-%H%M%S}-{b.get('strategy') or 'agent'}")[:60]
+    mode = "LIVE" if str(b.get("mode") or "PAPER").upper() == "LIVE" else "PAPER"  # the broker that filled it
     mg = b.get("mgmt") or {}
     entry, stop = float(b["entry"]), float(b.get("stop") or 0)
     net = round(sum(float(p.get("pnl") or 0) for p in parts) + float(s.get("pnl") or 0), 2)
@@ -84,7 +85,8 @@ def rows_for(t: Mapping[str, Any], config_hash: str) -> dict[str, Any] | None:
     risk_lot = round((entry - stop) * LOT, 2) if stop and entry > stop else None
     return {
         "trade": {
-            "trade_id": tid, "mode": "PAPER", "fill_model": "PAPER_V1", "trade_group_id": tid,
+            "trade_id": tid, "mode": mode, "fill_model": "PAPER_V1" if mode == "PAPER" else "BROKER_FILL",
+            "trade_group_id": tid,
             "session_date": opened.date(), "session_type": "EXPIRY" if exp == opened.date() else "NORMAL",
             "strategy_id": str(b.get("strategy") or "agent"), "strategy_version": 1,
             "decision_id": str(b.get("decision_id") or f"agents-journal:{tid}"), "symbol": b["symbol"],
@@ -111,7 +113,7 @@ def backfill(dsn: str, journal_path: Path, wal_dir: Path, config_hash: str, dry:
 
     trades = trades_from(journal_path.read_text().splitlines()) if journal_path.exists() else []
     with psycopg.connect(dsn, autocommit=True) as conn:
-        have = {r[0] for r in conn.execute("SELECT trade_id FROM galadriel.trade_log WHERE mode = 'PAPER'")}
+        have = {r[0] for r in conn.execute("SELECT trade_id FROM galadriel.trade_log")}
     done, skipped = [], 0
     store = Store(wal_dir, config_hash, None if dry else dsn)
     for t in trades:
@@ -125,26 +127,40 @@ def backfill(dsn: str, journal_path: Path, wal_dir: Path, config_hash: str, dry:
             continue
         j = store.journal_for(x["opened"])
         j.entry(tr, x["reasons"], f"Bought {float(tr['strike']):g} {tr['option_type']} ×{tr['lots']} at "
-                                  f"{inr(float(tr['entry_price']))} ({tr['strategy_id']}; PAPER, AI agents).")  # fmt: skip
+                                  f"{inr(float(tr['entry_price']))} ({tr['strategy_id']}; {tr['mode']}, AI agents).")  # fmt: skip
         if x["stop_fut"] is not None:
-            j.stop(tr["trade_id"], "PAPER", x["opened"], float(x["stop_fut"]),
+            j.stop(tr["trade_id"], tr["mode"], x["opened"], float(x["stop_fut"]),
                    f"Stop set at Nifty {pts(float(x['stop_fut']))}.", first=True)  # fmt: skip
         elif tr["stop_premium"]:
-            j.stop(tr["trade_id"], "PAPER", x["opened"], float(tr["stop_premium"]),
+            j.stop(tr["trade_id"], tr["mode"], x["opened"], float(tr["stop_premium"]),
                    f"Premium stop {inr(float(tr['stop_premium']))}.", first=True)  # fmt: skip
         for p in x["parts"]:
             pts_ts = dt.datetime.fromisoformat(str(p.get("closed") or p["ts"]))
-            j.scale_out(tr["trade_id"], "PAPER", pts_ts, int(p["lots"]), float(p["exit"]),
+            j.scale_out(tr["trade_id"], tr["mode"], pts_ts, int(p["lots"]), float(p["exit"]),
                         f"Sold {p['lots']} lots at {inr(float(p['exit']))} ({str(p.get('reason') or '').lower()}).")  # fmt: skip
         s = x["sell"]
-        j.exit(tr["trade_id"], "PAPER", x["closed"], int(s["lots"]), float(s["exit"]), str(s.get("reason") or "EXIT"),
+        j.exit(tr["trade_id"], tr["mode"], x["closed"], int(s["lots"]), float(s["exit"]), str(s.get("reason") or "EXIT"),
                {"fees": x["fees"], "gross_pnl": round(x["net"] + x["fees"], 2), "net_pnl": x["net"],
                 "r_multiple": x["r"]},
                f"Sold {s['lots']} lots at {inr(float(s['exit']))} ({s.get('reason')}). Trade {inr(x['net'])}.")  # fmt: skip
     flushed = 0 if dry else store.flush()
     failed = {} if dry or store.writer is None else dict(store.writer.failed)
+    # per-day check (owner 2026-12-14: every day's paper and live trades must be in the journal): closed single-leg
+    # trades in the file vs trade_log rows of that day, after this run's writes
+    by_day: dict[str, dict[str, int]] = {}
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        have_now = {r[0]: str(r[1]) for r in conn.execute("SELECT trade_id, session_date FROM galadriel.trade_log")}
+    for t in trades:
+        x = rows_for(t, config_hash)
+        if x is None:
+            continue
+        d = x["trade"]["session_date"].isoformat()
+        c = by_day.setdefault(d, {"in_file": 0, "in_journal": 0})
+        c["in_file"] += 1
+        c["in_journal"] += int(x["trade"]["trade_id"] in have_now)
+    missing = {d: c for d, c in by_day.items() if c["in_journal"] < c["in_file"]}
     return {"trades_in_file": len(trades), "written": done, "skipped": skipped, "rows_flushed": flushed,
-            "failed": failed}  # fmt: skip
+            "failed": failed, "by_day": by_day, "days_with_missing": missing}  # fmt: skip
 
 
 def main() -> int:
@@ -159,7 +175,7 @@ def main() -> int:
         res = backfill(dsn, state_dir() / "agents" / "agents_journal.jsonl", Path(tmp), cfg.config_hash,
                        dry="--dry-run" in sys.argv)  # fmt: skip
     print(json.dumps(res, indent=1, default=str))
-    return 0 if not res["failed"] else 2
+    return 0 if not res["failed"] and ("--dry-run" in sys.argv or not res["days_with_missing"]) else 2
 
 
 if __name__ == "__main__":

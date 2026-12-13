@@ -78,6 +78,7 @@ def quote_for(view: Mapping[str, Any], side: str, strike: float, now: dt.datetim
 class PaperBook:
     def __init__(self, path: Path, journal: Path, capital: float):
         self.path, self.journal = path, journal
+        self.mode = "PAPER"  # set by the Supervisor from the broker that fills (PAPER | LIVE)
         self.st: dict[str, Any] = {"capital": capital, "peak": capital, "day": "", "week": "", "month": "",
                                    "pnl_day": 0.0, "pnl_week": 0.0, "pnl_month": 0.0, "open_day": capital,
                                    "open_week": capital, "open_month": capital, "position": None,
@@ -109,7 +110,7 @@ class PaperBook:
         prev = self.entries_today()
         self.st["position"] = pos
         self.st["entries_today"] = prev + 1
-        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
+        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": self.mode, **pos})
         self.save()
         return pos
 
@@ -145,7 +146,7 @@ class PaperBook:
                         "exit_rule": plan.get("exit_rule"), "thesis_target": plan.get("thesis_target"),
                         "level_price": plan.get("level_price"), "entry_fut": plan.get("nifty_fut")})  # fmt: skip
         self.st["position"] = pos
-        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": "PAPER", **pos})
+        self.log({"ts": pos["opened"], "event": "FILL_BUY", "mode": self.mode, **pos})
         self.save()
         return pos
 
@@ -167,7 +168,7 @@ class PaperBook:
                 "closed": now.isoformat(timespec="seconds"), "partial": True}  # fmt: skip
         pos["lots"], pos["units"] = int(pos["lots"]) - lots, int(pos["units"]) - units
         self.st["trades_today"] = [*self.st["trades_today"], part]
-        self.log({"ts": part["closed"], "event": "FILL_SELL_PART", "mode": "PAPER", "symbol": pos["symbol"], **part})
+        self.log({"ts": part["closed"], "event": "FILL_SELL_PART", "mode": self.mode, "symbol": pos["symbol"], **part})
         self.save()
         return part
 
@@ -187,7 +188,7 @@ class PaperBook:
                  "thesis": pos.get("thesis")}  # fmt: skip
         self.st["trades_today"] = [*self.st["trades_today"], trade]
         self.st["position"] = None
-        self.log({"ts": trade["closed"], "event": "FILL_SELL", "mode": "PAPER", "symbol": pos["symbol"], **trade})
+        self.log({"ts": trade["closed"], "event": "FILL_SELL", "mode": self.mode, "symbol": pos["symbol"], **trade})
         self.save()
         return trade
 
