@@ -53,6 +53,12 @@ def _market_window() -> str | None:
     return None
 
 
+DAILY_SQL = (
+    "INSERT INTO galadriel.candles_daily (symbol, trade_date, instrument, open, high, low, close, volume, oi, "
+    "expiry, source, calc_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING"
+)
+
+
 class BackfillRefusedError(RuntimeError):
     pass
 
@@ -201,10 +207,7 @@ class Runner:
     def job_daily(self) -> str:
         years = int(self.cfg.opt.IV_BACKFILL_YEARS)
         start = self.start_date(years)
-        sql = (
-            "INSERT INTO galadriel.candles_daily (symbol, trade_date, instrument, open, high, low, close, volume, oi, "
-            "expiry, source, calc_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING"
-        )
+        sql = DAILY_SQL
         for sym, inst in ((UNDERLYING, "SPOT"), (VIX, "VIX")):
             cs = self.client.candles(sym, "D", start, self.yesterday, "BACKFILL_DAILY")
             self._insert(
@@ -252,6 +255,28 @@ class Runner:
             )
             n += 1
         return f"index+VIX from {start}, {n} futures contracts"
+
+    def fill_recent(self, since: dt.date) -> dict[str, int]:
+        """Gap repair (tools/gap_repair.py): daily SPOT / VIX / near-month future and 1-minute SPOT candles from
+        ``since`` to yesterday, through the same requests and inserts as ``job_daily`` / ``job_spot_1m``
+        (ON CONFLICT DO NOTHING: nothing stored is changed or deleted)."""
+        out: dict[str, int] = {}
+        if since > self.yesterday:
+            return out
+        for sym, inst in ((UNDERLYING, "SPOT"), (VIX, "VIX")):
+            cs = self.client.candles(sym, "D", since, self.yesterday, "GAP_REPAIR_DAILY")
+            self._insert(DAILY_SQL, [(sym, c.trade_date, inst, c.open, c.high, c.low, c.close, c.volume, c.oi, None,
+                                      "HISTORY_API", CALC_VERSION) for c in cs])  # fmt: skip
+            out[f"daily_{inst}"] = len(cs)
+        live = self.master().near_future("NIFTY", self.today)
+        cs = self.client.candles(live.ticker, "D", since, self.yesterday, "GAP_REPAIR_DAILY", oi=True)
+        self._insert(DAILY_SQL, [(live.ticker, c.trade_date, "FUT", c.open, c.high, c.low, c.close, c.volume, c.oi,
+                                  live.expiry, "HISTORY_API", CALC_VERSION) for c in cs])  # fmt: skip
+        out["daily_FUT"] = len(cs)
+        cs = self.client.candles(UNDERLYING, "1", since, self.yesterday, "GAP_REPAIR_1M")
+        self._insert_1m(UNDERLYING, "SPOT", cs, None, "HISTORY_API")
+        out["spot_1m"] = len(cs)
+        return out
 
     def job_spot_1m(self) -> str:
         start = self.start_date(int(self.cfg.opt.IV_BACKFILL_YEARS))

@@ -45,6 +45,7 @@ __all__ = [
     "pending_sessions",
     "read_live_state",
     "read_watermark",
+    "repair_pending",
     "row_from_candles",
     "row_from_desk",
     "set_watermark",
@@ -347,6 +348,25 @@ def pending_sessions(conn: psycopg.Connection, after: dt.date | None, until: dt.
             (after, until, IND_SYMBOL),
         ).fetchall()
     ]
+
+
+def repair_pending(  # noqa: PLR0917
+    conn: psycopg.Connection, cfg: Config, after: dt.date | None, until: dt.date, bps: int, t_open: dt.time,
+    t_close: dt.time,
+) -> list[str]:  # fmt: skip
+    """Rebuild every pending session (stored futures candles, no row) from candles, oldest first (§8.6). Shared by
+    the post-session archive (tools/ob_archive.py) and the pre-session gap repair (tools/gap_repair.py)."""
+    repaired = []
+    for d in pending_sessions(conn, after, until):
+        prior = load_prior(conn, cfg, d, bps)
+        sym, slot, st, cb = candle_bars(conn, d)
+        row = row_from_candles(cfg, d, st, sym, cb, prior.trailing_full_vols, prior.close, slot, t_open)
+        if row is not None and write_row(conn, cfg, row):
+            update_naked(conn, cfg, row)
+            write_close_analysis(conn, close_analysis(conn, cfg, row, None, t_close, None))
+            set_watermark(conn, cfg, d)
+            repaired.append(d.isoformat())
+    return repaired
 
 
 def write_live_bars(

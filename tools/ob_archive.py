@@ -78,17 +78,7 @@ def indicators_daily(  # noqa: PLR0917
     }
     bars = [(t, *merged[t]) for t in sorted(merged)]
     out["live_bars"] = ia.write_live_bars(conn, ob.ticker, bars, stype, lot)
-    repaired = []
-    for d in ia.pending_sessions(conn, wm, day - dt.timedelta(days=1)):
-        prior = ia.load_prior(conn, cfg, d, bps)
-        sym, slot, st, cb = ia.candle_bars(conn, d)
-        row = ia.row_from_candles(cfg, d, st, sym, cb, prior.trailing_full_vols, prior.close, slot, t_open)
-        if row is not None and ia.write_row(conn, cfg, row):
-            ia.update_naked(conn, cfg, row)
-            ia.write_close_analysis(conn, ia.close_analysis(conn, cfg, row, None, t_close, None))
-            ia.set_watermark(conn, cfg, d)
-            repaired.append(d.isoformat())
-    out["gap_repaired"] = repaired
+    out["gap_repaired"] = ia.repair_pending(conn, cfg, wm, day - dt.timedelta(days=1), bps, t_open, t_close)
     # weekdays after the watermark with no stored candles: a holiday, or a gap needing one history request
     # (tools/ind_backfill.py --gap-fetch). Reported, never silently skipped (§8.6).
     have = {r[0] for r in conn.execute(
