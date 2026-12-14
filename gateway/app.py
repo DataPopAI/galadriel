@@ -447,8 +447,8 @@ def finish_body(body: dict[str, Any]) -> None:
         body["signals_sim"] = body.pop("signals")
         taken = trade_tags(taken_trades(str(day)) if day else [])
         # no trade taken yet today: the live simulation's trades, marked sim (owner 2026-12-07 18:07)
-        body["signals"] = taken or trade_tags([{**o, "source": "LIVE_SIM"} for o in body["signals_sim"] or []
-                                               if o.get("kind") == "SIGNAL"])  # fmt: skip
+        body["signals"] = taken  # paper / live trades only: simulation is never drawn (owner 2026-12-14 10:29)
+        body["signals_sim"] = []
     else:
         body["signals"] = trade_tags(read_signals(str(day)) if day else [])
     for sg in body["signals"]:

@@ -1164,3 +1164,25 @@ Tests: 1,231 pass. Deployed 475b383 at ~05:19 IST (health 302); f9bca14 (replay 
   never learned.
 - **Trading journal:** only Month and Year filters (default this month); every paper and live trade of that month,
   summaries side by side, never summed.
+
+## 30. Paper trading only — no simulation (owner 2026-12-14 10:29)
+
+The live view no longer runs the opportunity tracker's simulated trades (`LiveView.simulate` False in the live run; a
+checkpoint's earlier simulated trades are cleared), writes no LIVE_SIM signals file at the close, and the dashboard
+never draws or lists simulated trades (`trade_tags` returns only PAPER / LIVE trades taken or whole-system replay
+trades; the option list drops SIM). The only trading is the agents' PaperBroker. Kept, because they are analysis and
+learning, not trading, and are never shown as trades: replays (`live_view --check`, the Saturday review, the
+whole-system agent replays) and the counterfactual ledger (each candidate simulated 1 lot forward for learning).
+
+**Would today's simulated trades have been paper trades?** flow_ofi_thin_book PE 26000 (SIM +₹5,337, 5 lots, T2 in
+1 m 48 s): the agents decided it at 09:25:45 but by Risk's approval (09:26:15) price had left the level
+(PLAN_BLOCKED_NOT_AT_KEY_LEVEL) — taking it then would have been a chase. absorption_breakout PE 26000 (SIM −₹1,262)
+and trapped_reversal PE 25900 (SIM −₹1,900): not selected, correctly. Counterfactual ledger, 1 lot each, the five
+candidates the agents saw: missed winners +₹1,686.50 (vp_lvn_traversal +948.86 RISK_REJECT; flow_ofi +737.64), avoided
+losers −₹2,198.76 (absorption −47.26, trapped_reversal −1,020.39, trend_day_momentum −1,131.11 RISK_REJECT): the
+refusals saved ₹512 per lot this morning. One morning is not evidence.
+
+**Open finding (not changed — risk control, owner decision):** `STRIKE_NOT_PLAN_STRIKE` (09:36:13). Risk re-derives the
+plan at approval, ~20–30 s after the decision's snapshot; if the market moved, the delta-band strike shifts one step and
+the whole trade is rejected rather than re-priced on the current plan's strike (every other risk check would still
+apply). Proposed fix: approve on the re-derived plan's strike and re-size; needs the owner's approval.

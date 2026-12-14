@@ -109,9 +109,9 @@ def trade_tags(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     taken = [o for o in items if o.get("kind") == "TAKEN"]
     if taken:
         return taken
-    # owner 2026-12-07 18:07: show the day's trades on the chart — on a day the agents took none, the system's
-    # own simulated paper trades (the live view's tracker, LIVE_SIM) are drawn, marked sim, never as taken
-    return [{**o, "sim": True} for o in items if o.get("kind") == "SIGNAL" and o.get("source") == "LIVE_SIM"]
+    # owner 2026-12-14 10:29: no simulation results are displayed — only trades actually taken (PAPER / LIVE) and
+    # whole-system replay trades (was: the live view's simulated LIVE_SIM trades on a day the agents took none)
+    return []
 
 
 def taken_trades(day: str) -> list[dict[str, Any]]:

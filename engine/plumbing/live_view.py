@@ -179,6 +179,8 @@ def _hours(meta: Mapping[str, Any]) -> tuple[dt.time, dt.time]:
 class LiveView:
     """Desks fed incrementally from the recording; ``payload`` builds the dashboard view."""
 
+    simulate: bool = True  # the opportunity tracker's simulated trades: replays only; the live run sets False
+
     def __init__(self, cfg: Any, session: Path, meta: Mapping[str, Any], static: Mapping[str, Any] | None = None):
         self.cfg = cfg
         self.session = session
@@ -373,8 +375,12 @@ class LiveView:
                 "bars": bars[-40:],
                 "vol_gate": dict(self.volgate.last),
             }  # fmt: skip  (bars: the whole-market read; vol_gate: the VRP size halving, engine.risk.regime)
-            self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
-        self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns), self.last_ob.get("atr_1m"))
+            if self.simulate:
+                self.opps.on_signals(now, view, lambda sym: self._quote_age(sym, now_ns))
+        # owner 2026-12-14 10:29: the live system performs ONLY paper trading (the agents' PaperBroker) — no
+        # simulated trades; replays (``--check``, the weekly review) still simulate for grading and learning
+        if self.simulate:
+            self.opps.update(now, fut, lambda sym: self._bid(sym, now_ns), self.last_ob.get("atr_1m"))
 
     def _read_view(self) -> dict[str, Any]:
         """What ``arbitration.market_read`` reads: ATR, CVD, session VWAP, auction state, the last 1-minute bars."""
@@ -1168,6 +1174,9 @@ def run(
     else:
         lv = LiveView(cfg, session, meta, _static(cfg, today, t_open, t_close, stype))
         log.info("live view for %s (%s), catching up on the recording", today, stype)
+    lv.simulate = check_only  # live: paper trading only, no simulated trades (owner 2026-12-14 10:29)
+    if not check_only:
+        lv.opps.items.clear()  # a checkpoint taken before this rule must not carry simulated trades into the view
     last_write = 0.0
     last_ck = time.monotonic()
     ck_child: int | None = None
@@ -1203,7 +1212,8 @@ def run(
     _write({"ts": end.isoformat(timespec="seconds"), "data_ts": _iso(lv.last_ns) if lv.last_ns else None,
             "records": lv.records, **h}, status_out)  # fmt: skip
     log.info("session over: live view stopped (%d records)", lv.records)
-    write_signals(today.isoformat(), list(lv.opps.items), "REPLAY" if check_only else "LIVE_SIM")
+    if check_only:  # live: no simulated trades are recorded (paper trading only)
+        write_signals(today.isoformat(), list(lv.opps.items), "REPLAY")
     write_rejects(today.isoformat(), list(lv.opps.reject_log))
     log.info("opportunities %s: %s", today, json.dumps(lv.opps.summary()))
     log.info("book exclusions %s: %s", today, json.dumps(lv.strat.get("excluded") or {}))

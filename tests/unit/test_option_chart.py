@@ -64,7 +64,7 @@ def test_contracts_list_trades_first_with_markers(tmp_path: Path, monkeypatch: p
     sig = tmp_path / "signals"
     sig.mkdir()
     (sig / f"{DAY}.json").write_text(json.dumps([
-        {"kind": "SIGNAL", "source": "LIVE_SIM", "symbol": "NSE:NIFTY26D1526000PE", "strike": 26000, "side": "PE",
+        {"kind": "SIGNAL", "source": "REPLAY", "symbol": "NSE:NIFTY26D1526000PE", "strike": 26000, "side": "PE",
          "expiry": "2026-12-15", "entry_premium": 120.0, "stop_premium": 90.0, "target_premium": 170.0,
          "ts": f"{DAY}T10:00:00+05:30", "status": "TARGET", "exit_premium": 171.0, "pnl_net": 3200.0}]))  # fmt: skip
     jr = tmp_path / "agents"
@@ -77,7 +77,7 @@ def test_contracts_list_trades_first_with_markers(tmp_path: Path, monkeypatch: p
                "ts": f"{DAY}T11:00:00+05:30", "strategy": "x", "pipeline_verdict": "TO_RISK"},
               {"day": DAY, "symbol": "NSE:NIFTY26D1526300CE", "strike": 26300, "side": "CE", "expiry": "2026-12-15",
                "ts": f"{DAY}T11:00:00+05:30", "strategy": "y", "pipeline_verdict": "NOT_SELECTED"}]  # fmt: skip
-    cs = contracts(DAY, ledger, live_sim=[])
+    cs = contracts(DAY, ledger)
     assert [c["symbol"] for c in cs] == [SYM, "NSE:NIFTY26D1526000PE", "NSE:NIFTY26D1526200CE"]
     assert cs[0]["label"] == "Nifty 15 Dec 26 26100 CE"
     assert cs[0]["roles"] == ["PAPER"]
@@ -87,17 +87,22 @@ def test_contracts_list_trades_first_with_markers(tmp_path: Path, monkeypatch: p
     assert cs[2]["roles"] == ["CANDIDATE"]
 
 
-def test_live_day_lists_the_live_simulation_and_only_selected_candidates(
+def test_simulated_trades_are_never_listed_and_only_selected_candidates_are(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Owner 2026-12-14 10:13: the bubbles (the live view's simulation) and the list showed different contracts."""
+    """Owner 2026-12-14 10:29: no simulation results — the list is paper / live / replay trades + selected."""
     monkeypatch.setenv("GALADRIEL_STATE_DIR", str(tmp_path))
-    live = [{"kind": "SIGNAL", "source": "LIVE_SIM", "symbol": "NSE:NIFTY26D1525900PE", "strike": 25900, "side": "PE",
-             "ts": f"{DAY}T09:37:10+05:30", "entry_premium": 110.0, "exit_premium": 104.0, "status": "TIME_STOP"},
-            {"kind": "REJECT", "symbol": "NSE:NIFTY26D1525800PE"}]  # fmt: skip
+    sig = tmp_path / "signals"
+    sig.mkdir()
+    (sig / f"{DAY}.json").write_text(json.dumps([
+        {"kind": "SIGNAL", "source": "LIVE_SIM", "symbol": "NSE:NIFTY26D1525900PE", "strike": 25900, "side": "PE",
+         "entry_premium": 110.0},
+        {"kind": "SIGNAL", "source": "REPLAY", "symbol": "NSE:NIFTY26D1526000PE", "strike": 26000, "side": "PE",
+         "entry_premium": 150.0}]))  # fmt: skip
     ledger = [{"day": DAY, "symbol": "NSE:NIFTY26D1526100PE", "strike": 26100, "side": "PE",
-               "pipeline_verdict": "NOT_SELECTED"}]  # fmt: skip
-    cs = contracts(DAY, ledger, live_sim=live)
-    assert [c["symbol"] for c in cs] == ["NSE:NIFTY26D1525900PE"]
-    assert cs[0]["roles"] == ["SIM"]
-    assert cs[0]["trades"][0]["exit"] == 104.0
+               "pipeline_verdict": "NOT_SELECTED"},
+              {"day": DAY, "symbol": "NSE:NIFTY26D1526150PE", "strike": 26150, "side": "PE",
+               "pipeline_verdict": "RISK_REJECT"}]  # fmt: skip
+    cs = contracts(DAY, ledger)
+    assert [(c["symbol"], c["roles"]) for c in cs] == [("NSE:NIFTY26D1526000PE", ["REPLAY"]),
+                                                       ("NSE:NIFTY26D1526150PE", ["CANDIDATE"])]  # fmt: skip
