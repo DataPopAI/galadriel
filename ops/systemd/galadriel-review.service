@@ -1,5 +1,7 @@
 # Weekend review (owner 2026-12-06): replay the week's sessions on the current code, grade every trade and every
 # refused setup, accumulate learning/history.jsonl, refit the learned layers, write reviews/<date>.md.
+# 2026-12-14: one replay at a time — two parallel live-view replays (~2 GB each) were killed (rc -9, out of
+# memory) on 13 Dec, so the weekly review never finished.
 [Unit]
 Description=Galadriel weekend review (replay, grade, learn)
 After=network-online.target
@@ -10,6 +12,6 @@ User=galadriel
 WorkingDirectory=/home/galadriel/galadriel
 EnvironmentFile=/etc/galadriel/env
 Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
-ExecStart=/home/galadriel/galadriel/.venv/bin/python tools/weekend_review.py --days 7 --parallel 2
+ExecStart=/home/galadriel/galadriel/.venv/bin/python tools/weekend_review.py --days 7 --parallel 1
 Nice=10
-TimeoutStartSec=6h
+TimeoutStartSec=10h

@@ -1336,3 +1336,27 @@ allowed vs refused by the gate, direction changes per day. Run pending (see the 
 breakout → return to sideways; breakout against order flow not accepted; price-only break = weakening then recovery;
 bullish → bearish reversal developing → confirmed with a new lifecycle; bearish mirror and failed breakdown; sweep;
 duplicate / out-of-order bars and rebuild from events; the gate; same-side re-entry). 1,263 tests pass.
+
+## 34. BOS, CHoCH / MSS, FVG and order blocks; weekly review fix (owner 2026-12-14 17:19)
+
+Owner: "Use BOS, CHoCH/MSS, FVG and order blocks where ever required by any agent along with other existing concepts"
+(replaces the 2026-12-12 20:45 rule against them). `engine/ind/smc.py`, on closed 5-minute bars with the Structure
+Engine's pivot (2 bars each side) and no look-ahead (a break counts only after its swing is confirmed): BOS = a close
+through the latest swing in the structural trend's direction; CHoCH = the first close through a swing against it; MSS =
+a CHoCH with displacement (≥ 1 ATR5 beyond the swing, or a fair value gap ≥ the 0.3 × ATR5 buffer left by the break);
+FVG = three-bar gap, OPEN / MITIGATED / FILLED; order blocks = the existing `engine.ind.anchors.order_blocks`.
+
+Where they are used:
+- MRTIE trend lifecycle: a range break that is a BOS / CHoCH with displacement is accepted at once (DEVELOPING); a
+  protective-swing break with order flow / options against is labelled CHOCH or MSS (REVERSAL_DEVELOPING); an MSS in
+  the new direction after the break confirms a reversal (with order flow / options agreeing) like LH + LL does; an
+  accepted continuation is a BOS. Every BOS / CHOCH / FVG / ORDER_BLOCK is a lifecycle event (migration 0028);
+  `lifecycle.smc` reports the trend, last BOS / CHoCH / MSS, open FVGs, valid order blocks and `price_in`.
+- Indicators and Orderbook desks receive `market_structure_smc`; the Strategies agent reads `lifecycle.smc` (prompt
+  rule 8): a pullback into a with-trend FVG / order block is a continuation location; a CHoCH against the trend is a
+  warning, an MSS a stronger one; none is a trade by itself.
+- Dashboard: one structure line in the trend-lifecycle block.
+
+Weekly review: `galadriel-review.service` ran two live-view replays in parallel; on 13 Dec the 7 Dec replay was killed
+(rc −9, out of memory) and the service failed, so that week's grading / learning did not complete. Now `--parallel 1`,
+timeout 10 h. Tests: `tests/unit/test_smc.py` (4); 1,267 pass.

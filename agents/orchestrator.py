@@ -299,6 +299,16 @@ class Orchestrator:
                 "lifecycle": {k: (ms.get("lifecycle") or {}).get(k) for k in (
                     "current_lifecycle_phase", "confirmed_direction", "developing_direction", "trend_maturity")},
             }  # fmt: skip
+            # market structure on closed 5-minute bars (engine/ind/smc.py; owner 2026-12-14 17:19): BOS / CHoCH / MSS,
+            # open fair value gaps and valid order blocks — the Indicators desk reads structure, the Orderbook desk
+            # whether order flow defends or consumes those zones
+            if d in ("indicators", "orderbook"):
+                sm = ((ms or {}).get("lifecycle") or {}).get("smc") or {}
+                facts["market_structure_smc"] = None if not sm else {
+                    "trend": sm.get("trend"), "last_bos": sm.get("last_bos"), "last_choch": sm.get("last_choch"),
+                    "last_mss": sm.get("last_mss"), "open_fvg": (sm.get("fvg") or [])[:4],
+                    "order_blocks": (sm.get("order_blocks") or [])[:3], "price_in": sm.get("price_in"),
+                }  # fmt: skip
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
                 jobs[d] = self.pool.submit(self._timed_run, d, agent, now, facts, price, why, snap)
@@ -1468,7 +1478,8 @@ def _ms_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:
     out["lifecycle"] = {k: lc.get(k) for k in (
         "current_lifecycle_phase", "previous_lifecycle_phase", "confirmed_direction", "developing_direction",
         "trend_maturity", "legs", "transition_reason", "transition_confidence", "reversal_status", "fakeout_status",
-        "continuation_status", "supporting_desks", "contradicting_desks", "timeframes", "phase_duration_min")} | {
+        "continuation_status", "supporting_desks", "contradicting_desks", "timeframes", "phase_duration_min",
+        "smc")} | {
         "history": (lc.get("history") or [])[-8:]}  # fmt: skip
     fu = ms.get("fusion") or {}
     return {**out, "families": fu.get("families"), "weights": fu.get("weights"), "n_eff": fu.get("n_eff")}

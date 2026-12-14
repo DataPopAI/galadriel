@@ -46,7 +46,7 @@ def phases(tr: LifecycleTracker) -> list[str]:
 
 SIDEWAYS = [100, 101, 100, 100.5, 101.2, 100.2, 99.8, 100.6, 101.0, 100.4]
 # a bullish staircase: impulse, pullback, impulse … (closed 5-minute bars, swings need 2 bars each side)
-UP = [103.0, 103.5, 105, 107, 108, 106.5, 105.5, 106, 108, 110, 111, 109.5, 108.5, 109.5, 111.5, 113, 114, 112.5,
+UP = [(103.0, 103.5, 100.8), (103.5, 104.0, 102.4), 105, 107, 108, 106.5, 105.5, 106, 108, 110, 111, 109.5, 108.5, 109.5, 111.5, 113, 114, 112.5,
       111.5, 112.5, 114.5, 116]  # fmt: skip
 
 
@@ -70,7 +70,7 @@ def test_failed_breakout_returns_to_sideways_and_is_recorded_as_a_fakeout() -> N
     tr = LifecycleTracker()
     b5 = run(tr, SIDEWAYS, NEUTRAL_EV)
     hi = tr.s["range"][0]
-    run(tr, [hi + 1.0, hi - 0.8, hi - 1.0, hi - 1.2], NEUTRAL_EV, len(SIDEWAYS), b5)
+    run(tr, [(hi + 1.0, hi + 1.5, hi - 1.2), hi - 0.8, hi - 1.0, hi - 1.2], NEUTRAL_EV, len(SIDEWAYS), b5)
     ph = phases(tr)
     assert ph[-4:] == ["BULLISH_TRANSITION", "FAILED_BREAKOUT", "RETURN_TO_CONSOLIDATION", "SIDEWAYS"], ph
     assert tr.s["confirmed"] is None
@@ -82,7 +82,7 @@ def test_a_breakout_against_order_flow_is_not_accepted() -> None:
     b5 = run(tr, SIDEWAYS, NEUTRAL_EV)
     hi = tr.s["range"][0]
     against = {**NEUTRAL_EV, "order_flow": -0.5}
-    run(tr, [hi + 1.0, hi + 1.2], against, len(SIDEWAYS), b5)
+    run(tr, [(hi + 1.0, hi + 1.5, hi - 1.2), (hi + 1.2, hi + 1.6, hi + 0.2)], against, len(SIDEWAYS), b5)
     assert tr.s["phase"] == "BULLISH_TRANSITION"  # beyond the level, but order flow conflicts: not accepted
     assert eligibility(tr.report(T0, against, None), "CE")[0] == "LIFECYCLE_TRANSITION_UNCONFIRMED"
 
@@ -137,7 +137,7 @@ def test_duplicate_and_out_of_order_bars_never_move_the_state_and_rebuild_from_e
     b5 = run(tr, SIDEWAYS, NEUTRAL_EV)
     events: list[dict[str, Any]] = []
     for k, c in enumerate(UP):
-        b5.append(bar(len(SIDEWAYS) + k, c))
+        b5.append(bar(len(SIDEWAYS) + k, *c) if isinstance(c, tuple) else bar(len(SIDEWAYS) + k, c))
         now = T0 + dt.timedelta(minutes=5 * (len(SIDEWAYS) + k + 1))
         events += tr.step(now, b5, ATR5, BULL)
         assert tr.step(now, b5, ATR5, BULL) == []  # the same bar again: nothing
@@ -183,14 +183,20 @@ def test_the_bearish_lifecycle_mirrors_the_bullish_one() -> None:
             "health": "CONTINUING"}  # fmt: skip
     tr = LifecycleTracker()
     b5 = run(tr, [200 - x for x in SIDEWAYS], NEUTRAL_EV)
-    run(tr, [200 - x for x in UP], bear, len(SIDEWAYS), b5)
+    run(
+        tr,
+        [(200 - x[0], 200 - x[2], 200 - x[1]) if isinstance(x, tuple) else 200 - x for x in UP],
+        bear,
+        len(SIDEWAYS),
+        b5,
+    )
     ph = phases(tr)
     assert ph[:4] == ["SIDEWAYS", "BEARISH_TRANSITION", "BEARISH_DEVELOPING", "BEARISH_ESTABLISHED"], ph
     assert tr.s["confirmed"] == "BEARISH"
     tr2 = LifecycleTracker()
     b = run(tr2, SIDEWAYS, NEUTRAL_EV)
     low = tr2.s["range"][1]
-    run(tr2, [low - 1.0, low + 0.8], NEUTRAL_EV, len(SIDEWAYS), b)
+    run(tr2, [(low - 1.0, low + 2.5, low - 1.5), low + 0.8], NEUTRAL_EV, len(SIDEWAYS), b)
     assert phases(tr2)[-2:] == ["BEARISH_TRANSITION", "FAILED_BREAKDOWN"]
 
 

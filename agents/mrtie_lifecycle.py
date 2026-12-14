@@ -59,6 +59,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from engine.ind.smc import smc_state
 from engine.strat.dtme import DEFAULTS, confirmed_swings
 
 __all__ = ["ELIGIBLE_PHASES", "MATURE_LEGS", "LifecycleTracker", "eligibility"]
@@ -106,8 +107,9 @@ class LifecycleTracker:
             "last_bar": None, "range": None, "level": None, "origin": None, "break_t": None, "bars_in_phase": 0,
             "legs": 0, "continuations": 0, "failed_cont": 0, "attempt": None, "extreme": None, "pullbacks": [],
             "n_highs": 0, "n_lows": 0, "last_transition": None, "pending": [], "trigger": None, "reason": None,
-            "confidence": None, "status": None,
+            "confidence": None, "status": None, "smc_seen": [],
         }  # fmt: skip
+        self.smc: dict[str, Any] = {}
         self.history: list[dict[str, Any]] = []
         self.new_events: list[dict[str, Any]] = []
 
@@ -206,6 +208,29 @@ class LifecycleTracker:
             return []
         buf, disp = BUF_K * atr5, DISP_K * atr5
         c, h, lo = float(bar["c"]), float(bar["h"]), float(bar["l"])
+        # BOS / CHoCH / MSS, FVG, order blocks (engine/ind/smc.py; owner 2026-12-14 17:19) on the same closed bars
+        self.smc = smc_state(b5, atr5)
+        last_i = len(b5) - 1
+        here = [e for e in self.smc.get("events") or [] if e.get("bar_index") == last_i]
+        seen = set(s.get("smc_seen") or [])
+        for e in here:
+            self._event(now, e["kind"], direction=e["direction"], level=e["level"], close=e["close"],
+                        displacement=e["displacement"], mss=e["mss"], swing_t=e["swing_t"])  # fmt: skip
+        for g in self.smc.get("fvg") or []:
+            key = f"FVG:{g['t']}:{g['kind']}"
+            if g.get("bar_index") == last_i and key not in seen:
+                seen.add(key)
+                self._event(now, "FVG", direction=g["kind"], low=g["low"], high=g["high"], size_atr5=g["size_atr5"])
+        for z in self.smc.get("order_blocks") or []:
+            key = f"OB:{z['t']}:{z['kind']}"
+            if key not in seen:
+                seen.add(key)
+                self._event(now, "ORDER_BLOCK", direction=z["kind"], low=z["low"], high=z["high"], block_t=z["t"])
+        s["smc_seen"] = sorted(seen)[-300:]
+
+        def smc_break(sg: int) -> dict[str, Any] | None:
+            return next((e for e in here if e["direction"] == DIRS[sg]), None)
+
         highs, lows = confirmed_swings(b5, PIVOT)
         if len(highs) > s["n_highs"] or len(lows) > s["n_lows"]:
             for t, p, kind in [*[(t, p, "HIGH") for t, p in highs[s["n_highs"]:]],
@@ -247,15 +272,18 @@ class LifecycleTracker:
                 wick = ((h if sgn > 0 else lo) - edge) * sgn > buf
                 if beyond_c:
                     s.update(u=sgn, level=edge, origin=rl if sgn > 0 else hi, break_t=bt, extreme=h if sgn > 0 else lo)
-                    if (c - edge) * sgn >= disp and not self._against(ev, sgn, CONFLICT):
+                    sb = smc_break(sgn)
+                    tag = f"{sb['kind']}{' / MSS' if sb['mss'] else ''}: " if sb else ""
+                    if ((c - edge) * sgn >= disp or (sb is not None and sb["displacement"])) and not self._against(
+                            ev, sgn, CONFLICT):  # fmt: skip
                         self._go(now, _name(sgn, "DEVELOPING"), "DISPLACEMENT_BREAK",
-                                 f"close {c:.1f} beyond {edge:.1f} by ≥ {DISP_K:g} ATR5", ev, "DEVELOPING",
-                                 new_lifecycle=True)  # fmt: skip
+                                 f"{tag}close {c:.1f} beyond {edge:.1f} with displacement (≥ {DISP_K:g} ATR5 or a "
+                                 f"fair value gap left behind)", ev, "DEVELOPING", new_lifecycle=True)  # fmt: skip
                         s["legs"] = 1
                     else:
                         self._go(now, _name(sgn, "TRANSITION"), "BREAKOUT_ATTEMPT" if sgn > 0 else "BREAKDOWN_ATTEMPT",
-                                 f"5-minute close {c:.1f} beyond the range {'high' if sgn > 0 else 'low'} {edge:.1f}",
-                                 ev, new_lifecycle=True)  # fmt: skip
+                                 f"{tag}5-minute close {c:.1f} beyond the range {'high' if sgn > 0 else 'low'} "
+                                 f"{edge:.1f}", ev, new_lifecycle=True)  # fmt: skip
                     return self.new_events
                 if wick:
                     self._event(now, "SWEEP", side="HIGH" if sgn > 0 else "LOW", level=edge,
@@ -298,15 +326,19 @@ class LifecycleTracker:
             assert level is not None
             new_pat = (len(opp_sw) >= 2 and (opp_sw[-1][1] - opp_sw[-2][1]) * u > 0 and len(prot_sw) >= 2
                        and (prot_sw[-1][1] - prot_sw[-2][1]) * u > 0 and (after or after_opp))  # fmt: skip
+            # a market structure shift (CHoCH with displacement) in the new direction after the break also confirms
+            mss_new = any(e.get("mss") and e["direction"] == DIRS[u] and str(e["t"]) > str(s["break_t"] or "")
+                          for e in self.smc.get("events") or [])  # fmt: skip
             if (c - level) * u < -buf:  # reclaimed: the old trend's broken swing is back
                 s.update(u=-u, level=None, break_t=s.get("trend_break_t"), accepted_level=None, attempt=None,
                          extreme=s.get("old_extreme"))  # fmt: skip
                 self._go(now, _name(-u, "WEAKENING"), "FAILED_REVERSAL", f"reclaimed {level:.1f}", ev)
-            elif new_pat and self._agree(ev, u):
+            elif (new_pat or mss_new) and self._agree(ev, u):
                 s.update(prev_confirmed=s["confirmed"], confirmed=DIRS[u], origin=s.get("old_extreme"), legs=1)
+                why = f"{'LH + LL' if u < 0 else 'HL + HH'}" if new_pat else "MSS"
                 self._go(now, _name(u, "REVERSAL_CONFIRMED"), "REVERSAL_CONFIRMED",
-                         f"{'LH + LL' if u < 0 else 'HL + HH'} after the break of {level:.1f}, non-price confirms",
-                         ev, "ESTABLISHED", new_lifecycle=True)  # fmt: skip
+                         f"{why} after the break of {level:.1f}, order flow / options confirm", ev, "ESTABLISHED",
+                         new_lifecycle=True)  # fmt: skip
                 s["legs"] = 1
             elif s["bars_in_phase"] >= NO_STRUCTURE_BARS and ev.get("mrtie_direction") not in (DIRS[u], DIRS[-u]):
                 self._go(now, "RETURN_TO_CONSOLIDATION", "NO_NEW_STRUCTURE",
@@ -319,7 +351,9 @@ class LifecycleTracker:
             if self._against(ev, u) or threat:
                 s.update(old_extreme=s["extreme"], trend_break_t=s["break_t"], u=-u, level=prot, break_t=bt,
                          extreme=lo if u > 0 else h, accepted_level=None, attempt=None)  # fmt: skip
-                self._go(now, _name(-u, "REVERSAL_DEVELOPING"), "PROTECTIVE_SWING_BROKEN",
+                sb = smc_break(-u)
+                self._go(now, _name(-u, "REVERSAL_DEVELOPING"),
+                         ("MSS" if sb["mss"] else sb["kind"]) if sb else "PROTECTIVE_SWING_BROKEN",
                          f"close {c:.1f} through the protective swing {prot:.1f} with "
                          + ("non-price evidence against" if self._against(ev, u)
                             else "a 1-minute counter-trend threat"),
@@ -347,7 +381,7 @@ class LifecycleTracker:
                         return self.new_events
                     # out of weakening / exhaustion only with order flow or options agreeing (missing ≠ confirmed)
                     if not ph.endswith(("WEAKENING", "EXHAUSTION")) or self._agree(ev, u):
-                        self._go(now, _name(u, "CONTINUATION"), "CONTINUATION_ACCEPTED", why, ev, "ESTABLISHED")
+                        self._go(now, _name(u, "CONTINUATION"), "BOS_ACCEPTED", why, ev, "ESTABLISHED")
                         return self.new_events
             else:
                 s["attempt"] = None
@@ -456,6 +490,8 @@ class LifecycleTracker:
             "structural_validation": {"range": s["range"], "breakout_level": s["level"], "origin": s["origin"],
                                       "extreme": s["extreme"], "pending_attempt": s["attempt"]},
             "timeframes": {"15m": ctx15, "5m": ph, "1m": ev.get("immediate_relation")},
+            "smc": {k: self.smc.get(k) for k in ("trend", "last_bos", "last_choch", "last_mss", "fvg",
+                                                 "order_blocks", "price_in")},
             "data_timestamp": data_ts, "data_age_seconds": age,
             "last_transition_timestamp": s["last_transition"],
             "history": self.history[-30:],

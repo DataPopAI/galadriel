@@ -19,6 +19,10 @@ COMMON = (
     "(confluence of price action, volume profile, live order flow, options and pivots; each with its strength, "
     "state and the order-flow events that confirmed it). market_state_context = the shared market-state summary "
     "from all desks (MRTIE): context only — judge your own desk's numbers and say so where they disagree with it. "
+    "market_structure_smc (Indicators and Orderbook desks) = closed 5-minute structure: BOS (break of structure with "
+    "the trend), CHoCH (first break against it), MSS (a CHoCH with displacement), open fair value gaps (FVG) and valid "
+    "order blocks, and whether price is inside one; use them with your other evidence (e.g. a pullback holding a "
+    "with-trend FVG / order block, order flow defending or consuming it) — never as a signal on their own. "
 )
 
 DESK_ROLES: dict[str, str] = {

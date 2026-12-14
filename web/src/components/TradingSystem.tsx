@@ -1323,6 +1323,23 @@ interface Lifecycle {
   contradicting_desks?: string[];
   timeframes?: Record<string, string | null>;
   history?: { ts?: string; phase?: string; reason?: string }[];
+  smc?: {
+    trend?: string | null;
+    last_bos?: { direction?: string; level?: number; t?: string } | null;
+    last_choch?: { direction?: string; level?: number; t?: string } | null;
+    last_mss?: { direction?: string; level?: number; t?: string } | null;
+    fvg?: { kind?: string; low?: number; high?: number; state?: string }[];
+    order_blocks?: { kind?: string; low?: number; high?: number }[];
+    price_in?: string[];
+  };
+}
+
+function smcEv(
+  e: { direction?: string; level?: number; t?: string } | null | undefined,
+): string {
+  return e
+    ? `${nice(e.direction ?? "")} ${s(e.level)} @ ${(e.t ?? "").slice(11, 16)}`
+    : "—";
 }
 
 /** MRTIE's trend lifecycle (owner 2026-12-14 16:57): how the trend got here, the phase now, and what changed. */
@@ -1367,6 +1384,34 @@ function LifecycleBlock({ lc }: { lc: Lifecycle }) {
           ? ` · against: ${lc.contradicting_desks.join(", ")}`
           : ""}
       </div>
+      {lc.smc ? (
+        <div className="small">
+          Structure {lc.smc.trend ? nice(lc.smc.trend) : "—"} · BOS{" "}
+          {smcEv(lc.smc.last_bos)} · CHoCH {smcEv(lc.smc.last_choch)} · MSS{" "}
+          {smcEv(lc.smc.last_mss)}
+          {lc.smc.fvg?.length
+            ? ` · FVG ${lc.smc.fvg
+                .slice(0, 2)
+                .map(
+                  (g) =>
+                    `${(g.kind ?? "").slice(0, 4).toLowerCase()} ${s(g.low)}–${s(g.high)} ${(g.state ?? "").toLowerCase()}`,
+                )
+                .join(", ")}`
+            : ""}
+          {lc.smc.order_blocks?.length
+            ? ` · OB ${lc.smc.order_blocks
+                .slice(0, 2)
+                .map(
+                  (z) =>
+                    `${(z.kind ?? "").toLowerCase()} ${s(z.low)}–${s(z.high)}`,
+                )
+                .join(", ")}`
+            : ""}
+          {lc.smc.price_in?.length ? (
+            <b> · price in {lc.smc.price_in.join(", ")}</b>
+          ) : null}
+        </div>
+      ) : null}
       {lc.history?.length ? (
         <div className="small">
           {lc.history.slice(-8).map((h, i) => (
