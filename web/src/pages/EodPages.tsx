@@ -88,6 +88,27 @@ function spread(r: ChainRow | undefined): string {
   if (b === null || a === null || b <= 0 || a < b) return "—";
   return (((a - b) / ((a + b) / 2)) * 100).toFixed(1);
 }
+/** Change in OI since the previous session close, signed and coloured (green added, red shed). */
+function chgOi(r: ChainRow | undefined): React.JSX.Element {
+  const v = r?.oi_change ?? null;
+  return (
+    <td className={v === null || v === 0 ? "" : v > 0 ? "pos" : "neg"}>
+      {v === null ? "—" : `${v > 0 ? "+" : ""}${num(v, 0)}`}
+    </td>
+  );
+}
+/** The same change as a % of the previous session's OI (OI now minus the change). */
+function chgOiPct(r: ChainRow | undefined): React.JSX.Element {
+  const v = r?.oi_change ?? null;
+  const oi = r?.oi ?? null;
+  const base = v === null || oi === null ? null : oi - v;
+  const p = base === null || base <= 0 || v === null ? null : (v / base) * 100;
+  return (
+    <td className={p === null || p === 0 ? "" : p > 0 ? "pos" : "neg"}>
+      {p === null ? "—" : `${p > 0 ? "+" : ""}${p.toFixed(1)}`}
+    </td>
+  );
+}
 /** Price × OI buildup on the day: LB long buildup (↑↑), SB short buildup (↓↑), SC short covering (↑↓), LU long unwinding (↓↓). */
 function buildup(r: ChainRow | undefined): string {
   const dp = r?.ltp_ch;
@@ -278,7 +299,12 @@ export function OptionsEod({
                 <tr>
                   <th>Buildup</th>
                   <th>OI</th>
-                  <th>ΔOI</th>
+                  <th title="Change in open interest since the previous session close (as Fyers reports it)">
+                    Chg in OI
+                  </th>
+                  <th title="Change in open interest since the previous session close (as Fyers reports it)">
+                    Chg OI %
+                  </th>
                   <th>Vol</th>
                   <th>IV</th>
                   <th>δ</th>
@@ -300,14 +326,19 @@ export function OptionsEod({
                   <th>δ</th>
                   <th>IV</th>
                   <th>Vol</th>
-                  <th>ΔOI</th>
+                  <th title="Change in open interest since the previous session close (as Fyers reports it)">
+                    Chg OI %
+                  </th>
+                  <th title="Change in open interest since the previous session close (as Fyers reports it)">
+                    Chg in OI
+                  </th>
                   <th>OI</th>
                   <th>Buildup</th>
                 </tr>
                 <tr className="side-head">
-                  <th colSpan={13}>CALLS</th>
+                  <th colSpan={14}>CALLS</th>
                   <th />
-                  <th colSpan={13}>PUTS</th>
+                  <th colSpan={14}>PUTS</th>
                 </tr>
               </thead>
               <tbody>
@@ -329,7 +360,8 @@ export function OptionsEod({
                       <td className={rc ? "removed" : ""} title={rc}>
                         {num(c?.oi, 0)}
                       </td>
-                      <td>{num(c?.oi_change, 0)}</td>
+                      {chgOi(c)}
+                      {chgOiPct(c)}
                       <td>{num(c?.volume, 0)}</td>
                       <td>{pct(c?.iv)}</td>
                       <td>{num(c?.delta)}</td>
@@ -361,7 +393,8 @@ export function OptionsEod({
                       <td>{num(p?.delta)}</td>
                       <td>{pct(p?.iv)}</td>
                       <td>{num(p?.volume, 0)}</td>
-                      <td>{num(p?.oi_change, 0)}</td>
+                      {chgOiPct(p)}
+                      {chgOi(p)}
                       <td className={rp ? "removed" : ""} title={rp}>
                         {num(p?.oi, 0)}
                       </td>

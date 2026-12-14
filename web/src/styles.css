@@ -1786,6 +1786,12 @@ table.health td {
 .tbl.chain tr.sel td {
   outline: 1px solid #38bdf8;
 }
+.tbl.chain td.pos {
+  color: #22c55e;
+}
+.tbl.chain td.neg {
+  color: #f87171;
+}
 .tbl.chain td.removed {
   color: #475569;
   text-decoration: line-through;

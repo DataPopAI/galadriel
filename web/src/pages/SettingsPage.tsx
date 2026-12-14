@@ -3,7 +3,7 @@ import { num } from "../eod/useEod";
 
 /**
  * UI_SPEC §6 Risk & Settings: risk state, owner actions (clear the kill switch, clear a halt with a logged
- * reason, set the monthly goal), acknowledgements, Telegram (status, test message, outbox), and the
+ * reason), acknowledgements, Telegram (status, test message, outbox), and the
  * read-only active configuration with its hash. Every action asks for an in-page confirmation (no browser
  * dialogs, UI_SPEC §7) and enters the engine's one command queue; it applies at the next START.
  */
@@ -81,7 +81,6 @@ const ACKS: [string, string][] = [
   ],
   ["LIVE_UNCALIBRATED_ACK", "Allow LIVE before the ECS is calibrated"],
   ["RISK_OVERRIDE_ACK", "Accept loss limits above the spec defaults"],
-  ["AGENT_VETO_MODE", "Legacy agent veto (retired: the trade-quality evaluator decides)"],
 ];
 
 function inr(v: number | null | undefined): string {
@@ -146,12 +145,6 @@ export function SettingsPage(): React.JSX.Element {
     run: () => Promise<string>;
   } | null>(null);
   const [halt, setHalt] = useState({ kind: "DAILY_LOSS", reason: "" });
-  const [goal, setGoal] = useState({
-    month: new Date().toISOString().slice(0, 7),
-    target: "",
-    label: "",
-  });
-  const [veto, setVeto] = useState("OFF");
   const [q, setQ] = useState("");
   const load = useCallback(() => {
     void fetch("/api/proposals", {
@@ -410,53 +403,7 @@ export function SettingsPage(): React.JSX.Element {
             Clear halt
           </button>
         </span>
-        <span className="group">
-          <input
-            type="month"
-            value={goal.month}
-            onChange={(e) => {
-              setGoal({ ...goal, month: e.target.value });
-            }}
-          />
-          <input
-            placeholder="target ₹"
-            inputMode="numeric"
-            value={goal.target}
-            onChange={(e) => {
-              setGoal({ ...goal, target: e.target.value });
-            }}
-          />
-          <input
-            placeholder="label"
-            value={goal.label}
-            onChange={(e) => {
-              setGoal({ ...goal, label: e.target.value });
-            }}
-          />
-          <button
-            className="btn"
-            onClick={() => {
-              ask(`Set the ${goal.month} goal to ₹${goal.target}`, () =>
-                post("/api/owner", {
-                  action: "SET_GOAL",
-                  month: goal.month,
-                  target_rupees: Number(goal.target),
-                  label: goal.label,
-                  confirm: true,
-                }),
-              );
-            }}
-          >
-            Set goal
-          </button>
-        </span>
       </div>
-      {d?.goal ? (
-        <p>
-          Goal {d.goal.month}: {inr(d.goal.realised)} of {inr(d.goal.target)}{" "}
-          (LIVE realised)
-        </p>
-      ) : null}
 
       <h3>Acknowledgements</h3>
       <table className="tbl kv">
@@ -469,68 +416,38 @@ export function SettingsPage(): React.JSX.Element {
               </td>
               <td>{ackVal(k)}</td>
               <td>
-                {k === "AGENT_VETO_MODE" ? (
-                  <>
-                    <select
-                      value={veto}
-                      onChange={(e) => {
-                        setVeto(e.target.value);
-                      }}
-                    >
-                      {["SHADOW", "ACTIVE", "OFF"].map((v) => (
-                        <option key={v}>{v}</option>
-                      ))}
-                    </select>
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        ask(`Set ${k} to ${veto}`, () =>
-                          post("/api/owner", {
-                            action: "ACK",
-                            key: k,
-                            value: veto,
-                            confirm: true,
-                          }),
-                        );
-                      }}
-                    >
-                      Set
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        ask(`Set ${k} to true`, () =>
-                          post("/api/owner", {
-                            action: "ACK",
-                            key: k,
-                            value: true,
-                            confirm: true,
-                          }),
-                        );
-                      }}
-                    >
-                      true
-                    </button>
-                    <button
-                      className="btn"
-                      onClick={() => {
-                        ask(`Set ${k} to false`, () =>
-                          post("/api/owner", {
-                            action: "ACK",
-                            key: k,
-                            value: false,
-                            confirm: true,
-                          }),
-                        );
-                      }}
-                    >
-                      false
-                    </button>
-                  </>
-                )}
+                <>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      ask(`Set ${k} to true`, () =>
+                        post("/api/owner", {
+                          action: "ACK",
+                          key: k,
+                          value: true,
+                          confirm: true,
+                        }),
+                      );
+                    }}
+                  >
+                    true
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      ask(`Set ${k} to false`, () =>
+                        post("/api/owner", {
+                          action: "ACK",
+                          key: k,
+                          value: false,
+                          confirm: true,
+                        }),
+                      );
+                    }}
+                  >
+                    false
+                  </button>
+                </>
               </td>
             </tr>
           ))}
