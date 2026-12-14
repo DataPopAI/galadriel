@@ -1279,3 +1279,60 @@ Consequence to know: a straddle needs a two-sided market but the gate needs a co
 only trade in a confirmed but quiet trend (specialists' lean 0.10–0.25).
 
 Tests: `tests/unit/test_entry_gate.py` (19); mechanics tests pin a confirmed market (`tests/unit/market_pin.py`).
+
+## 33. MRTIE trend lifecycle (owner 2026-12-14 16:57)
+
+**Audit (why direction was known but its history was not).** MRTIE (`agents/mrtie.py`) kept ONE piece of state across
+cycles: its day direction with hysteresis. Health, strength and immediate pressure were recomputed from scratch every
+cycle; nothing recorded how the direction began, which phase it had passed through, whether a breakout had been
+accepted or failed, or whether a weakening had been followed by recovery or reversal. The price-only lifecycle
+(`agents/trend_lifecycle.py`) has the same single-state design. The Structure Engine's 5-minute swing logic
+(`engine/strat/dtme.py structure5`) was used only for open positions. `strategy_selection.regime_report` stored a market
+state snapshot only when the selection changed. So the entry gate could ask "is the direction confirmed now?" but not
+"is this a fresh, accepted move or the fourth leg of an exhausted one, or a breakout that just failed?".
+
+**Built (inside MRTIE — no new engine; `agents/mrtie_lifecycle.py`, owned by `MRTIE.lifecycle`).** A deterministic
+state machine stepped on every newly closed 5-minute bar, with the Structure Engine's own primitives and parameters
+(`confirmed_swings`, pivot 2, buffer 0.3·ATR5, displacement 1·ATR5, 2 probes) and MRTIE's fused families as the desk
+evidence (ORDER_FLOW and OPTIONS are the non-price confirmations; MRTIE's CONFIRM 0.15 / CONFLICT 0.30). Phases and
+transition rules are in the module docstring: SIDEWAYS → {DIR}_TRANSITION → {DIR}_DEVELOPING / FAILED_BREAKOUT(DOWN) →
+{DIR}_ESTABLISHED → {DIR}_CONTINUATION → {DIR}_WEAKENING → {DIR}_EXHAUSTION → {OPP}_REVERSAL_DEVELOPING →
+{OPP}_REVERSAL_CONFIRMED (new lifecycle id) or FAILED_REVERSAL (back to {DIR}_WEAKENING) → RETURN_TO_CONSOLIDATION →
+SIDEWAYS. A close through the protective swing WITHOUT order-flow / options against it is WEAKENING (a pullback), never
+a reversal; one lower high never changes the direction. Output (`market_state.lifecycle`): current / previous phase,
+lifecycle id and start, phase start and duration, maturity (EARLY / DEVELOPING / ESTABLISHED / MATURE at ≥ 3 accepted
+legs / WEAKENING / EXHAUSTED), legs, continuation and failed-continuation counts, last pullback share, transition status
+/ reason / trigger / confidence (marked uncalibrated), confirmed vs developing vs previous confirmed direction, reversal /
+fakeout / continuation status, supporting and contradicting desks with values, structural levels, 15-minute context
+(WITH / AGAINST / MIXED), 1-minute relation, data timestamp and age, last transition time, the transition history.
+
+**Persistence.** Every TRANSITION, SWING (HH / LH / HL / LL), SWEEP, FAILED_CONTINUATION, CONTINUATION_LEG and the later
+VALIDATION of each transition (VALIDATED / INVALIDATED / FAKEOUT) is an event `lifecycle_id:seq` → local append-only
+file `agents/mrtie_lifecycle/<day>.jsonl` and `galadriel.mrtie_lifecycle_events` (migration 0027, append-only, duplicate
+keys ignored by the WAL writer). A TRANSITION carries the full state after it; after a restart the orchestrator rebuilds
+the day's lifecycle from the file (`LifecycleTracker.load`). Bars at or before the last evaluated bar are ignored
+(duplicates / out-of-order data cannot move the state).
+
+**Trading integration.** The §32 gate is unchanged (MRTIE + desks confirmed, MODERATE+, ≤ 30 s, trigger current,
+independent desk) and gains `lifecycle_eligibility`: no new entry while UNDETERMINED / SIDEWAYS / RETURN_TO_CONSOLIDATION,
+in an unaccepted TRANSITION, after a FAILED breakout, while a REVERSAL is DEVELOPING, in EXHAUSTION (late entry), or
+against the lifecycle's direction; WEAKENING, a MATURE trend or 15-minute structure against need two independent desks.
+It runs at decision and again at risk approval. The lifecycle never generates an order. Also new: after a trade ends
+because its thesis failed (STOP / INVALIDATED / backstop / structure exit), the same side needs a lifecycle transition
+recorded after that exit (`SAME_SIDE_THESIS_FAILED_NO_NEW_STRUCTURE`) — the 14 Dec repeat entries on one resistance.
+The Strategies agent (prompt rule 8) and the three desks (`market_state_context`) receive the lifecycle; the dashboard
+shows it under the day trend.
+
+**Not built (conflict with a standing owner rule, reported).** The brief lists BOS, CHoCH / MSS, FVG and order blocks.
+Owner rule 2026-12-12 20:45: "Do not build or use SMC concepts". The lifecycle uses classical swing structure (HH / HL /
+LH / LL, a close through a confirmed swing, displacement in ATR, acceptance) and liquidity sweeps of a range edge (already
+used by the book setups) instead. Waiting for the owner's decision.
+
+**Validation.** `tools/lifecycle_backtest.py` (train 2019–2022, test 2023-01 … 2026-12-08; price + bulk-classified delta,
+no options / book history): forward 30-minute move by phase, accepted vs failed breakouts, delay to ESTABLISHED and the
+share of the move already made, false-reversal rate, move after a confirmed reversal, forward move by legs (MATURE_LEGS),
+allowed vs refused by the gate, direction changes per day. Run pending (see the owner report). Unit tests:
+`tests/unit/test_mrtie_lifecycle.py` (10: sideways → transition → developing → established → continuation; failed
+breakout → return to sideways; breakout against order flow not accepted; price-only break = weakening then recovery;
+bullish → bearish reversal developing → confirmed with a new lifecycle; bearish mirror and failed breakdown; sweep;
+duplicate / out-of-order bars and rebuild from events; the gate; same-side re-entry). 1,263 tests pass.
