@@ -1205,5 +1205,5 @@ unchanged. Test: one step re-priced; two steps, blocked, other side, no plan, sa
   timeline. **Totals card:** net P&L and won / lost / closed (and open) counts for PAPER and LIVE apart (never summed),
   for the selected month and overall since the first journalled trade (`gateway/pages.totals`).
 - **Agent circles:** every circle blinks all the time (replaces the 2026-12-12 rule "blink only when wrong"); the
-  colour still shows the health (green healthy, amber degraded, red fault); a browser set to reduced motion still
-  shows them still (accessibility setting of the viewer).
+  colour still shows the health (green healthy, amber degraded, red fault); a browser set to reduced motion blinks
+  them slower (3 s).

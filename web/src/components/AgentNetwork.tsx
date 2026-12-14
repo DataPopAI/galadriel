@@ -96,7 +96,7 @@ const COL: Record<Kind, string> = {
 
 /** Owner 2026-12-14 10:56: every circle blinks all the time (replaces the 2026-12-12 10:18 rule "blink only when
  * wrong"); the colour still tells the health — green healthy, amber degraded, red fault. */
-function ring(h: DeskHealth | undefined, _marketOpen: boolean): string {
+function ring(h: DeskHealth | undefined): string {
   if (h?.status === "FAULT") return "red blink";
   if (h?.status === "DEGRADED") return "amber blink";
   return "green blink";
@@ -105,11 +105,10 @@ function ring(h: DeskHealth | undefined, _marketOpen: boolean): string {
 export function AgentNetwork({
   rung,
   desks,
-  marketOpen,
 }: {
   rung: Rung;
   desks: Readonly<Record<string, DeskHealth>> | undefined;
-  marketOpen: boolean;
+  marketOpen: boolean; // kept for callers; every circle blinks all the time (owner 2026-12-14)
 }): React.JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -269,7 +268,7 @@ export function AgentNetwork({
       {NODES.map((n) => (
         <div
           key={n.id}
-          className={`node ${ring(desks?.[n.id], marketOpen)}`}
+          className={`node ${ring(desks?.[n.id])}`}
           style={{
             left: `${String(n.x * 100)}%`,
             top: `${String(n.y * 100)}%`,
