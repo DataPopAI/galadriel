@@ -16,10 +16,12 @@ A journal thread flushes the write-ahead log to Supabase every few seconds.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
 import os
+import signal
 import sys
 import threading
 import time
@@ -353,6 +355,9 @@ def run(stop_at: dt.datetime | None = None) -> int:
     if not gate.configured:
         log.warning("no AI API key in /etc/galadriel/env: agents cannot be asked; code guards still run")
     stop = threading.Event()
+    term = threading.Event()  # SIGTERM (systemctl stop / restart, a deploy): finish the loop, account for the queue
+    with contextlib.suppress(ValueError):  # not the main thread (tests): the default handler stays
+        signal.signal(signal.SIGTERM, lambda *_: term.set())
 
     def brain() -> None:
         while not stop.is_set():
@@ -377,7 +382,7 @@ def run(stop_at: dt.datetime | None = None) -> int:
         s.desk_model,
         s.strategies_model,
     )
-    while (now := dt.datetime.now(IST)) < stop_at:
+    while (now := dt.datetime.now(IST)) < stop_at and not term.is_set():
         if time.monotonic() - last_arm >= 5.0:
             rt.set_armed(read_armed(), now)
             last_arm = time.monotonic()
@@ -389,6 +394,10 @@ def run(stop_at: dt.datetime | None = None) -> int:
         _write(rt.snapshot(now), agents_view_path())
         time.sleep(s.loop_sec)
     stop.set()
+    th.join(timeout=30.0)
+    # audit 2026-12-14 §9.1: a decision enqueued just before a restart ended without a verdict — every decision still
+    # queued is now traced NOT_SENT (nothing is ordered for it)
+    rt.orch.drain_queue(dt.datetime.now(IST), "SHUTDOWN_BEFORE_RISK_REVIEW")
     if book.position is not None:  # past the close: the hard flat should already have closed it
         log.error("position still open at shutdown: %s", book.position)
     _write(rt.snapshot(dt.datetime.now(IST)), agents_view_path())

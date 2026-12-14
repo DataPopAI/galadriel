@@ -63,7 +63,7 @@ def journal(conn: psycopg.Connection[Any], q: Mapping[str, str]) -> dict[str, An
         "SELECT t.trade_id, t.mode, t.session_date, t.session_type, t.strategy_id, t.option_type::text, t.strike, "  # noqa: S608
         "t.expiry, t.lots, t.entry_ts, t.entry_price, t.exit_ts, t.exit_price, t.exit_trigger, t.net_pnl, "
         "t.r_multiple, t.fill_model, t.late_start, d.switch_position::text, r.entry_reason, r.scores_entry, "
-        "d.scores->>'market_bias' "
+        "COALESCE(d.scores->>'market_direction', d.scores->>'market_bias') "
         "FROM galadriel.trade_log t "
         "LEFT JOIN galadriel.decision_log d ON d.decision_id = t.decision_id "
         "LEFT JOIN galadriel.trade_reasons r ON r.trade_id = t.trade_id AND r.mode = t.mode "

@@ -13,6 +13,7 @@ from agents.decision import MarketBias, decide
 from agents.quality import QualityConfig, QualityModel, calibration, normalize_code, voc
 from agents.risk import Quote
 from shared.config import startup
+from tests.unit.market_pin import market
 from tests.unit.test_orchestrator import NOW, rep
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
@@ -189,11 +190,31 @@ def test_decide_statistical_veto_blocks_uncertain_passes_with_half_size() -> Non
     refused = {"setup_valid": False, "strategy": "sweep", "veto_reason_code": "FLOW_AGAINST"}
     plan = _plan()
     veto = {"sweep": {"verdict": "STATISTICAL_VETO", "ev": -800, "p_ev_negative": 0.99, "size_factor": 0.5}}
-    d = decide(snap, reps, refused, [plan], MarketBias(), NOW, selected=plan, quality=veto)
+    d = decide(
+        snap,
+        reps,
+        refused,
+        [plan],
+        MarketBias("BULLISH"),
+        NOW,
+        market=market("BULLISH", NOW),
+        selected=plan,
+        quality=veto,
+    )
     assert d["decision"] == "NO_TRADE"
     assert d["vetoed_by"] == "STATISTICAL"
     unc = {"sweep": {"verdict": "UNCERTAIN", "ev": 50, "p_ev_negative": 0.45, "size_factor": 0.5}}
-    d = decide(snap, reps, refused, [plan], MarketBias(), NOW, selected=plan, quality=unc)
+    d = decide(
+        snap,
+        reps,
+        refused,
+        [plan],
+        MarketBias("BULLISH"),
+        NOW,
+        market=market("BULLISH", NOW),
+        selected=plan,
+        quality=unc,
+    )
     assert d["decision"] == "LONG"  # the agent's refusal alone never blocks a valid code plan
     assert d["size_factor"] == 0.5
     assert "advisory refusal FLOW_AGAINST" in str(d["stages"])
@@ -201,11 +222,12 @@ def test_decide_statistical_veto_blocks_uncertain_passes_with_half_size() -> Non
 
 def test_desk_conflict_requests_confirmation_instead_of_rejecting() -> None:
     snap = {"id": "S1", "stale": False}
-    reps = {"orderbook": rep("orderbook", "LONG", 50), "options": rep("options", "NEUTRAL", 50),
+    reps = {"orderbook": rep("orderbook", "LONG", 50), "options": rep("options", "LONG", 50),
             "indicators": rep("indicators", "SHORT", 80)}  # fmt: skip
     plan = _plan()
-    d = decide(snap, reps, {"setup_valid": False}, [plan], MarketBias(), NOW, selected=plan,
-               quality={"sweep": {"verdict": "UNCERTAIN", "size_factor": 0.5}})  # fmt: skip
+    d = decide(snap, reps, {"setup_valid": False}, [plan], MarketBias("BULLISH"), NOW, selected=plan,
+               quality={"sweep": {"verdict": "UNCERTAIN", "size_factor": 0.5}},
+               market=market("BULLISH", NOW))  # fmt: skip
     assert d["decision"] == "NO_TRADE"
     assert d["confirmation_requested"]
 

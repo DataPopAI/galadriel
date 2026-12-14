@@ -47,6 +47,27 @@ __all__ = ["Supervisor", "open_structure", "sell_structure", "tick_structure"]
 log = logging.getLogger("galadriel.agents.supervisor")
 
 
+# every exit reason the management code can produce, by kind (owner 2026-12-14 16:21: an exit must be explainable; an
+# unknown reason is reported as UNEXPLAINED, never assumed to be a rule)
+EXIT_CLASS = {
+    "STRUCTURE_REVERSED_5M": "STRUCTURE_ENGINE", "STRUCTURE_BROKEN_5M": "STRUCTURE_ENGINE",
+    "STRUCTURE_BROKEN_5M_PARTIAL": "STRUCTURE_ENGINE", "STRUCTURAL_INVALIDATION": "STRUCTURE_ENGINE",
+    "TRAIL": "STRUCTURE_ENGINE (5-min structural trailing stop)",
+    "STOP": "HARD_STOP_LOSS (plan invalidation level)", "BREAKEVEN_STOP": "HARD_STOP_LOSS (moved to breakeven at +1R)",
+    "PREMIUM_BACKSTOP": "HARD_STOP_LOSS (premium backstop)", "INVALIDATED": "HARD_STOP_LOSS (plan invalidation level)",
+    "TARGET": "TARGET", "TARGET1": "TARGET", "TARGET2": "TARGET", "FIRST_TARGET": "TARGET",
+    "WEAKENING": "CONTINUATION_DETERIORATION (Confirmation Engine)",
+    "MAX_LOSS_EMERGENCY": "MAX_LOSS / RISK LIMIT", "DAILY_LOSS_LIMIT": "MAX_LOSS / RISK LIMIT",
+    "HARD_FLAT": "RISK_LIMIT (hard flat time)", "TIME_STOP": "MAX_HOLDING_TIME (strategy time stop)",
+    "STOPPED_BY_OWNER": "MANUAL", "STOP_FLATTEN": "MANUAL", "MANUAL": "MANUAL",
+    "RECONCILED_FLAT": "TECHNICAL (broker reconciliation)",
+}  # fmt: skip
+
+
+def exit_class(reason: str) -> str:
+    return EXIT_CLASS.get(str(reason), "UNEXPLAINED")
+
+
 def _t(x: Any) -> dt.time:
     return dt.time.fromisoformat(str(x))
 
@@ -326,7 +347,13 @@ class Supervisor:
             "orderflow": (c.get("orderflow") or {}).get("label"), "delta": (c.get("delta_cvd") or {}).get("label"),
             "volume_profile": (c.get("volume_profile") or {}).get("label"),
             "options": (c.get("options") or {}).get("label"), "warnings": list(ds.get("warnings") or []),
-            "triggered_exit_rule": act.reason, "conditions": list(act.triggered),
+            "triggered_exit_rule": act.reason, "exit_class": exit_class(act.reason), "conditions": list(act.triggered),
+            "structure_engine": ds.get("exit_engine"), "structure5": {k: (ds.get("structure5") or {}).get(k) for k in
+                                                                       ("state", "pattern", "protective", "exit_level",
+                                                                        "bars5")},
+            "stop_overshoot_pts": None if pos.get("last_fut") is None or (pos.get("mgmt") or {}).get("stop_fut") is None
+            or act.reason not in ("STOP", "BREAKEVEN_STOP", "TRAIL") else round(
+                (float(pos["last_fut"]) - float(pos["mgmt"]["stop_fut"])) * (1 if pos["side"] == "PE" else -1), 2),
             "fut": pos.get("last_fut"), "entry_fut": (pos.get("mgmt") or {}).get("entry_fut"),
             "stop_fut": (pos.get("mgmt") or {}).get("stop_fut"), "mfe_pts": pos.get("mfe_pts"),
             "mae_pts": pos.get("mae_pts"),

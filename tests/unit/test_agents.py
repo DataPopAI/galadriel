@@ -20,6 +20,7 @@ from agents.runner import AgentRuntime
 from agents.settings import Settings
 from engine.plumbing.clock import IST
 from shared.config import startup
+from tests.unit.market_pin import pin_market
 
 CFG = startup()
 NOW = dt.datetime(2026, 12, 4, 11, 0, 0, tzinfo=IST)
@@ -83,7 +84,8 @@ def brief_reply(_m: str, system: str, _u: str) -> dict[str, Any]:
             "data_quality": "HIGH"}  # fmt: skip
 
 
-def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0) -> AgentRuntime:
+def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0,
+            market: str | None = "BULLISH") -> AgentRuntime:  # fmt: skip
     s = Settings()
     gate = LlmGate(FakeClient(responder), CostMeter(tmp_path / "spend.json", budget, 50.0), tmp_path / "calls.jsonl")
     book = PaperBook(tmp_path / "book.json", tmp_path / "journal.jsonl", float(CFG.risk.PAPER_CAPITAL))
@@ -95,6 +97,8 @@ def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0) -
     rt.orch._allocation = lambda _dec: 1.0  # type: ignore[method-assign]
     rt.orch.qcfg = replace(rt.orch.qcfg, uncertain_size=1.0)
     rt.orch.quality.cfg = rt.orch.qcfg
+    if market is not None:  # the mechanics after the entry gate (tests/unit/market_pin.py)
+        pin_market(rt.orch, market)
     return rt
 
 

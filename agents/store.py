@@ -127,7 +127,9 @@ class Store:
                 "action": "ENTER" if dec.get("decision") in ("LONG", "SHORT", "STRADDLE") else "REFUSE",
                 "strategy_id": dec.get("strategy"),
                 "strategy_version": None,
-                "failing_gate": None if dec.get("decision") in ("LONG", "SHORT", "STRADDLE") else stage[:120] or None,
+                "failing_gate": None
+                if dec.get("decision") in ("LONG", "SHORT", "STRADDLE")
+                else (dec.get("reason_code") or stage[:120] or None),
                 "scores": {
                     k: dec.get(k)
                     for k in (
@@ -137,6 +139,10 @@ class Store:
                         "neutral_agents",
                         "stages",
                         "market_bias",
+                        "market_direction",
+                        "market_direction_detail",
+                        "evidence_record",
+                        "reason_code",
                         "weights",
                         "market_snapshot_id",
                     )

@@ -16,6 +16,22 @@ Seven stages, in order, each recorded in the decision:
 7. the decision — LONG / SHORT when the consensus score reaches ``ENTER_MIN`` (+ ``AGAINST_BIAS_EXTRA``
    against a confirmed market bias, the hysteresis of §10), else NO_TRADE.
 
+Mandatory entry gate (owner 2026-12-14 16:21, ``entry_gate`` — the same function runs here, on EVERY path
+(agent setup, selection engine, trend engine, ORB, straddle), and again at risk approval on the state of that moment):
+
+* the OVERALL market direction (``overall_direction``) must be usable: the MRTIE day direction (all desks fused) is
+  BULLISH / BEARISH, confirmed by order flow or options, at least MODERATE strength and fresh (≤
+  ``MARKET_STATE_MAX_AGE_SEC``), AND the specialists' market bias is confirmed the same way. NEUTRAL, missing, stale,
+  unconfirmed, weak or contradictory → NO TRADE with a reason code. A price level is a location, never an
+  authorisation;
+* the plan is unblocked and the strategy's own documented entry condition is CURRENT: the live view evaluates every
+  strategy every 2 s, so a trigger older than ``TRIGGER_MAX_AGE_SEC`` means the condition no longer holds;
+* at least one specialist desk supports the side with data INDEPENDENT of the strategy's own (``DESK_OF_FAMILY``):
+  an order-flow strategy is not confirmed by the Orderbook desk re-reading the same flow, nor a profile strategy by
+  the Indicators desk that owns the profile (no circular consensus).
+
+Existing positions are NOT closed by the gate: they keep the Structure Engine / trade-management / risk rules.
+
 Not majority voting: one strong opposite specialist can veto three weak agreeing ones, and a neutral desk
 neither helps nor hurts. Every weight and threshold here is provisional, recorded per decision, and refit only
 from enough out-of-sample outcomes (agent_performance); nothing is refit automatically.
@@ -32,12 +48,19 @@ from agents.protocol import usable
 
 __all__ = [
     "CRITICAL_CONF",
+    "DESK_OF_FAMILY",
     "ENTER_MIN",
+    "MARKET_STATE_MAX_AGE_SEC",
     "SPECIALISTS",
     "STRADDLE_MAX_LEAN",
+    "TRIGGER_MAX_AGE_SEC",
     "WEIGHTS",
     "MarketBias",
     "decide",
+    "entry_gate",
+    "evidence_record",
+    "independent_support",
+    "overall_direction",
     "specialist_score",
 ]
 
@@ -61,6 +84,15 @@ BIAS_ON = 0.30
 BIAS_WEAK = 0.10
 BIAS_OFF = -0.10
 REVERSAL_CYCLES = 2
+# mandatory entry gate (owner 2026-12-14 16:21). Ages: the MRTIE report is refreshed every analysis cycle (~3 s) and
+# a strategy is re-evaluated every ENTRY_EVAL_SEC (2 s) — 30 s is the live view's own EVAL_STALE_SEC
+MARKET_STATE_MAX_AGE_SEC = 30.0
+TRIGGER_MAX_AGE_SEC = 30.0
+# MRTIE strength bands (agents/mrtie.py): WEAK = 0.12–0.26 of the fused, agreement- and uncertainty-scaled score
+DIRECTION_MIN_STRENGTH = ("MODERATE", "STRONG", "VERY_STRONG")
+# the specialist desk that owns each evidence family (engine/strat/arbitration.py FAMILY): its read of the same data
+# is not an independent confirmation of a strategy built on that data
+DESK_OF_FAMILY = {"order_flow": "orderbook", "profile": "indicators", "price": "indicators", "options": "options"}
 
 
 def _sign(direction: Any, side: str) -> int:
@@ -136,6 +168,113 @@ class MarketBias:
         return {"BULLISH": "CE", "BEARISH": "PE"}.get(self.state)
 
 
+def _age(ts: Any, now: dt.datetime) -> float | None:
+    try:
+        t = dt.datetime.fromisoformat(str(ts))
+    except ValueError:
+        return None
+    if t.tzinfo is None and now.tzinfo is not None:
+        t = t.replace(tzinfo=now.tzinfo)
+    return round((now - t).total_seconds(), 1)
+
+
+def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datetime) -> dict[str, Any]:
+    """The OVERALL market direction for a new entry: MRTIE (all desks fused) and the specialists' bias together.
+    ``status`` OK → ``direction`` BULLISH / BEARISH; anything else is NO TRADE with ``code``."""
+    day = (market or {}).get("day") or {}
+    age = _age((market or {}).get("ts"), now) if market else None
+    mr = {"direction": day.get("direction"), "strength": day.get("strength"), "health": day.get("health"),
+          "confirmed": day.get("confirmed"), "score": day.get("score"), "ts": (market or {}).get("ts"),
+          "age_sec": age}  # fmt: skip
+    out: dict[str, Any] = {"direction": "NEUTRAL", "status": "OK", "code": None, "mrtie": mr, "bias": bias}
+
+    def no(status: str, code: str, why: str) -> dict[str, Any]:
+        return {**out, "status": status, "code": code, "why": why}
+
+    if not day:
+        return no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", "no MRTIE market state")
+    if age is None or age > MARKET_STATE_MAX_AGE_SEC or age < -5:
+        return no("STALE", "MARKET_DIRECTION_STALE", f"MRTIE state {age} s old (> {MARKET_STATE_MAX_AGE_SEC:g} s)")
+    d = str(day.get("direction") or "NEUTRAL")
+    if d not in ("BULLISH", "BEARISH"):
+        return no("NEUTRAL", "MARKET_NEUTRAL", f"MRTIE day direction {d}")
+    if not day.get("confirmed"):
+        return no("UNCONFIRMED", "MARKET_DIRECTION_UNCONFIRMED", f"MRTIE {d} not confirmed by order flow / options")
+    if str(day.get("strength")) not in DIRECTION_MIN_STRENGTH:
+        return no("WEAK", "MARKET_DIRECTION_WEAK", f"MRTIE {d} strength {day.get('strength')} (< MODERATE)")
+    if bias == "NEUTRAL":
+        return no("NEUTRAL", "MARKET_NEUTRAL", f"MRTIE {d} but the specialists' market bias is NEUTRAL")
+    if bias not in ("BULLISH", "BEARISH"):
+        return no("UNCONFIRMED", "MARKET_DIRECTION_UNCONFIRMED", f"MRTIE {d}, specialists' bias {bias}")
+    if bias != d:
+        return no("CONTRADICTED", "MARKET_DIRECTION_CONTRADICTED", f"MRTIE {d} vs specialists' bias {bias}")
+    return {**out, "direction": d, "why": f"MRTIE {d} {day.get('strength')} confirmed, specialists {bias}"}
+
+
+def independent_support(side: str, plan: Mapping[str, Any], reports: Mapping[str, Mapping[str, Any]],
+                        ) -> tuple[list[str], list[str]]:  # fmt: skip
+    """(independent supporting specialists, same-data supporting specialists) for a CE / PE plan."""
+    own = DESK_OF_FAMILY.get(str(plan.get("family") or ("price" if plan.get("strategy") in CODE_PRIMARY
+                                                        else "order_flow")))  # fmt: skip
+    ind: list[str] = []
+    same: list[str] = []
+    for a in SPECIALISTS:
+        r = reports.get(a) or {}
+        if r.get("status", "SUCCESS") == "SUCCESS" and _sign(r.get("direction"), side) > 0 \
+                and float(r.get("confidence") or 0) > 0:  # fmt: skip
+            (same if a == own else ind).append(a)
+    return ind, same
+
+
+def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.datetime,
+               reports: Mapping[str, Mapping[str, Any]] | None = None) -> list[str]:  # fmt: skip
+    """The mandatory entry gate (module docstring): [] = pass, else the reason codes (first = the main one)."""
+    codes: list[str] = []
+    if md.get("status") != "OK":
+        codes.append(str(md.get("code") or "MARKET_DIRECTION_UNAVAILABLE"))
+    if plan is None:
+        return [*codes, "NO_PLAN"]
+    if plan.get("blocked"):
+        codes.append(f"PLAN_BLOCKED_{plan['blocked']}")
+    if plan.get("signal_ts") and plan.get("strategy") not in CODE_PRIMARY and plan.get("side") in ("CE", "PE"):
+        age = _age(plan["signal_ts"], now)
+        if age is None or age > TRIGGER_MAX_AGE_SEC:
+            codes.append("STRATEGY_TRIGGER_EXPIRED")
+    if reports is not None and plan.get("side") in ("CE", "PE"):
+        ind, _ = independent_support(str(plan["side"]), plan, reports)
+        if not ind:
+            codes.append("NO_INDEPENDENT_DESK_CONFIRMATION")
+    return codes
+
+
+def evidence_record(dec: Mapping[str, Any], plan: Mapping[str, Any] | None, md: Mapping[str, Any],
+                    reports: Mapping[str, Mapping[str, Any]], now: dt.datetime) -> dict[str, Any]:  # fmt: skip
+    """The decision's evidence record: which desks actually contributed, with their timestamps and ages."""
+    p = plan or {}
+    side = str(p.get("side") or dec.get("side") or "")
+    desks = {}
+    for a in SPECIALISTS:
+        r = reports.get(a) or {}
+        rts = r.get("timestamp") or r.get("ts")
+        desks[a] = {"direction": r.get("direction"), "confidence": r.get("confidence"),
+                    "quality": r.get("data_quality"), "status": r.get("status"), "ts": rts, "age_sec": _age(rts, now),
+                    "snapshot": r.get("market_snapshot_id")}  # fmt: skip
+    ind, same = independent_support(side, p, reports) if side in ("CE", "PE") else ([], [])
+    return {
+        "setup_id": dec.get("decision_id") or f"{p.get('strategy')}|{p.get('signal_ts')}",
+        "strategy": p.get("strategy") or dec.get("strategy"), "instrument": p.get("symbol"), "side": side or None,
+        "signal_ts": p.get("signal_ts"),
+        "trigger_age_sec": _age(p.get("signal_ts"), now) if p.get("signal_ts") else None,
+        "level": p.get("at_level"), "invalidation": p.get("invalidation"),
+        "market_direction": {k: md.get(k) for k in ("direction", "status", "code", "why", "bias")},
+        "mrtie": md.get("mrtie"), "desks": desks,
+        "required_confirmations": ["overall market direction usable", "strategy trigger current",
+                                   "≥ 1 independent specialist desk", "no critical contradiction", "risk approval"],
+        "received_confirmations": {"independent": ind, "same_data": same},
+        "contradicting": list(dec.get("contradicting_agents") or []),
+    }  # fmt: skip
+
+
 def decide(  # noqa: PLR0917
     snapshot: Mapping[str, Any],
     reports: Mapping[str, Mapping[str, Any]],
@@ -145,8 +284,11 @@ def decide(  # noqa: PLR0917
     now: dt.datetime,
     selected: Mapping[str, Any] | None = None,
     quality: Mapping[str, Mapping[str, Any]] | None = None,
+    market: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One centralized decision. ``setup`` is the Strategies agent's validated output; ``plans`` the code's
+    """One centralized decision. ``market``: the MRTIE report of this cycle (agents/mrtie.py) — with the
+    specialists' bias it is the overall market direction the mandatory entry gate reads (stage 1b).
+    ``setup`` is the Strategies agent's validated output; ``plans`` the code's
     trade plans of this snapshot. ``selected``: the strategy selection engine's choice (agents/selection.py, ACTIVE)
     — decided like a code-primary plan (desk checks; the Strategies agent's view is advisory, never a veto).
     ``quality``: the trade-quality model's verdict per strategy (agents/quality.py) — a STATISTICAL_VETO (posterior
@@ -185,6 +327,17 @@ def decide(  # noqa: PLR0917
     stages["1_freshness"] = bad or "OK"
     if bad:
         reasons.append("stage 1: unusable reports " + ", ".join(f"{a} {w}" for a, w in bad.items()))
+        out["reason_code"] = "DESK_REPORT_UNUSABLE"
+        return out
+    # stage 1b (owner 2026-12-14 16:21): the overall market direction — every path, before any strategy is looked at
+    md = overall_direction(market, bias.state, now)
+    out["market_direction"] = md["direction"]
+    out["market_direction_detail"] = md
+    stages["1b_direction"] = md["code"] or "OK"
+    if md["status"] != "OK":
+        reasons.append(f"stage 1b: {md['code']} — {md.get('why')}: no new entry")
+        out["reason_code"] = md["code"]
+        out["evidence_record"] = evidence_record(out, selected, md, reports, now)
         return out
     # stage 5 first needs the setup's side; without a valid setup nothing else matters
     s = setup or {}
@@ -213,10 +366,26 @@ def decide(  # noqa: PLR0917
                                    v.get("p_ev_negative"), "size_factor": out["size_factor"]}  # fmt: skip
         return False
 
+    def gated(p: Mapping[str, Any]) -> bool:
+        """The plan-level part of the mandatory gate (blocked, trigger current, independent desk)."""
+        codes = entry_gate(p, md, now, reports)
+        out["evidence_record"] = evidence_record(out, p, md, reports, now)
+        if codes:
+            stages["1c_gate"] = codes
+            out.update(strategy=p.get("strategy"), side=p.get("side"), reason_code=codes[0])
+            reasons.append(f"stage 1c: entry gate {', '.join(codes)} for {p.get('strategy')}")
+            return True
+        stages["1c_gate"] = "OK"
+        return False
+
     if selected is not None and selected.get("side") in ("CE", "PE"):
-        return out if stat_veto(selected) else _decide_trend(out, reports, s, selected, reasons, stages)
+        if gated(selected) or stat_veto(selected):
+            return out
+        return _decide_trend(out, reports, s, selected, reasons, stages)
     if code is not None and not (s.get("setup_valid") and s.get("strategy") not in (None, *CODE_PRIMARY)):
-        return out if stat_veto(code) else _decide_trend(out, reports, s, code, reasons, stages)
+        if gated(code) or stat_veto(code):
+            return out
+        return _decide_trend(out, reports, s, code, reasons, stages)
     plan = next((p for p in plans if p.get("strategy") == s.get("strategy")), None)
     side = None if plan is None else str(plan.get("side"))
     mand: list[str] = []
@@ -242,7 +411,7 @@ def decide(  # noqa: PLR0917
         reasons.append("stage 5: " + "; ".join(mand))
         return out
     out.update(strategy=plan["strategy"], side=side)
-    if stat_veto(plan):
+    if gated(plan) or stat_veto(plan):
         return out
     if side == "BOTH":
         return _decide_structure(out, reports, s, plan, reasons, stages)
@@ -401,7 +570,9 @@ def _decide_trend(  # noqa: PLR0917
         "contradicting": out["contradicting_agents"],
         "neutral": out["neutral_agents"],
     }
-    for a in SPECIALISTS if orb else ("indicators",):  # the ORB: no desk strongly against; trend: Indicators
+    # the ORB and the selection engine's level plans: no specialist strongly against (a level plan has no
+    # two-hour price path behind it — owner 2026-12-14 16:21); the trend engine: the Indicators desk (12 Dec rule)
+    for a in ("indicators",) if sid == TREND_ID else SPECIALISTS:
         r = reports.get(a) or {}
         if (_sign(r.get("direction"), side) < 0 and float(r.get("confidence") or 0) >= CRITICAL_CONF
                 and r.get("data_quality") in ("HIGH", "MEDIUM")):  # fmt: skip
@@ -429,7 +600,11 @@ def _decide_trend(  # noqa: PLR0917
         "mandatory_conditions": [
             {"condition": f"day type {st.get('regime')}" if orb else
              f"{st.get('regime')} score ≥ 0.55 (now {st.get('score')})", "met": True},
-            {"condition": f"trigger {plan.get('trigger')}", "met": True},
+            *([{"condition": f"trigger {plan.get('trigger')}", "met": True}] if plan.get("trigger") else []),
+            {"condition": "independent desk confirmation: " + ", ".join(
+                ((out.get("evidence_record") or {}).get("received_confirmations") or {}).get("independent") or []),
+             "met": True},
+            {"condition": f"overall market direction {out.get('market_direction')}", "met": True},
             {"condition": f"specialists ≥ {smin} (now {spec:+.2f})", "met": True},
             *([{"condition": f"{r['check']} ({r.get('value')})", "met": True}
                for r in ((plan.get("orb") or {}).get("checks") or []) if r.get("on")]

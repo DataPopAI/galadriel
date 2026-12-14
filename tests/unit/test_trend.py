@@ -14,6 +14,7 @@ from agents.protocol import make_snapshot
 from agents.trend import STRATEGY_ID, trend_plan, trend_state
 from engine.plumbing.clock import IST
 from shared.config import startup
+from tests.unit.market_pin import market
 
 CFG = startup()
 NOW = dt.datetime(2026, 12, 14, 11, 0, tzinfo=IST)
@@ -130,18 +131,25 @@ def _decide(reports: dict[str, Any], setup: dict[str, Any] | None) -> dict[str, 
     v["live"]["data_ts"] = NOW.isoformat()
     snap = make_snapshot(v, NOW)
     reps = {a: {**r, "market_snapshot_id": snap["id"]} for a, r in reports.items()}
-    return decide(snap, reps, setup, [plan], MarketBias(), NOW)
+    return decide(snap, reps, setup, [plan], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))
 
 
 def test_trend_entry_does_not_need_the_strategies_agent_but_the_specialists_can_stop_it() -> None:
     neutral = {a: _rep("NEUTRAL", 30, "") for a in ("orderbook", "options", "indicators")}
     no_setup = {"setup_valid": False, "thesis": "R1 absorption; flow two-sided"}
-    d = _decide(neutral, no_setup)
+    # owner 2026-12-14 16:21: no desk with it = no confirmation (the price path alone never authorises an entry)
+    d0 = _decide(neutral, no_setup)
+    assert d0["decision"] == "NO_TRADE"
+    assert d0["reason_code"] == "NO_INDEPENDENT_DESK_CONFIRMATION"
+    # the Indicators desk reads the same price path as the trend engine: not independent
+    assert _decide({**neutral, "indicators": _rep("LONG", 60, "")}, no_setup)["decision"] == "NO_TRADE"
+    with_flow = {**neutral, "orderbook": _rep("LONG", 40, "")}
+    d = _decide(with_flow, no_setup)
     assert d["decision"] == "LONG"
     assert d["strategy"] == STRATEGY_ID
     assert "did not choose it" in d["stages"]["5_trend"]["strategies_agent"]
-    # the Orderbook agent against at a level is not a veto on its own …
-    ob_against = {**neutral, "orderbook": _rep("SHORT", 65, "")}
+    # the Orderbook agent against at a level is not a veto on its own (the Options desk confirms) …
+    ob_against = {**neutral, "orderbook": _rep("SHORT", 65, ""), "options": _rep("LONG", 40, "")}
     assert _decide(ob_against, no_setup)["decision"] == "LONG"
     # … but the Indicators agent reading against the trend is
     ind_against = {**neutral, "indicators": _rep("SHORT", 70, "")}

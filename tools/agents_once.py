@@ -53,7 +53,8 @@ def main() -> int:
     payload = {"reports": o.reports, "memory": {"curated": o.memory_agent.out, "rules": rules},
                "trade_plans": plans, "sr_zones": view.get("sr_zones"), "market_bias": o.bias.state}  # fmt: skip
     o.setup = o.strategies.run(now, snap, payload, plans)
-    o.decision = decide(snap, o.reports, o.setup, plans, o.bias, now)
+    o._market_state(view, now, plans)  # MRTIE on this cycle's reports: the entry gate reads it
+    o.decision = decide(snap, o.reports, o.setup, plans, o.bias, now, market=o.market_state)
     ov = o.view()
     print(f"plans: {len(plans)} ({sum(1 for p in plans if not p.get('blocked'))} unblocked)")
     for k in ("reports", "memory", "strategies", "decision", "market_bias"):

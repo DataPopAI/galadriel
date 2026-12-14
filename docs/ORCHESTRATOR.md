@@ -1207,3 +1207,75 @@ unchanged. Test: one step re-priced; two steps, blocked, other side, no plan, sa
 - **Agent circles:** every circle blinks all the time (replaces the 2026-12-12 rule "blink only when wrong"); the
   colour still shows the health (green healthy, amber degraded, red fault); a browser set to reduced motion blinks
   them slower (3 s).
+
+## 32. Entry gate, independent confirmation, synchronised market state, exit accounting (owner 2026-12-14 16:21)
+
+**Owner report:** trades in a neutral market; trades taken because price reached a level; desks not coordinating;
+exits at seemingly random prices.
+
+**Audit of the 7 PAPER trades of 14 Dec** (`tools/trade_audit`, `tools/entry_gate_review`, journal, trace,
+`decision_log`, `agent_analysis`): every trade came through ONE path — the strategy selection engine's pick decided
+by `_decide_trend` (`agents/decision.py`) — none through the Strategies agent's setup.
+
+| # | Strategy | MRTIE (day) | Specialists' bias | Desks with the trade | Strategies agent | Exit |
+|---|---|---|---|---|---|---|
+| 1 | flow_ofi_thin_book PE | BEARISH MODERATE | BEARISH | indicators | refused (absorption against) | TIME_STOP (rule since removed) |
+| 2 | flow_ofi_thin_book PE | BEARISH MODERATE | BEARISH_WEAKENING | indicators | refused ("flow trigger expired") | BREAKEVEN_STOP |
+| 3 | flow_ofi_thin_book PE | BEARISH MODERATE | BEARISH_WEAKENING | **none** | refused | STOP 0.9 min |
+| 4 | vp_ib_extension PE | BEARISH MODERATE | **NEUTRAL** | orderbook, indicators | refused | STOP |
+| 5 | flow_ofi_thin_book PE | BEARISH **WEAK** | **NEUTRAL** | indicators | refused | STOP |
+| 6 | vp_ib_extension PE | BEARISH **WEAK** | **NEUTRAL** | indicators (same data) | refused | TARGET |
+| 7 | vp_ib_extension PE | BEARISH **WEAK** | **NEUTRAL** | **none** | refused (no room) | HARD_FLAT |
+
+Root causes (verified in code):
+1. **No market-direction gate.** `decide` never read MRTIE; `_decide_trend` ignored the market bias entirely (stage 7's
+   bias hysteresis only exists on the agent-setup path). The journal's "Market direction" (the specialists' bias)
+   read NEUTRAL on trades 4–7.
+2. **No desk confirmation required on the selection path.** `_decide_trend` accepted a weighted specialist score down
+   to −0.30 — zero supporting desks passed (trades 3, 7); only the Indicators desk could contradict. The decision then
+   wrote `{"condition": "trigger None", "met": True}` into its setup — a confirmation that never happened.
+3. **Stale triggers.** Plans are built from strategy candidates up to `CANDIDATE_MAX_AGE_SEC` = 600 s old, although
+   the live view re-evaluates every strategy every 2 s; an order-flow burst minutes old stayed a live plan while price
+   sat near its level — the "level touch" entries (the Strategies agent said so: "the flow trigger has expired").
+4. **Two market states per cycle.** MRTIE and selection ran at the top of the entry cycle on the PREVIOUS cycle's
+   desk reports; the specialists then re-ran (7–17 s) and `decide` mixed new reports with the old selection / MRTIE.
+5. **Risk approval re-checked prices, not the market.** Nothing between decision and order re-read the direction.
+6. **Trace gaps:** a decision queued at the 14:29 restart vanished (SIGTERM killed the queue); the straddle path wrote
+   no RISK / ORDER trace events; the DB refused `REPRICED` (kind check); `trade_audit` skipped every `DTME_AUDIT` row
+   (`timestamp`, not `ts`) so exit rules never printed.
+
+Exits (all 7 accounted for, none unauthorised): one TIME_STOP (removed at 14:23), one BREAKEVEN_STOP (stop moved to
+entry at +1R, then hit), three STOPs at the plan's index invalidation (futures 3–5 pts beyond the stop at the fill —
+the 2–4 s view latency), one T1 TARGET, one 15:15 HARD_FLAT. They were rule exits; they looked random because the
+entries sat 16–20 index points under a defended level in a two-sided market — the stop was the level the desks
+said buyers were defending. The fix is at entry. The 5-minute Structure Engine was BUILDING on every trade (closed
+within 1–14 min, before a post-entry 5-minute swing existed), so the approved stop governed — as designed.
+
+**Fixes (same components, no new agent or engine):**
+- `agents/decision.py` — `overall_direction`: MRTIE day direction BULLISH/BEARISH, `confirmed`, strength ≥ MODERATE,
+  report ≤ 30 s old, AND the specialists' bias confirmed the same way; otherwise `MARKET_NEUTRAL`,
+  `MARKET_DIRECTION_UNAVAILABLE / _STALE / _UNCONFIRMED / _WEAK / _CONTRADICTED`. `entry_gate`: that, the plan
+  unblocked, the strategy trigger ≤ 30 s old (`STRATEGY_TRIGGER_EXPIRED`), and ≥ 1 specialist with data independent
+  of the strategy's (`DESK_OF_FAMILY`: order flow ↔ Orderbook, profile / price ↔ Indicators, options ↔ Options;
+  `NO_INDEPENDENT_DESK_CONFIRMATION`). Stage 1b/1c of `decide`, on EVERY path (agent setup, selection, trend, ORB,
+  straddle). `_decide_trend` checks all three specialists for a critical contradiction except on the trend engine's
+  own plan (12 Dec rule kept). The fabricated `trigger None met` condition is gone.
+- `agents/orchestrator.py` — MRTIE + selection re-run after the specialists, before the Strategies agent and
+  `decide` (one market state per cycle); `_gate_at_approval` re-runs the gate on the state at risk approval for both
+  order paths (single-leg and straddle); straddle RISK / ORDER trace events; `drain_queue`.
+- `agents/runner.py` — SIGTERM ends the loop cleanly; queued decisions are traced `NOT_SENT
+  SHUTDOWN_BEFORE_RISK_REVIEW`.
+- Decision record (`decision_log.scores`): `market_direction`, `market_direction_detail` (MRTIE state + timestamp +
+  age, bias), `evidence_record` (setup id, instrument, trigger age, each desk's direction / confidence / timestamp /
+  age / snapshot, required vs received confirmations, contradictions), `reason_code` (also `failing_gate`). The
+  journal's "Market direction" column shows the overall direction.
+- `agents/supervisor.py` — `EXIT_CLASS` / `exit_class`: every `DTME_AUDIT` carries its class (unknown =
+  `UNEXPLAINED`), the Structure Engine state at the exit and the stop overshoot.
+- `migrations/0026` — trace kind `REPRICED`. `tools/trade_audit` reads `DTME_AUDIT`; `tools/entry_gate_review`
+  re-checks a session's entries against the gate. Selection candidates carry `signal_ts` / `age_sec`.
+- Existing positions are never closed by the gate.
+
+Consequence to know: a straddle needs a two-sided market but the gate needs a confirmed direction, so straddles can
+only trade in a confirmed but quiet trend (specialists' lean 0.10–0.25).
+
+Tests: `tests/unit/test_entry_gate.py` (19); mechanics tests pin a confirmed market (`tests/unit/market_pin.py`).

@@ -41,7 +41,16 @@ from agents.broker import Broker
 from agents.compat import load_matrix
 from agents.counterfactual import CounterfactualLedger
 from agents.daytype import ROUTER_RULES, bars5, context_from_db, day_type, direction_5m, route, session_vwap
-from agents.decision import SPECIALISTS, WEIGHTS, MarketBias, decide, specialist_score
+from agents.decision import (
+    SPECIALISTS,
+    WEIGHTS,
+    MarketBias,
+    decide,
+    entry_gate,
+    evidence_record,
+    overall_direction,
+    specialist_score,
+)
 from agents.desks import DeskAgent
 from agents.direction import direction, live_extras
 from agents.facts import desk_facts
@@ -441,6 +450,12 @@ class Orchestrator:
             self._specialists(now, view, snap, mem_ctx, failed, force=True)
         score = specialist_score(self.reports)
         self.bias.update(score, now.isoformat(timespec="seconds"))
+        # synchronisation (owner 2026-12-14 16:21): MRTIE and the selection engine ran at the top of the cycle on the
+        # PREVIOUS cycle's desk reports (the specialists take 7–17 s); they are re-run on this cycle's reports so the
+        # strategies agent, the decision and the gate all read ONE market state (same snapshot, same reports)
+        with tr.span("mrtie_sync", timing):
+            self._market_state(view, now, plans)
+            self._select(plans, view, snap, now, failed, t_open, t_close, armed)
         payload = {
             "reports": {a: {k: v for k, v in r.items() if k != "errors"} for a, r in self.reports.items()},
             "memory": {
@@ -496,7 +511,8 @@ class Orchestrator:
         quality = self._evaluate_candidates(now, setup, live)
         chosen = self._choose(plans, quality)
         with tr.span("decision", timing):
-            dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen, quality=quality)
+            dec = decide(snap, self.reports, setup, plans, self.bias, now, selected=chosen, quality=quality,
+                         market=self.market_state)  # fmt: skip
         took = time.perf_counter() - t_cycle
         if took > float(self.s.decision_max_cycle_sec) and dec.get("decision") in ("LONG", "SHORT", "STRADDLE"):
             tr.count("decisions_rejected_slow_cycle")
@@ -802,6 +818,8 @@ class Orchestrator:
         k = float(p.get("strike") or 0)
         qce, qpe = quote_for(view, "CE", k, now), quote_for(view, "PE", k, now)
         plan_now = next((x for x in self._plans(view, now, recheck=True) if x.get("strategy") == STRADDLE_ID), None)
+        if self._gate_at_approval(dec, setup, snap, plan_now, now):
+            return
         risk = review_structure(
             self.approver,
             dec,
@@ -817,6 +835,9 @@ class Orchestrator:
             regime_size_mult(view) * self._allocation(dec) * _size_factor(dec) * self._ctx_factor(dec, view),
         )
         self.risk = risk
+        self.tracer.event(now, "RISK", snap.get("id"), decision_id=dec.get("decision_id"),
+                          approval_id=risk.get("approval_id"), verdict=risk.get("verdict"), reason=risk.get("reason"),
+                          lots=risk.get("lots"))  # fmt: skip
         if risk["verdict"] != "APPROVE" or qce is None or qpe is None:
             self.status = "RISK_" + str(risk["verdict"])
             self.execution = {"status": "NOT_SENT", "reason": risk.get("reason")}
@@ -832,6 +853,11 @@ class Orchestrator:
             for side, q in (("CE", qce), ("PE", qpe))
         }
         quotes = {"CE": qce, "PE": qpe}
+        for side, o in orders.items():
+            self.tracer.event(now, "ORDER", snap.get("id"), decision_id=dec.get("decision_id"),
+                              approval_id=risk.get("approval_id"), order_id=o.order_id, status=o.status,
+                              filled=o.filled, units=units, avg_price=o.avg_price, duplicate=o.duplicate,
+                              reason=o.reason, leg=side)  # fmt: skip
         lo = min(o.filled for o in orders.values())
         for side, o in orders.items():
             extra = o.filled - lo
@@ -897,6 +923,21 @@ class Orchestrator:
                 self.tracer.event(now, "NOT_SENT", sid, decision_id=dec.get("decision_id"), reason=why)
         self.tracer.counters["decisions_pending"] = self.queue.qsize()
 
+    def drain_queue(self, now: dt.datetime, reason: str) -> int:
+        """Every decision still waiting for risk review is closed out as NOT_SENT (shutdown): none is lost silently."""
+        n = 0
+        while True:
+            try:
+                item = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            dec = item.get("decision") or {}
+            self.tracer.event(now, "NOT_SENT", (item.get("snapshot") or {}).get("id"),
+                              decision_id=dec.get("decision_id"), reason=reason)  # fmt: skip
+            self.tracer.count("decisions_lost")
+            n += 1
+        return n
+
     def _approve_and_execute(  # noqa: PLR0917
         self,
         item: Mapping[str, Any],
@@ -925,6 +966,8 @@ class Orchestrator:
             p = dec.get("plan") or {}
             tr.count("decisions_repriced")
             tr.event(now, "REPRICED", snap.get("id"), decision_id=dec.get("decision_id"), **repriced)
+        if self._gate_at_approval(dec, setup, snap, plan_now, now):
+            return
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
         t_risk = time.perf_counter()
         risk = self.approver.review(
@@ -985,6 +1028,39 @@ class Orchestrator:
                 self.orb_state["taken"] = True  # one ORB trade a day
         self.status = "EXECUTED" if pos is not None else "EXECUTION_" + order.status
         self._proposal(dec, setup, snap, risk, self.execution, None if pos is None else pos["trade_id"], now)
+
+    def _gate_at_approval(
+        self,
+        dec: Mapping[str, Any],
+        setup: Mapping[str, Any],
+        snap: Mapping[str, Any],
+        plan_now: Mapping[str, Any] | None,
+        now: dt.datetime,
+    ) -> bool:
+        """The mandatory entry gate again, on the market state of THIS moment (owner 2026-12-14 16:21): the decision
+        was taken on the cycle's snapshot; if the overall direction turned NEUTRAL / stale / contradictory, the
+        strategy's trigger lapsed, the plan is gone or blocked, or the independent desk support is gone, nothing is
+        sent. True when the entry is refused (traced RISK REJECT with the reason code)."""
+        md = overall_direction(self.market_state, self.bias.state, now)
+        codes = entry_gate(plan_now, md, now, self.reports)
+        if not codes:
+            return False
+        ev = evidence_record(dec, plan_now, md, self.reports, now)
+        risk = {"ts": now.isoformat(timespec="seconds"), "decision_id": dec.get("decision_id"), "verdict": "REJECT",
+                "reason": codes[0],
+                "detail": {"entry_gate": codes, "market_direction": md, "evidence": ev}}  # fmt: skip
+        self.risk = risk
+        self.tracer.count("entries_refused_at_approval_gate")
+        self.tracer.event(now, "RISK", snap.get("id"), decision_id=dec.get("decision_id"), verdict="REJECT",
+                          reason=codes[0], gate=codes,
+                          market_direction=md.get("code") or md.get("direction"))  # fmt: skip
+        p = dec.get("plan") or {}
+        self.ledger.mark(now, "|".join(_opportunity_key(p)), traded=False, vetoed_by="ENTRY_GATE",
+                         pipeline_verdict="GATE_" + codes[0])  # fmt: skip
+        self.status = "RISK_REJECT"
+        self.execution = {"status": "NOT_SENT", "reason": codes[0]}
+        self._proposal(dec, setup, snap, risk, self.execution, None, now)
+        return True
 
     def _allocation(self, dec: Mapping[str, Any]) -> float:
         """The selection engine's risk fraction (≤ 1, a multiplier on the existing risk limit) — only when it runs

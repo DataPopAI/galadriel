@@ -52,7 +52,8 @@ def _rows(path: Any, day: str) -> list[dict[str, Any]]:
             r = json.loads(line)
         except ValueError:
             continue
-        if str(r.get("ts", "")).startswith(day):
+        # DTME_AUDIT rows carry "timestamp", not "ts" (they were silently skipped before 2026-12-14 16:21)
+        if str(r.get("ts") or r.get("timestamp") or "").startswith(day):
             out.append(r)
     return out
 
@@ -157,7 +158,8 @@ def _fmt(t: dict[str, Any], n: int) -> list[str]:
     out.append(f"  MRTIE {mr.get('direction')}/{mr.get('strength')}/{mr.get('health')} score {mr.get('score')}  "
                f"market_bias(specialists) {sc.get('market_bias')}  selection {det.get('selection')}")  # fmt: skip
     out.append(f"  path: {'selection/trend (_decide_trend)' if '5_trend' in st else 'agent setup (stages 2-7)'}  "
-               f"stage1b {st.get('1b_direction')}  consensus {sc.get('consensus_score')}  "
+               f"stage1b {st.get('1b_direction')}  gate {st.get('1c_gate')}  direction {sc.get('market_direction')}  "
+               f"consensus {sc.get('consensus_score')}  "
                f"support {sc.get('supporting_agents')} against {sc.get('contradicting_agents')} "
                f"neutral {sc.get('neutral_agents')}")  # fmt: skip
     if "5_trend" in st:
@@ -183,8 +185,11 @@ def _fmt(t: dict[str, Any], n: int) -> list[str]:
             out.append(f"  STOP_MOVED {e['ts'][11:19]} → {e.get('stop_fut', e.get('stop'))} {e.get('reason')}")
     for e in t["events"]:
         if e.get("event") == "DTME_AUDIT":
+            se = e.get("structure_engine") or {}
             out.append(f"  EXIT RULE {e.get('timestamp', '')[11:19]} {e.get('triggered_exit_rule')} "
-                       f"[{EXIT_KIND.get(str(e.get('triggered_exit_rule')), 'UNCLASSIFIED')}] conditions "
+                       f"[{e.get('exit_class') or EXIT_KIND.get(str(e.get('triggered_exit_rule')), 'UNEXPLAINED')}] "
+                       f"structure {se.get('structure_state')} / {se.get('stage')} C={se.get('confirmation')} "
+                       f"overshoot {e.get('stop_overshoot_pts')} conditions "
                        f"{e.get('conditions')} fut {e.get('fut')} stop_fut {e.get('stop_fut')} entry_fut "
                        f"{e.get('entry_fut')} band {e.get('band')} mfe {e.get('mfe_pts')} "
                        f"mae {e.get('mae_pts')}")  # fmt: skip

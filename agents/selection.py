@@ -314,7 +314,14 @@ def select(  # noqa: PLR0917
         sid, side = str(p.get("strategy") or ""), str(p.get("side") or "")
         if not sid or side not in ("CE", "PE", "BOTH"):
             continue
-        base = {"strategy": sid, "side": side, "archetype": p.get("archetype"), "family": p.get("family")}
+        base = {
+            "strategy": sid,
+            "side": side,
+            "archetype": p.get("archetype"),
+            "family": p.get("family"),
+            "signal_ts": p.get("signal_ts"),
+            "age_sec": p.get("age_sec"),
+        }  # the trigger's age (trace)
         if global_veto:
             rejected.append({**base, "veto": "HARD", "reason": global_veto})
             continue

@@ -25,6 +25,7 @@ from engine.plumbing.clock import IST
 from engine.plumbing.wal import read_wal
 from engine.strat.position_rules import breakeven_pts, index_stop, new_position_state, step
 from shared.config import startup
+from tests.unit.market_pin import market
 
 CFG = startup()
 NOW = dt.datetime(2026, 12, 14, 11, 0, 0, tzinfo=IST)
@@ -100,7 +101,7 @@ def test_agreement_with_a_neutral_desk_trades() -> None:
         "options": rep("options", "LONG", 60, "MEDIUM"),
         "indicators": rep("indicators", "NEUTRAL", 40),
     }
-    d = decide(SNAP, reps, setup(), [PLAN], MarketBias(), NOW)
+    d = decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))
     assert d["decision"] == "LONG", d["reasoning"]
     assert d["neutral_agents"] == ["indicators"]
     assert "indicators" not in d["contradicting_agents"]
@@ -112,9 +113,9 @@ def test_critical_contradiction_blocks() -> None:
     reps = {
         "orderbook": rep("orderbook", "LONG", 80),
         "options": rep("options", "SHORT", 70),
-        "indicators": rep("indicators", "NEUTRAL", 30),
+        "indicators": rep("indicators", "LONG", 30),  # an independent desk with it: the gate passes, stage 6 decides
     }
-    d = decide(SNAP, reps, setup(), [PLAN], MarketBias(), NOW)
+    d = decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))
     assert d["decision"] == "NO_TRADE"
     assert any("critical contradiction" in r for r in d["reasoning"])
 
@@ -125,29 +126,66 @@ def test_reversal_may_explain_lagging_indicators_only() -> None:
         "options": rep("options", "LONG", 60),
         "indicators": rep("indicators", "SHORT", 70),
     }
-    no = decide(SNAP, reps, setup(), [PLAN], MarketBias(), NOW)
+    no = decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))
     assert no["decision"] == "NO_TRADE"
     yes = decide(
-        SNAP, reps, setup(contradiction_explanation="downtrend structure lags the reclaim"), [PLAN], MarketBias(), NOW
+        SNAP,
+        reps,
+        setup(contradiction_explanation="downtrend structure lags the reclaim"),
+        [PLAN],
+        MarketBias("BULLISH"),
+        NOW,
+        market=market("BULLISH", NOW),
     )
     assert yes["decision"] == "LONG", yes["reasoning"]
 
 
 def test_missing_or_stale_reports_and_invalid_setups_never_trade() -> None:
     reps = {"orderbook": rep("orderbook", "LONG", 80), "options": rep("options", "LONG", 60)}
-    assert decide(SNAP, reps, setup(), [PLAN], MarketBias(), NOW)["stages"]["1_freshness"] == {"indicators": "MISSING"}
+    assert decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))["stages"][
+        "1_freshness"
+    ] == {"indicators": "MISSING"}
     reps["indicators"] = rep("indicators", "LONG", 60, sid="S0")
-    assert decide(SNAP, reps, setup(), [PLAN], MarketBias(), NOW)["decision"] == "NO_TRADE"
-    reps["indicators"] = rep("indicators", "LONG", 60)
-    assert decide({**SNAP, "stale": True}, reps, setup(), [PLAN], MarketBias(), NOW)["decision"] == "NO_TRADE"
-    assert decide(SNAP, reps, setup(direction="SHORT"), [PLAN], MarketBias(), NOW)["decision"] == "NO_TRADE"
     assert (
-        decide(SNAP, reps, setup(), [{**PLAN, "blocked": "NOT_AT_KEY_LEVEL"}], MarketBias(), NOW)["decision"]
+        decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))["decision"]
+        == "NO_TRADE"
+    )
+    reps["indicators"] = rep("indicators", "LONG", 60)
+    assert (
+        decide(
+            {**SNAP, "stale": True}, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW)
+        )["decision"]
+        == "NO_TRADE"
+    )
+    assert (
+        decide(SNAP, reps, setup(direction="SHORT"), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))[
+            "decision"
+        ]
+        == "NO_TRADE"
+    )
+    assert (
+        decide(
+            SNAP,
+            reps,
+            setup(),
+            [{**PLAN, "blocked": "NOT_AT_KEY_LEVEL"}],
+            MarketBias("BULLISH"),
+            NOW,
+            market=market("BULLISH", NOW),
+        )["decision"]
         == "NO_TRADE"
     )
     unmet = setup(mandatory_conditions=[{"condition": "reclaim", "met": False}])
-    assert decide(SNAP, reps, unmet, [PLAN], MarketBias(), NOW)["decision"] == "NO_TRADE"
-    assert decide(SNAP, reps, setup(conf=40), [PLAN], MarketBias(), NOW)["decision"] == "NO_TRADE"
+    assert (
+        decide(SNAP, reps, unmet, [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))["decision"]
+        == "NO_TRADE"
+    )
+    assert (
+        decide(SNAP, reps, setup(conf=40), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))[
+            "decision"
+        ]
+        == "NO_TRADE"
+    )
 
 
 def test_bias_hysteresis() -> None:
@@ -160,7 +198,7 @@ def test_bias_hysteresis() -> None:
     assert b.confirmed() == "PE"
     reps = {a: rep(a, "LONG", 50) for a in ("orderbook", "options", "indicators")}
     assert specialist_score(reps) == 0.5
-    d = decide(SNAP, {**reps}, setup(conf=60), [PLAN], b, NOW)  # against a confirmed bearish bias: needs 0.35
+    d = decide(SNAP, {**reps}, setup(conf=60), [PLAN], b, NOW, market=market("BEARISH", NOW))  # against: 0.35
     assert d["stages"]["7_threshold"] == pytest.approx(0.35)
 
 

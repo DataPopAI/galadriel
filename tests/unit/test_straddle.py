@@ -11,6 +11,7 @@ from agents.decision import MarketBias, decide
 from agents.straddle import STRATEGY_ID, step_structure, straddle_plan
 from engine.plumbing.clock import IST
 from shared.config import startup
+from tests.unit.market_pin import market
 from tests.unit.test_agents import runtime, view
 
 CFG = startup()
@@ -62,14 +63,26 @@ def test_decision_needs_a_market_without_direction() -> None:
     setup = {"setup_valid": True, "strategy": STRATEGY_ID, "direction": "NEUTRAL", "confidence": 65,
              "mandatory_conditions": [{"condition": "coil", "met": True}]}  # fmt: skip
     two = {a: _rep(a, "NEUTRAL", 40) for a in ("orderbook", "options", "indicators")}
-    d = decide({"id": "S1", "stale": False}, two, setup, [plan], MarketBias(), NOW)
+    d = decide(
+        {"id": "S1", "stale": False}, two, setup, [plan], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW)
+    )
     assert d["decision"] == "STRADDLE", d["reasoning"]
     assert d["plan"]["legs"][0]["side"] == "CE"
     strong = {**two, "orderbook": _rep("orderbook", "LONG", 80)}
-    d2 = decide({"id": "S1", "stale": False}, strong, setup, [plan], MarketBias(), NOW)
+    d2 = decide(
+        {"id": "S1", "stale": False}, strong, setup, [plan], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW)
+    )
     assert d2["decision"] == "NO_TRADE"
     assert any("strongly directional" in r for r in d2["reasoning"])
-    d3 = decide({"id": "S1", "stale": False}, two, {**setup, "direction": "LONG"}, [plan], MarketBias(), NOW)
+    d3 = decide(
+        {"id": "S1", "stale": False},
+        two,
+        {**setup, "direction": "LONG"},
+        [plan],
+        MarketBias("BULLISH"),
+        NOW,
+        market=market("BULLISH", NOW),
+    )
     assert d3["decision"] == "NO_TRADE"
 
 
