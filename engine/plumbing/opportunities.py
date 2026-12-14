@@ -54,7 +54,7 @@ from engine.strat.runner_exit import scale_lots
 __all__ = ["OpportunityTracker", "read_signals", "signals_path", "trade_tags", "write_rejects", "write_signals"]
 
 QUOTE_MAX_AGE_SEC = 10.0
-MAX_PER_DAY = 6  # = the agents' max_trades_day (owner 2026-12-12 brief: 6; 10 from 2026-12-07 18:07)
+MAX_PER_DAY = 0  # = the agents' max_trades_day: 0 = no cap (owner 2026-12-14 14:23; was 6)
 FRESH_SEC = 30.0
 COOLDOWN_MIN = 15.0
 REJECT_LOG_MAX = 20000
@@ -314,7 +314,7 @@ class OpportunityTracker:
             if confirm is None:
                 self._reject("UNCONFIRMED", p, now)
                 continue
-            if len(self.items) >= MAX_PER_DAY:
+            if MAX_PER_DAY > 0 and len(self.items) >= MAX_PER_DAY:
                 self._reject("MAX_TRADES_DAY", p, now)
                 continue
             mult = regime_size_mult(view)
