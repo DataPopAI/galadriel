@@ -9,6 +9,7 @@ PAPER and LIVE are never summed (M28).
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 import statistics
 from collections.abc import Mapping
@@ -61,7 +62,8 @@ def journal(conn: psycopg.Connection[Any], q: Mapping[str, str]) -> dict[str, An
     sql = (
         "SELECT t.trade_id, t.mode, t.session_date, t.session_type, t.strategy_id, t.option_type::text, t.strike, "  # noqa: S608
         "t.expiry, t.lots, t.entry_ts, t.entry_price, t.exit_ts, t.exit_price, t.exit_trigger, t.net_pnl, "
-        "t.r_multiple, t.fill_model, t.late_start, d.switch_position::text, r.entry_reason, r.scores_entry "
+        "t.r_multiple, t.fill_model, t.late_start, d.switch_position::text, r.entry_reason, r.scores_entry, "
+        "d.scores->>'market_bias' "
         "FROM galadriel.trade_log t "
         "LEFT JOIN galadriel.decision_log d ON d.decision_id = t.decision_id "
         "LEFT JOIN galadriel.trade_reasons r ON r.trade_id = t.trade_id AND r.mode = t.mode "
@@ -87,10 +89,41 @@ def journal(conn: psycopg.Connection[Any], q: Mapping[str, str]) -> dict[str, An
          "entry_ts": r[9].isoformat(), "entry_price": _f(r[10]), "exit_ts": r[11] and r[11].isoformat(),
          "exit_price": _f(r[12]), "exit_trigger": r[13], "net_pnl": _f(r[14]), "r": _f(r[15]), "fill_model": r[16],
          "late_start": r[17], "switch_position": r[18], "entry_reason": r[19], "scores": r[20],
-         "events": ev.get((r[0], str(r[1])), [])}
+         "market_direction": r[21], "events": ev.get((r[0], str(r[1])), []), **_stops(ev.get((r[0], str(r[1])), []))}
         for r in rows
     ]  # fmt: skip
-    return {"trades": trades, "summary": {m: summary(conn, m, q) for m in MODES}, "goal": goal_line(conn)}
+    return {"trades": trades, "summary": {m: summary(conn, m, q) for m in MODES}, "goal": goal_line(conn),
+            "totals": {m: totals(conn, m, q) for m in MODES}}  # fmt: skip
+
+
+def _stops(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """The stop at entry and, when it moved, where it ended (trailing / protective moves) — from the event timeline."""
+    st = [e["stop"] for e in events if e.get("stop") is not None]
+    if not st:
+        return {"stop_initial": None, "stop_trailed": None, "stop_moves": 0}
+    moves = sum(1 for a, b in itertools.pairwise(st) if abs(float(b) - float(a)) > 1e-9)
+    return {"stop_initial": st[0], "stop_trailed": st[-1] if moves else None, "stop_moves": moves}
+
+
+def totals(conn: psycopg.Connection[Any], mode: str, q: Mapping[str, str]) -> dict[str, Any]:
+    """Owner 2026-12-14 10:55: net P&L and winning / losing trade counts for the selected month and overall (since the
+    first journalled trade of the mode — paper trading's start). Closed trades only; never summed across modes."""
+
+    def agg(lo: dt.date | None, hi: dt.date | None) -> dict[str, Any]:
+        r = conn.execute(
+            "SELECT count(*) FILTER (WHERE exit_ts IS NOT NULL), coalesce(sum(net_pnl) FILTER (WHERE exit_ts IS NOT "
+            "NULL), 0), count(*) FILTER (WHERE exit_ts IS NOT NULL AND net_pnl > 0), count(*) FILTER (WHERE exit_ts "
+            "IS NOT NULL AND net_pnl <= 0), count(*) FILTER (WHERE exit_ts IS NULL), min(session_date) "
+            "FROM galadriel.trade_log WHERE mode = %s AND session_date BETWEEN %s AND %s",
+            (mode, lo or dt.date(2000, 1, 1), hi or dt.date(2100, 1, 1)),
+        ).fetchone()
+        n, net, w, lo_, open_, first = r if r else (0, 0, 0, 0, 0, None)
+        return {"closed": int(n), "net_pnl": float(net), "wins": int(w), "losses": int(lo_), "open": int(open_),
+                "since": first.isoformat() if first else None}  # fmt: skip
+
+    lo = dt.date.fromisoformat(q["from"]) if q.get("from") else None
+    hi = dt.date.fromisoformat(q["to"]) if q.get("to") else None
+    return {"period": agg(lo, hi), "overall": agg(None, None)}
 
 
 def summary(conn: psycopg.Connection[Any], mode: str, q: Mapping[str, str]) -> dict[str, Any]:

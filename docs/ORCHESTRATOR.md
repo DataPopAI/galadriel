@@ -1194,3 +1194,16 @@ risk check runs on the new strike (sizing on the new premiums, quote freshness, 
 larger jump (the market ran), a blocked plan or another side is rejected as before. Traced as `REPRICED` (from / to
 strike and entry) and counted `decisions_repriced`; the opportunity (strategy, side, level) and its ledger row are
 unchanged. Test: one step re-priced; two steps, blocked, other side, no plan, same strike unchanged.
+
+## 31. Trading journal table and totals; agent circles blink (owner 2026-12-14 10:56)
+
+- **Journal:** for the selected month and year, one table per trading day (newest day first, the day's trade count and
+  net P&L in its header; trades in entry order). Columns: time (IST, entry → exit), mode, option contract (NIFTY expiry
+  strike CE/PE), market direction at entry (the central decision's market bias, `decision_log.scores.market_bias`),
+  BUY CE / PE, entry ₹, exit ₹ (with the exit trigger), SL ₹ (the stop at entry), trailing SL ₹ (where the stop ended
+  and how many moves, from the trade's event timeline; "not moved" otherwise), P&L. A row expands into its event
+  timeline. **Totals card:** net P&L and won / lost / closed (and open) counts for PAPER and LIVE apart (never summed),
+  for the selected month and overall since the first journalled trade (`gateway/pages.totals`).
+- **Agent circles:** every circle blinks all the time (replaces the 2026-12-12 rule "blink only when wrong"); the
+  colour still shows the health (green healthy, amber degraded, red fault); a browser set to reduced motion still
+  shows them still (accessibility setting of the viewer).

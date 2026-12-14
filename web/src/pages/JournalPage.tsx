@@ -38,6 +38,19 @@ interface Trade {
   entry_reason: string | null;
   scores: Record<string, unknown> | null;
   events: Ev[];
+  expiry?: string | null;
+  market_direction?: string | null; // the central decision's market bias at entry (decision_log)
+  stop_initial?: number | null;
+  stop_trailed?: number | null; // where the stop ended when it moved (trailing / protective)
+  stop_moves?: number;
+}
+interface Tot {
+  closed: number;
+  net_pnl: number;
+  wins: number;
+  losses: number;
+  open: number;
+  since: string | null;
 }
 interface Card {
   trades: number;
@@ -50,6 +63,7 @@ interface Card {
 }
 interface Journal {
   trades: Trade[];
+  totals?: Record<"LIVE" | "PAPER", { period: Tot; overall: Tot }>;
   summary: Record<"LIVE" | "PAPER", Card>;
   goal: {
     month: string;
@@ -240,6 +254,7 @@ export function JournalPage(): React.JSX.Element {
       <p className="muted">
         PAPER and LIVE are shown side by side and never summed.
       </p>
+      <TotalsCard data={data} label={`${MONTHS[month - 1] ?? ""} ${String(year)}`} />
       {!data || data.trades.length === 0 ? (
         <p className="muted">
           No paper or live trades in {MONTHS[month - 1]} {year}. A trade appears
@@ -247,100 +262,212 @@ export function JournalPage(): React.JSX.Element {
           not trades).
         </p>
       ) : (
-        <table className="tbl journal">
-          <thead>
-            <tr>
-              <th>Mode</th>
-              <th>Date</th>
-              <th>Strategy</th>
-              <th>Option</th>
-              <th>Lots</th>
-              <th>Entry</th>
-              <th>Exit</th>
-              <th>Trigger</th>
-              <th>Net</th>
-              <th>R</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.trades.map((t) => {
-              const k = `${t.mode}-${t.trade_id}`;
-              return [
-                <tr
-                  key={k}
-                  className="row"
-                  onClick={() => {
-                    setOpen(open === k ? null : k);
-                  }}
-                >
-                  <td>
-                    <span className={`mode-badge ${t.mode.toLowerCase()}`}>
-                      {t.mode}
-                    </span>
-                    {t.fill_model ? (
-                      <span className="muted"> {t.fill_model}</span>
-                    ) : null}
-                  </td>
-                  <td>
-                    {t.session_date}
-                    {t.late_start ? " ⏱" : ""}
-                  </td>
-                  <td>{t.strategy_id}</td>
-                  <td>
-                    {num(t.strike, 0)} {t.type}
-                  </td>
-                  <td>{t.lots}</td>
-                  <td>
-                    {t.entry_ts.slice(11, 16)} @ {num(t.entry_price)}
-                  </td>
-                  <td>
-                    {t.exit_ts
-                      ? `${t.exit_ts.slice(11, 16)} @ ${num(t.exit_price)}`
-                      : "open"}
-                  </td>
-                  <td>{t.exit_trigger ?? "—"}</td>
-                  <td className={(t.net_pnl ?? 0) >= 0 ? "up" : "down"}>
-                    {inr(t.net_pnl)}
-                  </td>
-                  <td>
-                    {t.r === null
-                      ? "—"
-                      : `${t.r >= 0 ? "+" : ""}${t.r.toFixed(2)}`}
-                  </td>
-                </tr>,
-                open === k ? (
-                  <tr key={`${k}-x`} className="detail">
-                    <td colSpan={10}>
-                      <div className="timeline">
-                        {t.events.map((e) => (
-                          <div key={e.seq}>
-                            <b>
-                              {e.ts.slice(11, 19)} {e.event}
-                            </b>{" "}
-                            — {e.description}
-                          </div>
-                        ))}
-                      </div>
-                      <div className="muted">
-                        Switch at entry: {t.switch_position ?? "—"} · Reason:{" "}
-                        {t.entry_reason ?? "—"} · Scores:{" "}
-                        {t.scores
-                          ? Object.entries(t.scores)
-                              .map(
-                                ([a, b]) =>
-                                  `${a} ${typeof b === "number" ? b.toFixed(2) : JSON.stringify(b)}`,
-                              )
-                              .join(" · ")
-                          : "—"}
-                      </div>
-                    </td>
-                  </tr>
-                ) : null,
-              ];
-            })}
-          </tbody>
-        </table>
+        byDay(data.trades).map(([day, ts]) => {
+          const net = ts.reduce(
+            (a, t) => a + (t.exit_ts ? (t.net_pnl ?? 0) : 0),
+            0,
+          );
+          return (
+            <div key={day} className="journal-day">
+              <h3 className="journal-day-head">
+                {dayLabel(day)} · {ts.length} trade{ts.length === 1 ? "" : "s"}{" "}
+                · <span className={net >= 0 ? "up" : "down"}>{inr(net)}</span>
+              </h3>
+              <div style={{ overflowX: "auto" }}>
+                <table className="tbl journal">
+                  <thead>
+                    <tr>
+                      <th>Time (IST)</th>
+                      <th>Mode</th>
+                      <th>Option contract</th>
+                      <th>Market direction</th>
+                      <th>Buy</th>
+                      <th>Entry ₹</th>
+                      <th>Exit ₹</th>
+                      <th>SL ₹</th>
+                      <th>Trailing SL ₹</th>
+                      <th>P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ts.map((t) => {
+                      const k = `${t.mode}-${t.trade_id}`;
+                      return [
+                        <tr
+                          key={k}
+                          className="row"
+                          onClick={() => {
+                            setOpen(open === k ? null : k);
+                          }}
+                        >
+                          <td>
+                            {t.session_date} {t.entry_ts.slice(11, 19)}
+                            {t.exit_ts ? ` → ${t.exit_ts.slice(11, 19)}` : ""}
+                          </td>
+                          <td>
+                            <span
+                              className={`mode-badge ${t.mode.toLowerCase()}`}
+                            >
+                              {t.mode}
+                            </span>
+                          </td>
+                          <td>{contractLabel(t)}</td>
+                          <td>{t.market_direction ?? "—"}</td>
+                          <td className={t.type === "CE" ? "up" : "down"}>
+                            BUY {t.type}
+                          </td>
+                          <td>{num(t.entry_price)}</td>
+                          <td>
+                            {t.exit_ts ? num(t.exit_price) : "open"}
+                            {t.exit_trigger ? (
+                              <span className="muted"> {t.exit_trigger}</span>
+                            ) : null}
+                          </td>
+                          <td>
+                            {t.stop_initial === null ||
+                            t.stop_initial === undefined
+                              ? "—"
+                              : num(t.stop_initial)}
+                          </td>
+                          <td>
+                            {t.stop_trailed === null ||
+                            t.stop_trailed === undefined
+                              ? "not moved"
+                              : `${num(t.stop_trailed)} (${String(t.stop_moves ?? 0)} move${t.stop_moves === 1 ? "" : "s"})`}
+                          </td>
+                          <td className={(t.net_pnl ?? 0) >= 0 ? "up" : "down"}>
+                            {t.exit_ts ? inr(t.net_pnl) : "open"}
+                          </td>
+                        </tr>,
+                        open === k ? (
+                          <tr key={`${k}-x`} className="detail">
+                            <td colSpan={10}>
+                              <div className="timeline">
+                                {t.events.map((e) => (
+                                  <div key={e.seq}>
+                                    <b>
+                                      {e.ts.slice(11, 19)} {e.event}
+                                    </b>{" "}
+                                    — {e.description}
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="muted">
+                                {t.strategy_id} · {t.lots} lot
+                                {t.lots === 1 ? "" : "s"} · R{" "}
+                                {t.r === null
+                                  ? "—"
+                                  : `${t.r >= 0 ? "+" : ""}${t.r.toFixed(2)}`}{" "}
+                                · Reason: {t.entry_reason ?? "—"}
+                              </div>
+                            </td>
+                          </tr>
+                        ) : null,
+                      ];
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })
       )}
+    </div>
+  );
+}
+
+/** Trades grouped by session day, newest day first; within a day in entry order. */
+function byDay(ts: readonly Trade[]): [string, Trade[]][] {
+  const m = new Map<string, Trade[]>();
+  for (const t of ts)
+    m.set(t.session_date, [...(m.get(t.session_date) ?? []), t]);
+  return [...m.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([d, xs]) => [
+      d,
+      [...xs].sort((a, b) => a.entry_ts.localeCompare(b.entry_ts)),
+    ]);
+}
+
+function dayLabel(d: string): string {
+  const x = new Date(`${d}T00:00:00Z`);
+  return x.toLocaleDateString("en-IN", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function contractLabel(t: Trade): string {
+  const e = t.expiry ? new Date(`${t.expiry}T00:00:00Z`) : null;
+  const ex = e
+    ? e.toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        timeZone: "UTC",
+      })
+    : "";
+  return `NIFTY ${ex} ${num(t.strike, 0)} ${t.type}`.replace("  ", " ");
+}
+
+/** Owner 2026-12-14 10:56: net P&L and won / lost counts, LIVE and PAPER apart (never summed), for the selected month
+ * and overall since the first journalled trade (paper trading's start). */
+function TotalsCard({
+  data,
+  label,
+}: {
+  data: Journal | null;
+  label: string;
+}): React.JSX.Element {
+  const row = (
+    m: "LIVE" | "PAPER",
+    k: "period" | "overall",
+  ): React.JSX.Element => {
+    const t = data?.totals?.[m][k];
+    return (
+      <td>
+        {t ? (
+          <>
+            <b className={t.net_pnl >= 0 ? "up" : "down"}>{inr(t.net_pnl)}</b>
+            <span className="muted">
+              {" "}
+              · {t.wins} won / {t.losses} lost of {t.closed}
+              {t.open ? ` · ${String(t.open)} open` : ""}
+            </span>
+          </>
+        ) : (
+          "—"
+        )}
+      </td>
+    );
+  };
+  const since =
+    data?.totals?.PAPER.overall.since ?? data?.totals?.LIVE.overall.since;
+  return (
+    <div className="card padded" style={{ margin: "8px 0" }}>
+      <table className="tbl kv">
+        <thead>
+          <tr>
+            <th />
+            <th>{label}</th>
+            <th>Overall{since ? ` (since ${since})` : ""}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Paper</td>
+            {row("PAPER", "period")}
+            {row("PAPER", "overall")}
+          </tr>
+          <tr>
+            <td>Live</td>
+            {row("LIVE", "period")}
+            {row("LIVE", "overall")}
+          </tr>
+        </tbody>
+      </table>
     </div>
   );
 }

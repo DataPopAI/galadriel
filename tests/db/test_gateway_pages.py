@@ -64,6 +64,15 @@ def test_journal_cards_are_per_mode_never_summed(db: psycopg.Connection, tmp_pat
     assert p1["switch_position"] == "PAPER"
     assert [t["trade_id"] for t in pg.journal(db, {"mode": "LIVE"})["trades"]] == ["L1"]
     assert [t["trade_id"] for t in pg.journal(db, {"outcome": "LOSS"})["trades"]] == ["P2"]
+    # owner 2026-12-14 10:55: month and overall totals per mode, winners / losers, the stop at entry and if it moved
+    tot = out["totals"]["PAPER"]
+    assert tot["period"]["net_pnl"] == pytest.approx(200.0)
+    assert (tot["period"]["wins"], tot["period"]["losses"]) == (1, 1)
+    assert tot["overall"]["closed"] == 2
+    assert tot["overall"]["since"] is not None
+    assert out["totals"]["LIVE"]["overall"]["wins"] == 1
+    assert "market_direction" in p1
+    assert {"stop_initial", "stop_trailed", "stop_moves"} <= set(p1)
 
 
 def test_owner_actions_validate_and_queue(db: psycopg.Connection) -> None:

@@ -94,12 +94,12 @@ const COL: Record<Kind, string> = {
   learn: "#fbbf24",
 };
 
-/** Owner 2026-12-12 10:18: a circle blinks ONLY when something is wrong with it during market hours (red = fault,
- * amber = degraded); a healthy circle is steady green, and outside market hours nothing blinks. */
-function ring(h: DeskHealth | undefined, marketOpen: boolean): string {
-  if (h?.status === "FAULT") return marketOpen ? "red blink" : "red";
-  if (h?.status === "DEGRADED") return marketOpen ? "amber blink" : "amber";
-  return "green";
+/** Owner 2026-12-14 10:56: every circle blinks all the time (replaces the 2026-12-12 10:18 rule "blink only when
+ * wrong"); the colour still tells the health — green healthy, amber degraded, red fault. */
+function ring(h: DeskHealth | undefined, _marketOpen: boolean): string {
+  if (h?.status === "FAULT") return "red blink";
+  if (h?.status === "DEGRADED") return "amber blink";
+  return "green blink";
 }
 
 export function AgentNetwork({
