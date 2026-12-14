@@ -325,3 +325,43 @@ def test_a_decision_that_fails_processing_is_traced_not_lost(tmp_path: Path, mon
     assert o.tracer.summary()["integrity"]["decisions_failed"] == 2
     ev = [json.loads(x) for x in (tmp_path / "trace" / "2026-12-14.jsonl").read_text().splitlines()]
     assert [e["decision_id"] for e in ev if e["kind"] == "NOT_SENT"] == ["D0", "D1"]
+
+
+def test_a_one_step_strike_shift_is_repriced_not_rejected() -> None:
+    """Owner 2026-12-14 10:41: STRIKE_NOT_PLAN_STRIKE at 09:36 was a timing flaw (the delta band moved one strike)."""
+    from agents.orchestrator import reprice_to_plan
+    from agents.risk import RiskGuard  # noqa: F401  (the guard's strike check is unchanged)
+
+    dec = {
+        "decision": "SHORT",
+        "decision_id": "D1",
+        "plan": {
+            "strategy": "flow_ofi_thin_book",
+            "side": "PE",
+            "strike": 26000.0,
+            "entry_premium": 150.0,
+            "stop_premium": 120.0,
+            "target_premium": 200.0,
+            "paid_premium": 160.0,
+            "level_price": 25990.0,
+        },
+    }
+    now_plan = {"strategy": "flow_ofi_thin_book", "side": "PE", "strike": 25950.0, "symbol": "NSE:NIFTY26D1525950PE",
+                "entry_premium": 130.0, "stop_premium": 104.0, "target_premium": 175.0, "paid_premium": 139.0,
+                "delta": 0.45}  # fmt: skip
+    out, info = reprice_to_plan(dec, now_plan)
+    assert info is not None
+    assert info["from_strike"] == 26000.0
+    assert info["to_strike"] == 25950.0
+    assert out["plan"]["strike"] == 25950.0
+    assert out["plan"]["stop_premium"] == 104.0  # the new strike's own premiums: sizing and R/R re-checked on them
+    assert out["plan"]["level_price"] == 25990.0  # the opportunity (strategy, side, level) is the same one
+    assert dec["plan"]["strike"] == 26000.0  # the original decision is not mutated
+    for bad in (
+        {**now_plan, "strike": 25900.0},  # two steps: the market ran — still rejected by Risk
+        {**now_plan, "blocked": "NOT_AT_KEY_LEVEL"},
+        {**now_plan, "side": "CE"},
+        None,
+    ):
+        assert reprice_to_plan(dec, bad)[1] is None
+    assert reprice_to_plan(dec, {**now_plan, "strike": 26000.0})[1] is None  # unchanged strike

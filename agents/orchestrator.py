@@ -106,6 +106,37 @@ PRIOR_WEIGHTS = dict(WEIGHTS)  # the decision weights before any learning (agent
 FLAT_REVIEW_SEC = 300.0
 
 
+MAX_STRIKE_SHIFT_PTS = 50.0  # one NIFTY strike step: the most a decision is re-priced across at approval
+
+
+def reprice_to_plan(
+    dec: dict[str, Any], plan_now: Mapping[str, Any] | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Owner 2026-12-14 10:41: Risk re-derives the plan ~20-30 s after the decision's snapshot; when the market moved
+    enough for the delta band to pick the neighbouring strike, the trade was rejected (STRIKE_NOT_PLAN_STRIKE) though
+    the strategy still signalled it. Now, when the current plan is the same strategy and side, is not blocked, and its
+    strike is at most ``MAX_STRIKE_SHIFT_PTS`` away, the decision takes the current plan's strike and premiums
+    (entry / stop / target / paid, symbol, delta, expiry) and EVERY risk check then runs on the new strike (sizing,
+    quote, window, loss limits, reward / risk). A larger jump, a blocked plan or another side is left to Risk to reject
+    as before. Returns the (possibly new) decision and what changed (None = unchanged)."""
+    p = dec.get("plan") or {}
+    if plan_now is None or plan_now.get("blocked") or plan_now.get("side") != p.get("side"):
+        return dec, None
+    try:
+        old, new = float(p.get("strike")), float(plan_now.get("strike"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return dec, None
+    if abs(new - old) < 1e-6 or abs(new - old) > MAX_STRIKE_SHIFT_PTS + 1e-6:
+        return dec, None
+    keys = ("strike", "symbol", "entry_premium", "stop_premium", "target_premium", "paid_premium", "delta", "expiry",
+            "bid", "ask", "spread_pct", "reward_risk")  # fmt: skip
+    new_plan = {**p, **{k: plan_now[k] for k in keys if plan_now.get(k) is not None}}
+    info = {"from_strike": old, "to_strike": new, "from_entry": p.get("entry_premium"),
+            "to_entry": new_plan.get("entry_premium"), "reason": "STRIKE_SHIFTED_SINCE_DECISION"}  # fmt: skip
+    out = {**dec, "plan": new_plan, "repriced": info}
+    return out, info
+
+
 class Orchestrator:
     def __init__(  # noqa: PLR0917
         self,
@@ -889,6 +920,11 @@ class Orchestrator:
             self._execute_structure(dec, setup, snap, now, view, armed, t_open, t_close)
             return
         plan_now = next((x for x in self._plans(view, now, recheck=True) if x["strategy"] == p.get("strategy")), None)
+        dec, repriced = reprice_to_plan(dec, plan_now)
+        if repriced is not None:  # owner 2026-12-14 10:41: re-priced on the current strike, not rejected
+            p = dec.get("plan") or {}
+            tr.count("decisions_repriced")
+            tr.event(now, "REPRICED", snap.get("id"), decision_id=dec.get("decision_id"), **repriced)
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
         t_risk = time.perf_counter()
         risk = self.approver.review(

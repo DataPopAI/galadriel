@@ -1182,7 +1182,15 @@ candidates the agents saw: missed winners +₹1,686.50 (vp_lvn_traversal +948.86
 losers −₹2,198.76 (absorption −47.26, trapped_reversal −1,020.39, trend_day_momentum −1,131.11 RISK_REJECT): the
 refusals saved ₹512 per lot this morning. One morning is not evidence.
 
-**Open finding (not changed — risk control, owner decision):** `STRIKE_NOT_PLAN_STRIKE` (09:36:13). Risk re-derives the
+**Fixed (owner 2026-12-14 10:41, "even if it touches a risk control fix it"):** `STRIKE_NOT_PLAN_STRIKE` (09:36:13). Risk re-derives the
 plan at approval, ~20–30 s after the decision's snapshot; if the market moved, the delta-band strike shifts one step and
 the whole trade is rejected rather than re-priced on the current plan's strike (every other risk check would still
 apply). Proposed fix: approve on the re-derived plan's strike and re-size; needs the owner's approval.
+
+**Strike re-pricing at approval (`agents/orchestrator.reprice_to_plan`).** When the plan Risk re-derives at approval is
+the same strategy and side, not blocked, and its strike moved by at most one strike step (`MAX_STRIKE_SHIFT_PTS` 50),
+the decision takes the current plan's strike, symbol, entry / stop / target / paid premiums, delta and expiry, and every
+risk check runs on the new strike (sizing on the new premiums, quote freshness, window, loss limits, reward / risk). A
+larger jump (the market ran), a blocked plan or another side is rejected as before. Traced as `REPRICED` (from / to
+strike and entry) and counted `decisions_repriced`; the opportunity (strategy, side, level) and its ledger row are
+unchanged. Test: one step re-priced; two steps, blocked, other side, no plan, same strike unchanged.
