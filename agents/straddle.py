@@ -202,6 +202,10 @@ def step_structure(
     if moved:
         return "PROTECT", "BREAKEVEN" if combined_bid < entry * (1 + float(m["be_frac"])) + 1e-9 else "TRAIL"
     held = (now - opened).total_seconds() / 60
-    if held >= float(m["time_stop_min"]) and combined_bid < entry * (1 + float(m["paid_frac"])):
+    if (
+        m.get("time_stop_min") is not None
+        and held >= float(m["time_stop_min"])
+        and combined_bid < entry * (1 + float(m["paid_frac"]))
+    ):
         return "CLOSE", "TIME_STOP"
     return "HOLD", ""

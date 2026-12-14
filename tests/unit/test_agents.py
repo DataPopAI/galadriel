@@ -274,7 +274,9 @@ def test_code_exits_on_invalidation_and_time_stop(tmp_path: Path) -> None:
     t2 = NOW + dt.timedelta(minutes=26)
     rt2.view = view(t2, bid=102.0, ask=103.0)  # above the stop, below paid 108.5, not invalidated
     rt2.tick(t2)
-    assert rt2.book.st["trades_today"][-1]["reason"] == "TIME_STOP"
+    # owner 2026-12-14 14:23: no strategy time stop — the position is still held after 26 minutes unpaid
+    assert rt2.book.position is not None
+    assert rt2.book.position.get("time_stop_min") is None
 
 
 def test_hard_flat_and_target(tmp_path: Path) -> None:

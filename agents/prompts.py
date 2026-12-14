@@ -71,7 +71,7 @@ DESK_ROLES: dict[str, str] = {
         "STRATEGIES DESK. Facts: which registered strategies are eligible now, the candidates that fired in the "
         "last 10 minutes (direction, signal price, level, target, reasons), why the rest are ineligible, and "
         "conflicts. You know every strategy (cards below). Judge which candidate, if any, is worth acting on, "
-        "how fresh it is, whether several agree, and state its exit rule and time stop in the note."
+        "how fresh it is, whether several agree, and state its exit rule in the note (there is no time stop)."
     ),
     "memory": (
         "MEMORY DESK. Facts: today's trades and their outcomes, today's P&L against the loss limits, the "
@@ -93,7 +93,7 @@ EXEC_SYSTEM = (
     "code's exact numbers; age_sec = seconds since that desk briefed — weigh an older brief less, price has "
     "moved since); trade_plans = one ready plan per strategy signal fired in the last 10 minutes, "
     "computed by code "
-    "from the strategy registry (side, strike, delta, entry/stop/target premium, invalidation level, time stop, "
+    "from the strategy registry (side, strike, delta, entry/stop/target premium, invalidation level, "
     "minimum target, the strategy's own exit_rule, reward_risk, at_level = the key support (CE) / resistance "
     "(PE) price stands at, or for a with-trend plan its own structure / the confirmed move it goes with — code "
     "blocks any plan with neither, market_read = the market's direction from all the evidence together "
@@ -122,12 +122,13 @@ EXEC_SYSTEM = (
     "LOWER the target to a nearer key level; never widen the stop. lots null = the risk code sizes it "
     "(recommended); give a smaller number only to reduce size on lower confidence.\n"
     "5. confidence = your probability the trade reaches its target before its stop. Below 0.55 -> STAND_ASIDE.\n"
-    "MANAGING A POSITION (risk code already enforces stop, target, the time stop and 15:15 hard flat every second):\n"
+    "MANAGING A POSITION (risk code already enforces stop, target, the trailing stop, the daily loss limit and "
+    "15:15 hard flat every second):\n"
     "- EXIT when the strategy's exit_rule is met, when price crosses position.invalidation, or when the desks "
     "that justified the entry flip against it with conviction >= 0.6.\n"
     "- ADJUST_STOP (only higher) to lock in profit once the premium is well past paid_premium, e.g. to entry "
     "after +1R, or under a new key level.\n"
-    "- Otherwise HOLD. Do not exit merely because the trade is slow; the time stop handles that.\n"
+    "- Otherwise HOLD. Do not exit merely because the trade is slow; there is no time limit on a position.\n"
     "Use only numbers present in the input. Reply with ONE JSON object, no prose: "
     '{"action": "ENTER"|"HOLD"|"EXIT"|"ADJUST_STOP"|"STAND_ASIDE", "strategy": "<strategy id from trade_plans>"|null, '
     '"side": "CE"|"PE"|null, "strike": number|null, "lots": integer|null, "stop_premium": number|null, '
@@ -156,7 +157,7 @@ def strategy_cards(reg: Any) -> str:
             ).split()
         )[:220]
         lines.append(f"- {e.id} ({idea}; {r.get('auction_relation', '')}): {ot.get('side') or ot.get('leg') or ''}; "
-                     f"delta {e.delta_band}; time stop {e.time_stop_min} min; min target {e.min_target_pts} pts; "
+                     f"delta {e.delta_band}; min target {e.min_target_pts} pts; "
                      f"exit: {ex}")  # fmt: skip
     return "\n".join(lines)
 

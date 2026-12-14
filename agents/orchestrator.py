@@ -248,7 +248,7 @@ class Orchestrator:
         w = self.guard.window(now, t_open, t_close)
         if w:
             return w
-        if self.book.entries_today() >= self.s.max_trades_day:
+        if self.s.max_trades_day > 0 and self.book.entries_today() >= self.s.max_trades_day:
             return "MAX_TRADES_DAY"
         if self.guard.daily_breached(self.book):
             return "DAILY_LOSS_LIMIT"

@@ -79,6 +79,7 @@ class PaperBook:
     def __init__(self, path: Path, journal: Path, capital: float):
         self.path, self.journal = path, journal
         self.mode = "PAPER"  # set by the Supervisor from the broker that fills (PAPER | LIVE)
+        self.time_stop = False  # owner 2026-12-14 14:23: no strategy time stop (Settings.time_stop)
         self.st: dict[str, Any] = {"capital": capital, "peak": capital, "day": "", "week": "", "month": "",
                                    "pnl_day": 0.0, "pnl_week": 0.0, "pnl_month": 0.0, "open_day": capital,
                                    "open_week": capital, "open_month": capital, "position": None,
@@ -140,7 +141,8 @@ class PaperBook:
             # the strategy's own exits travel with the position (code enforces time stop and invalidation)
             # code enforces the plan's invalidation; the agent's own (underlying_invalidation) is kept as
             # context and acted on by the agent with EXIT
-            pos.update({"strategy": plan.get("strategy"), "time_stop_min": plan.get("time_stop_min"),
+            pos.update({"strategy": plan.get("strategy"),
+                        "time_stop_min": plan.get("time_stop_min") if self.time_stop else None,
                         "paid_premium": plan.get("paid_premium"), "invalidation": plan.get("invalidation"),
                         "agent_invalidation": decision.get("underlying_invalidation"),
                         "exit_rule": plan.get("exit_rule"), "thesis_target": plan.get("thesis_target"),
@@ -248,7 +250,7 @@ class RiskGuard:
         w = self.window(now, t_open, t_close)
         if w:
             return Verdict(False, w)
-        if book.entries_today() >= self.s.max_trades_day:
+        if self.s.max_trades_day > 0 and book.entries_today() >= self.s.max_trades_day:
             return Verdict(False, "MAX_TRADES_DAY")
         if self.daily_breached(book):
             return Verdict(False, "DAILY_LOSS_LIMIT")
@@ -318,7 +320,7 @@ class RiskGuard:
         w = self.window(now, t_open, t_close)
         if w:
             return Verdict(False, w)
-        if book.entries_today() >= self.s.max_trades_day:
+        if self.s.max_trades_day > 0 and book.entries_today() >= self.s.max_trades_day:
             return Verdict(False, "MAX_TRADES_DAY")
         if self.daily_breached(book):
             return Verdict(False, "DAILY_LOSS_LIMIT")
@@ -416,7 +418,7 @@ class RiskGuard:
         if self.daily_breached(book, float(pos["unrealized"])):
             return "DAILY_LOSS_LIMIT", q.bid
         ts_min, paid = pos.get("time_stop_min"), pos.get("paid_premium")
-        if ts_min is not None and paid is not None:
+        if self.s.time_stop and ts_min is not None and paid is not None:
             held = (now - dt.datetime.fromisoformat(str(pos["opened"]))).total_seconds() / 60
             if held >= float(ts_min) and q.bid < float(paid):
                 return "TIME_STOP", q.bid

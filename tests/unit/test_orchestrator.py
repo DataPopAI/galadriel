@@ -212,12 +212,13 @@ def test_risk_approval_verdicts(tmp_path: Path) -> None:
     assert (r["verdict"], r["reason"]) == ("REJECT", "DAILY_LOSS_LIMIT")
 
 
-def test_six_trades_a_day_counts_entries_not_partial_fills(tmp_path: Path) -> None:
+def test_no_trade_count_cap_and_entries_not_partial_fills(tmp_path: Path) -> None:
     book = _book(tmp_path)
     book.roll(NOW)
     book.st["trades_today"] = [{"partial": True}, {"reason": "TARGET"}]
     assert book.entries_today() == 1
-    assert Settings().max_trades_day == 6
+    assert Settings().max_trades_day == 0  # owner 2026-12-14 14:23: only the 15% daily loss limit ends the day
+    assert Settings().time_stop is False
 
 
 # -- broker ----------------------------------------------------------------------------------------------

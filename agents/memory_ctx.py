@@ -50,7 +50,8 @@ def permanent_rules(cfg: Any, max_trades_day: int) -> list[dict[str, Any]]:
     """The rules every agent must respect, as configured (risk.*, exe.*)."""
     r, e = cfg.risk, cfg.exe
     rules = [
-        f"Long options only (BUY CE / BUY PE), PAPER mode; at most {max_trades_day} trades a day",
+        "Long options only (BUY CE / BUY PE), PAPER mode; "
+        + (f"at most {max_trades_day} trades a day" if max_trades_day > 0 else "no limit on trades a day"),
         f"Stop trading for the day once the day's loss reaches {100 * float(r.DAILY_LOSS_PCT):.0f} % of capital",
         f"Reward/risk on premium at least {float(r.MIN_RR):g}",
         f"No entry in the first {int(e.OPEN_BLACKOUT_MIN)} minutes; last new entry {e.LAST_ENTRY_TIME}; "

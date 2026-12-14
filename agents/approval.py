@@ -89,7 +89,7 @@ class RiskApprover:
             "limits": {
                 "daily_loss_room": round(self.guard.rooms(book).daily, 2),
                 "trades_today": book.entries_today(),
-                "max_trades_day": self.guard.s.max_trades_day,
+                "max_trades_day": self.guard.s.max_trades_day or None,  # None = no cap
                 "max_positions": 1,
             },
         }
@@ -146,7 +146,7 @@ def review_structure(  # noqa: PLR0917
         "limits": {
             "daily_loss_room": round(g.rooms(book).daily, 2),
             "trades_today": book.entries_today(),
-            "max_trades_day": g.s.max_trades_day,
+            "max_trades_day": g.s.max_trades_day or None,  # None = no cap
             "max_positions": 1,
         },
     }

@@ -87,7 +87,12 @@ class Settings:
     # out-of-sample bar on 2026-12-12 (test 2023-01-01 … 2026-12-08: 348 trades, PF 1.23, +0.11 R, t 1.47); the
     # live-only desk checks (option writers, real delta, absorption) are on top of it and measured in paper
     orb_mode: str = "ACTIVE"
-    max_trades_day: int = 6  # owner 2026-12-12 brief: 6 a day or the daily loss limit, whichever first (was 10)
+    # owner 2026-12-14 14:23: "remove the threshold of 6 trades only keep condition of losing 15% capital for a
+    # day" — 0 = no trade-count cap; the day ends only on the daily loss limit (risk.DAILY_LOSS_PCT 15%)
+    max_trades_day: int = 0
+    # owner 2026-12-14 14:23: "Remove each strategy's Time stop (maximum holding time)" — False = no position is
+    # closed for time held; stop, targets, invalidation, trail, daily loss limit and hard flat still apply
+    time_stop: bool = False
     require_strategy_plan: bool = True  # ENTER only on a registry strategy's signal (last 10 min), its side/strike
     briefs_when_stopped: bool = False  # START/STOP: with trading stopped no model is called (no cost)
 
