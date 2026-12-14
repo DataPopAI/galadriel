@@ -46,8 +46,10 @@ def phases(tr: LifecycleTracker) -> list[str]:
 
 SIDEWAYS = [100, 101, 100, 100.5, 101.2, 100.2, 99.8, 100.6, 101.0, 100.4]
 # a bullish staircase: impulse, pullback, impulse … (closed 5-minute bars, swings need 2 bars each side)
-UP = [(103.0, 103.5, 100.8), (103.5, 104.0, 102.4), 105, 107, 108, 106.5, 105.5, 106, 108, 110, 111, 109.5, 108.5, 109.5, 111.5, 113, 114, 112.5,
-      111.5, 112.5, 114.5, 116]  # fmt: skip
+UP = [
+    (103.0, 103.5, 100.8), (103.5, 104.0, 102.4), 105, 107, 108, 106.5, 105.5, 106, 108, 110, 111, 109.5, 108.5,
+    109.5, 111.5, 113, 114, 112.5, 111.5, 112.5, 114.5, 116,
+]  # fmt: skip
 
 
 def test_sideways_to_bullish_transition_developing_established() -> None:

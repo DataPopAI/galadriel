@@ -37,8 +37,15 @@ class Settings:
     strategies_model: str = "claude-opus-5-5"
     strategies_reasoning: str = "medium"
     strategies_max_tokens: int = 6000
-    entry_cycle_min_gap_sec: float = 45.0  # entry cycles (3 specialists + strategies) at most this often
-    report_ttl_sec: float = 180.0  # a specialist report is usable this long (agents/protocol.py)
+    # owner 2026-12-14 17:30 — fast decisions: the desks analyse CONTINUOUSLY (every brief_every_sec, sooner on a
+    # material change) and an entry is decided at once on their latest valid reports; no model call sits between a
+    # trigger and the order any more (the 14 Dec entry cycle took 20–36 s, so flow triggers had expired and 7 of 19
+    # decisions had to be re-priced). The Strategies agent advises asynchronously.
+    entry_cycle_min_gap_sec: float = 5.0  # entry decisions (code only now) at most this often
+    report_ttl_sec: float = 90.0  # a specialist report is usable this long (agents/protocol.py)
+    strategies_min_gap_sec: float = 120.0  # the Strategies agent (Opus) advises at most this often, asynchronously
+    setup_ttl_sec: float = 180.0  # its latest answer is used by later decisions for this long
+    strategies_sync: bool = False  # True = wait for the Strategies agent inside the decision (tests / replays)
     # an entry cycle whose analysis (specialists + Strategies agent) took longer than this decides NO_TRADE: its
     # evidence describes a market that has moved on (audit 2026-12-12, finding H1; brief: "excessive latency or stale
     # information results in a safe NO-TRADE decision"). Starting value: ~4× a normal cycle (15–25 s)
@@ -61,8 +68,8 @@ class Settings:
     exec_max_tokens: int = 6000  # includes Opus's thinking at medium effort
     # cadence
     loop_sec: float = 1.0  # code loop: stops, target, hard flat, quotes — every second
-    brief_every_sec: float = 600.0  # each desk re-briefs at least this often while trading is armed
-    brief_min_gap_sec: float = 120.0  # and at most this often, even on material change
+    brief_every_sec: float = 60.0  # each desk re-briefs at least this often while trading is armed (fast decisions)
+    brief_min_gap_sec: float = 30.0  # and at most this often, even on material change
     material_move_pts: float = 20.0  # a futures move this large since the last brief is a material change
     exec_min_gap_sec: float = 45.0
     exec_hold_review_sec: float = 120.0  # an open position is reviewed at least this often

@@ -112,7 +112,7 @@ def test_trace_links_snapshot_decision_approval_and_order(tmp_path: Path) -> Non
     s = rt.orch.tracer.summary()
     assert s["integrity"]["decisions_enqueued"] == s["integrity"]["decisions_processed"] == 1
     assert s["integrity"]["decisions_lost"] == 0
-    for stage in ("plans", "mrtie", "selection", "specialists", "strategies_agent", "decision", "risk_review",
+    for stage in ("plans", "mrtie", "selection", "specialists", "decision", "risk_review",
                   "order", "decision_to_risk_ms"):  # fmt: skip
         assert s["latency_ms"][stage]["n"] >= 1, stage
 

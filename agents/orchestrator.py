@@ -25,6 +25,7 @@ B. Position management — the code loop (``Orchestrator.tick``, every second): 
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import copy
 import datetime as dt
 import json
@@ -62,7 +63,7 @@ from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.orb_review import evaluate as orb_evaluate
 from agents.plans import trade_plans
-from agents.protocol import make_snapshot
+from agents.protocol import make_snapshot, usable
 from agents.quality import QualityConfig, QualityModel, calibration, outcome_from_signal, session_phase, voc
 from agents.regime import RegimeClassifier
 from agents.risk import PaperBook, RiskGuard, quote_for
@@ -229,6 +230,12 @@ class Orchestrator:
         self.sel_key: str | None = None
         self.bias = MarketBias()
         self.pool = cf.ThreadPoolExecutor(max_workers=len(SPECIALISTS), thread_name_prefix="specialist")
+        # fast decisions (owner 2026-12-14 17:30): desk runs and the Strategies agent are background jobs; the decision
+        # never waits for a model unless a desk's report is missing or past its validity
+        self.desk_jobs: dict[str, tuple[cf.Future[Any], dict[str, Any]]] = {}
+        self.strat_pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="strategies")
+        self.strat_job: tuple[cf.Future[Any], dict[str, Any]] | None = None
+        self.strat_last: dt.datetime | None = None
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self.lock = threading.Lock()
         self.reports: dict[str, dict[str, Any]] = {}
@@ -264,8 +271,6 @@ class Orchestrator:
             return "MAX_TRADES_DAY"
         if self.guard.daily_breached(self.book):
             return "DAILY_LOSS_LIMIT"
-        if self.s.exec_max_calls_day and self.cycles_day >= self.s.exec_max_calls_day:
-            return "MAX_CYCLES_DAY"
         return None
 
     def _specialists(  # noqa: PLR0917
@@ -276,12 +281,19 @@ class Orchestrator:
         mem_ctx: Mapping[str, Any],
         failed: set[str],
         force: bool,
+        only: set[str] | None = None,
+        wait: bool = False,
     ) -> None:
+        """Desk analysis as background jobs (one per desk at a time). ``force`` re-runs ``only`` (default all) now;
+        ``wait`` blocks until those runs are done (used only when a report is missing / past its validity)."""
         price = snap.get("price")
         jobs = {}
+        self._harvest_desks(now)
         for d in SPECIALISTS:
             agent = self.desks[d]
-            if d in failed:
+            if d in failed or d in self.desk_jobs:
+                continue
+            if only is not None and force and d not in only:
                 continue
             facts = desk_facts(d, view, now)
             facts["memory_context"] = {
@@ -311,17 +323,38 @@ class Orchestrator:
                 }  # fmt: skip
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
+                if self.store is not None:
+                    self.store.snapshot(snap, now)  # the report's snapshot row (foreign key) before the report
                 jobs[d] = self.pool.submit(self._timed_run, d, agent, now, facts, price, why, snap)
-        for f in jobs.values():
-            f.result()
-        for d in SPECIALISTS:
+                self.desk_jobs[d] = (jobs[d], dict(snap))
+        if wait:
+            for f in jobs.values():
+                with contextlib.suppress(Exception):  # a failed run leaves the desk's previous (or failed) brief
+                    f.result()
+        self._harvest_desks(now)
+
+    def _harvest_desks(self, now: dt.datetime) -> None:
+        """Finished desk runs → ``self.reports`` (and the journal)."""
+        for d, (f, snap) in list(self.desk_jobs.items()):
+            if not f.done():
+                continue
+            self.desk_jobs.pop(d, None)
+            if f.exception() is not None:
+                log.warning("desk %s run failed: %r", d, f.exception())
             b = self.desks[d].brief
             if b is not None and b.get("report"):
                 rep = b["report"]
                 if self.store is not None and rep.get("market_snapshot_id") == snap.get("id"):
-                    self.store.snapshot(snap, now)
                     self.store.report(rep, self.s.desk_model, now)
                 self.reports[d] = rep
+        for d in SPECIALISTS:  # a desk's own data check (DATA UPDATE FAILED) replaces its brief synchronously
+            b = self.desks[d].brief
+            if d not in self.desk_jobs and b is not None and b.get("report"):
+                self.reports[d] = b["report"]
+
+    def _report_stale(self, d: str, now: dt.datetime) -> bool:
+        """A desk report the decision may not use: missing, failed or past its validity (``report_ttl_sec``)."""
+        return usable(self.reports.get(d), None, now) is not None
 
     def _trace_sink(self, table: str, row: Mapping[str, Any], now: dt.datetime) -> None:
         """Trace rows to the journal (WAL → Supabase) whenever one is attached — looked up at write time."""
@@ -449,6 +482,7 @@ class Orchestrator:
         if not entry_due:
             # periodic analysis on the desks' own timers (market bias, the open position's thesis view)
             self._specialists(now, view, snap, mem_ctx, failed, force=False)
+            self._harvest_strategies(now)
             self.bias.update(specialist_score(self.reports), now.isoformat(timespec="seconds"))
             self.status = block or ("NO_LIVE_PLAN" if not live else "WAITING")
             return
@@ -462,8 +496,12 @@ class Orchestrator:
             self.memory_agent.run(now, key, mem_ctx, live)
         if self.store is not None:
             self.store.snapshot(snap, now)
+        # fast decisions (owner 2026-12-14 17:30): the desks' latest VALID reports are used; only a desk whose report is
+        # missing, failed or past report_ttl_sec is re-run now (and waited for)
+        stale = {a for a in SPECIALISTS if self._report_stale(a, now)}
         with tr.span("specialists", timing):
-            self._specialists(now, view, snap, mem_ctx, failed, force=True)
+            self._specialists(now, view, snap, mem_ctx, failed, force=bool(stale), only=stale or None,
+                              wait=bool(stale))  # fmt: skip
         score = specialist_score(self.reports)
         self.bias.update(score, now.isoformat(timespec="seconds"))
         # synchronisation (owner 2026-12-14 16:21): MRTIE and the selection engine ran at the top of the cycle on the
@@ -506,23 +544,11 @@ class Orchestrator:
             # India VIX expected range (VIX / 19 % of the open), the opening-range gate and the gamma regime
             "day_context": self.day_ctx or None,
         }
-        with tr.span("strategies_agent", timing):
-            setup = self.strategies.run(now, snap, payload, plans)
-        self.setup = setup
-        if self.store is not None:
-            self.store.report(
-                {
-                    **setup,
-                    "timestamp": setup["ts"],
-                    "market_snapshot_id": snap["id"],
-                    "direction": setup.get("direction"),
-                    "confidence": setup.get("confidence"),
-                    "data_quality": "HIGH",
-                    "status": setup["status"],
-                },
-                self.s.strategies_model,
-                now,
-            )
+        # the Strategies agent advises in the background (Opus, 8–14 s): its latest answer (≤ setup_ttl_sec) is what
+        # this decision sees; a new one is asked for at most every strategies_min_gap_sec
+        self._harvest_strategies(now)
+        self._ask_strategies(now, snap, payload, plans, bool(live))
+        setup = self._current_setup(now)
         # statistical expected-value evaluation of every live candidate (the agent's refusal is one conditioning input)
         quality = self._evaluate_candidates(now, setup, live)
         chosen = self._choose(plans, quality)
@@ -576,6 +602,50 @@ class Orchestrator:
             self._proposal(dec, setup, snap, None, None, None, now)
 
     # == trade-quality evaluator (owner 2026-12-12 21:05) =======================================================
+    def _ask_strategies(self, now: dt.datetime, snap: Mapping[str, Any], payload: Mapping[str, Any],
+                        plans: Sequence[Mapping[str, Any]], any_live: bool) -> None:  # fmt: skip
+        if self.strat_job is not None or not any_live:
+            return
+        if self.strat_last is not None and (now - self.strat_last).total_seconds() < self.s.strategies_min_gap_sec:
+            return
+        if self.s.exec_max_calls_day and self.strategies.calls_day >= self.s.exec_max_calls_day:
+            return  # the day's Opus cost cap: the decision goes on without a fresh opinion
+        self.strat_last = now
+        self.strat_job = (self.strat_pool.submit(self.strategies.run, now, snap, dict(payload), list(plans)),
+                          dict(snap))  # fmt: skip
+        if self.s.strategies_sync:  # replays / tests: the answer belongs to this very decision
+            with contextlib.suppress(Exception):
+                self.strat_job[0].result()
+            self._harvest_strategies(now)
+
+    def _harvest_strategies(self, now: dt.datetime) -> None:
+        if self.strat_job is None or not self.strat_job[0].done():
+            return
+        f, snap = self.strat_job
+        self.strat_job = None
+        try:
+            setup = f.result()
+        except Exception:
+            log.exception("strategies agent failed")
+            return
+        self.setup = setup
+        if self.store is not None:
+            self.store.report({**setup, "timestamp": setup["ts"], "market_snapshot_id": snap["id"],
+                               "direction": setup.get("direction"), "confidence": setup.get("confidence"),
+                               "data_quality": "HIGH", "status": setup["status"]},
+                              self.s.strategies_model, now)  # fmt: skip
+
+    def _current_setup(self, now: dt.datetime) -> dict[str, Any]:
+        """The Strategies agent's latest answer if it is still current, else no setup (the code paths decide)."""
+        st = dict(self.setup or {})
+        try:
+            age = (now - dt.datetime.fromisoformat(str(st.get("ts")))).total_seconds()
+        except ValueError:
+            return {"setup_valid": False, "status": "NONE", "thesis": "no current Strategies agent answer"}
+        if age > self.s.setup_ttl_sec:
+            return {"setup_valid": False, "status": "EXPIRED", "thesis": f"last answer {age:.0f} s old"}
+        return {**st, "age_sec": round(age, 1)}
+
     def _refit_quality(self, now: dt.datetime) -> None:
         """Once a day: the EV model on every closed simulated candidate of the sessions BEFORE today (signals files —
         the live view's code simulation — and the counterfactual ledger), one outcome per plan, per lot, net of

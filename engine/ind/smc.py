@@ -107,8 +107,8 @@ def structure_events(b: Sequence[Mapping[str, Any]], atr5: float | None = None,
 def smc_state(b5: Sequence[Mapping[str, Any]], atr5: float | None) -> dict[str, Any]:
     """The current BOS / CHoCH / MSS, open FVGs and valid order blocks near price, and where price sits relative to
     them (``price_in``: a with-trend FVG / order block = a pullback into a zone the structure left behind)."""
-    b: list[dict[str, Any]] = [{"t": str(x["t"]), "o": float(x["o"]), "h": float(x["h"]), "l": float(x["l"]), "c": float(x["c"]),
-          "v": float(x.get("v") or 0)} for x in b5]  # fmt: skip
+    b: list[dict[str, Any]] = [{"t": str(x["t"]), "o": float(x["o"]), "h": float(x["h"]), "l": float(x["l"]),
+                                "c": float(x["c"]), "v": float(x.get("v") or 0)} for x in b5]  # fmt: skip
     if len(b) < 3:
         return {"trend": None, "events": [], "fvg": [], "order_blocks": []}
     ev, trend = structure_events(b, atr5)

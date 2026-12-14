@@ -145,11 +145,16 @@ def test_missing_or_stale_reports_and_invalid_setups_never_trade() -> None:
     assert decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))["stages"][
         "1_freshness"
     ] == {"indicators": "MISSING"}
+    # fast decisions (2026-12-14 17:30): another snapshot inside its validity is usable; an expired report is not
     reps["indicators"] = rep("indicators", "LONG", 60, sid="S0")
     assert (
         decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))["decision"]
-        == "NO_TRADE"
+        == "LONG"
     )
+    reps["indicators"] = rep("indicators", "LONG", 60, until=NOW - dt.timedelta(seconds=1))
+    d_exp = decide(SNAP, reps, setup(), [PLAN], MarketBias("BULLISH"), NOW, market=market("BULLISH", NOW))
+    assert d_exp["decision"] == "NO_TRADE"
+    assert d_exp["stages"]["1_freshness"] == {"indicators": "EXPIRED"}
     reps["indicators"] = rep("indicators", "LONG", 60)
     assert (
         decide(

@@ -86,7 +86,9 @@ def brief_reply(_m: str, system: str, _u: str) -> dict[str, Any]:
 
 def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0,
             market: str | None = "BULLISH") -> AgentRuntime:  # fmt: skip
-    s = Settings()
+    # the mechanics tests read the Strategies agent's answer in the same cycle (production asks it in the
+    # background: tests/unit/test_fast_decisions.py)
+    s = Settings(strategies_sync=True)
     gate = LlmGate(FakeClient(responder), CostMeter(tmp_path / "spend.json", budget, 50.0), tmp_path / "calls.jsonl")
     book = PaperBook(tmp_path / "book.json", tmp_path / "journal.jsonl", float(CFG.risk.PAPER_CAPITAL))
     rt = AgentRuntime(CFG, s, gate, book)
@@ -448,6 +450,8 @@ def test_desk_with_failed_data_says_so_and_calls_no_model(tmp_path: Path) -> Non
     v["live"]["desks"] = {"options": {"ok": False, "age_sec": 18000.0, "reason": "option chain 18000 s old"}}
     rt.view = v
     rt.think(NOW)
+    for f, _ in list(rt.orch.desk_jobs.values()):  # desk runs are background jobs (fast decisions)
+        f.result()
     assert isinstance(rt.gate.client, FakeClient)
     names = [c[0] for c in rt.gate.client.calls] if rt.gate.client.calls else []
     b = rt.desks["options"].brief

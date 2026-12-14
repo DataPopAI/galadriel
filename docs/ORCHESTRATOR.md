@@ -1360,3 +1360,44 @@ Where they are used:
 Weekly review: `galadriel-review.service` ran two live-view replays in parallel; on 13 Dec the 7 Dec replay was killed
 (rc −9, out of memory) and the service failed, so that week's grading / learning did not complete. Now `--parallel 1`,
 timeout 10 h. Tests: `tests/unit/test_smc.py` (4); 1,267 pass.
+
+## 35. Goal, what stands between the system and it, and the fast-decision design (owner 2026-12-14 17:30)
+
+**Goal.** An AI-agentic, end-to-end options-BUYING system for Nifty: every desk analyses its data continuously; code
+turns their evidence into a decision only where a measured edge, the market's direction / lifecycle and the risk
+rules agree; it buys CE / PE, manages the position on structure and exits; it learns from every candidate (traded or
+not); it is profitable after costs, theta and slippage. Options buying is a positive-skew, low-hit-rate business:
+profit comes from being in strong directional moves early, with small losses when wrong — the opposite of entering
+late, mid-range or on stale signals.
+
+**What stands in the way (evidence from 7, 8 and 14 Dec, the audits and the code):**
+
+| # | Hurdle | Evidence | Status |
+|---|---|---|---|
+| 1 | Entries without a direction or desk support | 14 Dec: 6 of 7 trades fail the §32 gate | Fixed §32 |
+| 2 | No memory of how the trend developed (late / failed-breakout entries) | §33 audit | Fixed §33–§34 |
+| 3 | **A model call between the trigger and the order** | 14 Dec entry cycle 20–36 s (specialists 10 s p50, Strategies agent 11.5 s); 7 of 19 decisions re-priced; flow triggers expired | **Fixed here** |
+| 4 | Same thesis re-entered after a stop | 4 PE entries in 55 min on one resistance | Fixed §33 |
+| 5 | Weekly learning not running | review killed by OOM 13 Dec | Fixed §34 |
+| 6 | Strategy edge not proven except the 15-minute ORB (test PF 1.30); trend engine test PF 0.86 | §16–§18 | Not a code fix: the counterfactual ledger measures every candidate; the EV model vetoes a proven loser; needs sessions |
+| 7 | Exit fills 3–5 index points past the stop (2–4 s data path to the agents) | 14 Dec DTME_AUDIT | Open (needs a direct price feed to the code loop) |
+| 8 | Holding long options without a time limit (theta) | time stop removed 14 Dec 14:23 by the owner | Owner decision; measured in the ledger |
+
+**Fast decisions (hurdle 3).** Before: an entry cycle re-ran the three specialists (Haiku) and then the Strategies agent
+(Opus) on the cycle's snapshot and only then decided — 20–36 s. Now:
+- The desks analyse continuously in the background (`brief_every_sec` 60 s, at most every 30 s on a material change;
+  one run per desk at a time; reports valid `report_ttl_sec` 90 s). Stage 1 of the decision accepts a SUCCESS report
+  inside its validity (no longer the same snapshot); each report's age is in the evidence record. Only a missing /
+  failed / expired desk is re-run and waited for.
+- MRTIE and the selection engine re-run on the latest reports at the decision; the gate (§32–§33) runs at the decision
+  and again at risk approval on that moment's state.
+- The Strategies agent advises in the background (at most every `strategies_min_gap_sec` 120 s, capped by
+  `exec_max_calls_day`); the decision uses its latest answer while it is current (`setup_ttl_sec` 180 s), else none —
+  the code paths (selection, trend, ORB) decide without it; the agent-setup path (incl. the straddle) uses it when
+  current. `strategies_sync` = the old synchronous behaviour (tests / replays).
+- Entry decisions are code only, so `entry_cycle_min_gap_sec` 45 → 5 s; MAX_CYCLES_DAY no longer blocks trading (the
+  cap applies to the Opus calls).
+- Cost: desks ~3 × 375–750 Haiku calls a day (~$4–7) + Opus ≤ ~190 (~$8) — under the $25 / day budget, which the gate
+  still enforces.
+Tests: `tests/unit/test_fast_decisions.py` (the decision does not wait for a 5-s Strategies answer; valid reports are
+reused; a stale answer is not used); 1,269 pass.

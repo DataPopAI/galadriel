@@ -3,7 +3,8 @@
 Seven stages, in order, each recorded in the decision:
 
 1. data quality and freshness — the three specialist reports (orderbook, options, indicators) must be
-   SUCCESS, on this cycle's snapshot and unexpired; a missing one means NO_TRADE (critical information
+   SUCCESS and inside their validity (report_ttl_sec; fast decisions 2026-12-14 17:30 — no longer the same
+   snapshot); a missing one means NO_TRADE (critical information
    missing is never substituted);
 2. directional alignment — each report's signed score = direction × confidence / 100 × quality weight;
 3. agreements and disagreements — supporting / contradicting / neutral agents;
@@ -341,7 +342,10 @@ def decide(  # noqa: PLR0917
         reasons.append(f"stage 1: snapshot stale ({snapshot.get('age_sec')} s)")
         stages["1_freshness"] = "STALE_SNAPSHOT"
         return out
-    bad = {a: usable(reports.get(a), sid, now) for a in SPECIALISTS}
+    # fast decisions (owner 2026-12-14 17:30): a report is usable while SUCCESS and inside its own validity
+    # (valid_until = report time + report_ttl_sec); the desks analyse continuously, so it need not be this cycle's
+    # snapshot. Each report's age is recorded in the evidence record.
+    bad = {a: usable(reports.get(a), None, now) for a in SPECIALISTS}
     bad = {a: why for a, why in bad.items() if why}
     stages["1_freshness"] = bad or "OK"
     if bad:
