@@ -1,11 +1,11 @@
 """Weekend review: replay the week, grade it, learn (owner 2026-12-06 12:03). Run by galadriel-review.timer
-every Saturday and Sunday (NSE is closed), as user galadriel from the repo:
+every Saturday 07:13 IST (owner 2026-12-14: Saturday only), as user galadriel from the repo:
 
     .venv/bin/python tools/weekend_review.py [--days 7] [--parallel 2] [--force]
 
 1. Every session recorded in the last ``--days`` days is replayed through the CURRENT code
    (``engine.plumbing.live_view --check``), two at a time. A day already replayed on this exact commit is
-   skipped, so Sunday's run only redoes what Saturday's code changes touched. Replays write to
+   skipped (a manual re-run only redoes what code changes touched). Replays write to
    ``learning/replays/`` (``GALADRIEL_SIGNALS_DIR``) — never over the chart's record of the trades taken.
 2. ``engine.mem.review`` grades every replayed trade and every trade the agents actually took (mistake tags),
    and simulates every refused setup on the recorded futures bars (would it have won?).

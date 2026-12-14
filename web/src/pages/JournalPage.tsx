@@ -60,17 +60,20 @@ interface Journal {
   } | null;
 }
 
-const FILTERS = [
-  "from",
-  "to",
-  "strategy",
-  "type",
-  "trigger",
-  "outcome",
-  "session_type",
-  "fill_model",
-  "late_start",
-] as const;
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 function inr(v: number | null): string {
   return v === null
@@ -138,8 +141,10 @@ function SummaryCard({
 }
 
 export function JournalPage(): React.JSX.Element {
-  // PAPER-only fund: open on ALL (a LIVE-first tab looked empty — owner 2026-12-12 09:51)
-  const [tab, setTab] = useState<"LIVE" | "PAPER" | "ALL">("ALL");
+  // owner 2026-12-14 10:13: only a month and a year filter; every trade (paper and live) of that month is shown
+  const [nowIst] = useState(() => new Date(Date.now() + 330 * 60_000)); // IST, read once
+  const [year, setYear] = useState(nowIst.getUTCFullYear());
+  const [month, setMonth] = useState(nowIst.getUTCMonth() + 1); // 1-12
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -149,14 +154,16 @@ export function JournalPage(): React.JSX.Element {
       window.clearInterval(id);
     };
   }, []);
-  const [f, setF] = useState<Record<string, string>>({});
   const [data, setData] = useState<Journal | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
+    const mm = String(month).padStart(2, "0");
+    const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
     const qs = new URLSearchParams({
-      mode: tab,
-      ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)),
+      mode: "ALL",
+      from: `${String(year)}-${mm}-01`,
+      to: `${String(year)}-${mm}-${String(last).padStart(2, "0")}`,
     });
     let dead = false;
     void fetch(`/api/journal?${qs.toString()}`, {
@@ -178,69 +185,66 @@ export function JournalPage(): React.JSX.Element {
     return () => {
       dead = true;
     };
-  }, [tab, f, tick]);
+  }, [year, month, tick]);
+  const years = Array.from(
+    { length: nowIst.getUTCFullYear() - 2025 + 1 },
+    (_, i) => 2025 + i,
+  );
   const g = data?.goal;
   return (
     <div className="card padded">
       <h2>Trading Journal</h2>
-      <div className="tabs">
-        {(["LIVE", "PAPER", "ALL"] as const).map((t) => (
-          <button
-            key={t}
-            className={`tab ${tab === t ? "on" : ""}`}
-            onClick={() => {
-              setTab(t);
+      <div className="goal-line">
+        {g
+          ? `Goal ${g.month}${g.label ? ` (${g.label})` : ""}: ${inr(g.realised)} realised of ${inr(g.target)} — ${g.progress === null ? "—" : `${(g.progress * 100).toFixed(0)}%`}`
+          : "No monthly goal set (Risk & Settings → Owner actions)."}
+      </div>
+      <div className="filters">
+        <label>
+          Month
+          <select
+            value={month}
+            onChange={(e) => {
+              setMonth(Number(e.target.value));
             }}
           >
-            {t === "ALL" ? "All" : t === "LIVE" ? "Live" : "Paper"}
-          </button>
-        ))}
-      </div>
-      {tab === "LIVE" ? (
-        <div className="goal-line">
-          {g
-            ? `Goal ${g.month}${g.label ? ` (${g.label})` : ""}: ${inr(g.realised)} realised of ${inr(g.target)} — ${g.progress === null ? "—" : `${(g.progress * 100).toFixed(0)}%`}`
-            : "No monthly goal set (Risk & Settings → Owner actions)."}
-        </div>
-      ) : null}
-      <div className="filters">
-        {FILTERS.map((k) => (
-          <label key={k}>
-            {k.replace("_", " ")}
-            <input
-              type={k === "from" || k === "to" ? "date" : "text"}
-              value={f[k] ?? ""}
-              placeholder={
-                k === "outcome"
-                  ? "WIN|LOSS|OPEN"
-                  : k === "type"
-                    ? "CE|PE"
-                    : k === "late_start"
-                      ? "true|false"
-                      : ""
-              }
-              onChange={(e) => {
-                setF({ ...f, [k]: e.target.value });
-              }}
-            />
-          </label>
-        ))}
+            {MONTHS.map((m, i) => (
+              <option key={m} value={i + 1}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Year
+          <select
+            value={year}
+            onChange={(e) => {
+              setYear(Number(e.target.value));
+            }}
+          >
+            {years.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {err ? <div className="eod-banner warn">{err}</div> : null}
       <div className="sum-cards">
-        {(tab === "ALL" ? (["LIVE", "PAPER"] as const) : [tab]).map((m) => (
+        {(["LIVE", "PAPER"] as const).map((m) => (
           <SummaryCard key={m} mode={m} c={data?.summary[m]} />
         ))}
       </div>
-      {tab === "ALL" ? (
-        <p className="muted">
-          PAPER and LIVE are shown side by side and never summed.
-        </p>
-      ) : null}
+      <p className="muted">
+        PAPER and LIVE are shown side by side and never summed.
+      </p>
       {!data || data.trades.length === 0 ? (
         <p className="muted">
-          No trades for this filter. Paper trades appear here once trading is
-          STARTed in PAPER mode.
+          No paper or live trades in {MONTHS[month - 1]} {year}. A trade appears
+          here once the agents fill it (simulated SIM trades on the chart are
+          not trades).
         </p>
       ) : (
         <table className="tbl journal">

@@ -74,8 +74,10 @@ def test_contracts_list_trades_first_with_markers(tmp_path: Path, monkeypatch: p
         "expiry": "2026-12-15", "entry": 101.0, "stop": 80.0, "target": 140.0, "strategy": "orb_15m_confirmed",
         "lots": 1}) + "\n")  # fmt: skip
     ledger = [{"day": DAY, "symbol": "NSE:NIFTY26D1526200CE", "strike": 26200, "side": "CE", "expiry": "2026-12-15",
-               "ts": f"{DAY}T11:00:00+05:30", "strategy": "x", "pipeline_verdict": "NOT_SELECTED"}]  # fmt: skip
-    cs = contracts(DAY, ledger)
+               "ts": f"{DAY}T11:00:00+05:30", "strategy": "x", "pipeline_verdict": "TO_RISK"},
+              {"day": DAY, "symbol": "NSE:NIFTY26D1526300CE", "strike": 26300, "side": "CE", "expiry": "2026-12-15",
+               "ts": f"{DAY}T11:00:00+05:30", "strategy": "y", "pipeline_verdict": "NOT_SELECTED"}]  # fmt: skip
+    cs = contracts(DAY, ledger, live_sim=[])
     assert [c["symbol"] for c in cs] == [SYM, "NSE:NIFTY26D1526000PE", "NSE:NIFTY26D1526200CE"]
     assert cs[0]["label"] == "Nifty 15 Dec 26 26100 CE"
     assert cs[0]["roles"] == ["PAPER"]
@@ -83,3 +85,19 @@ def test_contracts_list_trades_first_with_markers(tmp_path: Path, monkeypatch: p
     assert (t["entry"], t["stop"], t["target"]) == (101.0, 80.0, 140.0)
     assert cs[1]["trades"][0]["exit"] == 171.0
     assert cs[2]["roles"] == ["CANDIDATE"]
+
+
+def test_live_day_lists_the_live_simulation_and_only_selected_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner 2026-12-14 10:13: the bubbles (the live view's simulation) and the list showed different contracts."""
+    monkeypatch.setenv("GALADRIEL_STATE_DIR", str(tmp_path))
+    live = [{"kind": "SIGNAL", "source": "LIVE_SIM", "symbol": "NSE:NIFTY26D1525900PE", "strike": 25900, "side": "PE",
+             "ts": f"{DAY}T09:37:10+05:30", "entry_premium": 110.0, "exit_premium": 104.0, "status": "TIME_STOP"},
+            {"kind": "REJECT", "symbol": "NSE:NIFTY26D1525800PE"}]  # fmt: skip
+    ledger = [{"day": DAY, "symbol": "NSE:NIFTY26D1526100PE", "strike": 26100, "side": "PE",
+               "pipeline_verdict": "NOT_SELECTED"}]  # fmt: skip
+    cs = contracts(DAY, ledger, live_sim=live)
+    assert [c["symbol"] for c in cs] == ["NSE:NIFTY26D1525900PE"]
+    assert cs[0]["roles"] == ["SIM"]
+    assert cs[0]["trades"][0]["exit"] == 104.0

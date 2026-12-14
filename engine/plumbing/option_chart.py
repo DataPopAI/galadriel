@@ -69,7 +69,22 @@ def _add(out: dict[str, dict[str, Any]], sym: str | None, role: str, item: Mappi
 ORDER = {"PAPER": 0, "LIVE": 0, "REPLAY": 1, "SIM": 2, "CANDIDATE": 3}
 
 
-def contracts(day: str, ledger_rows: list[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _live_sim(day: str) -> list[Mapping[str, Any]]:
+    """The live view's simulated trades (LIVE_SIM) when the live view is on ``day``."""
+    from engine.plumbing.live_view import live_view_path  # noqa: PLC0415
+
+    try:
+        v = json.loads(live_view_path().read_text())
+    except (OSError, ValueError):
+        return []
+    if str((v.get("session") or {}).get("date")) != day:
+        return []
+    return [o for o in v.get("signals") or [] if isinstance(o, Mapping)]
+
+
+def contracts(
+    day: str, ledger_rows: list[Mapping[str, Any]] | None = None, live_sim: list[Mapping[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     from engine.plumbing.opportunities import read_signals  # noqa: PLC0415
 
     out: dict[str, dict[str, Any]] = {}
@@ -84,8 +99,16 @@ def contracts(day: str, ledger_rows: list[Mapping[str, Any]] | None = None) -> l
             rows = json.loads((state_dir() / "agents" / "counterfactual_ledger.json").read_text()).get("rows") or []
         except (OSError, ValueError):
             rows = []
+    # owner 2026-12-14 10:13: the list shows what was traded and what was SELECTED — on a live day the chart's bubbles
+    # are the live view's simulation (the signals file is only written at the 16:00 archive), so those contracts are
+    # listed too; a candidate the decision never chose (NOT_SELECTED) is not listed
+    have_sim = any("SIM" in c["roles"] or "REPLAY" in c["roles"] for c in out.values())
+    if not have_sim:
+        for sim in live_sim if live_sim is not None else _live_sim(day):
+            if sim.get("kind") == "SIGNAL":
+                _add(out, sim.get("symbol"), "SIM", sim)
     for r in rows:
-        if r.get("day") == day:
+        if r.get("day") == day and r.get("pipeline_verdict") != "NOT_SELECTED":
             _add(out, r.get("symbol"), "CANDIDATE", r)
     res = sorted(out.values(), key=lambda c: (min(ORDER.get(r, 9) for r in c["roles"]), str(c["symbol"])))
     for c in res:

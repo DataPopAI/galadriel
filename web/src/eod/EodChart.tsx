@@ -875,6 +875,35 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const { day, min } = istParts(ts);
     return barPos.get(`${day}@${String(bucketMin(min, tf))}`);
   };
+  // trade tags that fall in the same bar are stacked, not drawn on top of each other (owner 2026-12-14 10:13: on
+  // the 5-minute chart the 09:25 and 09:26 trades — four tags in one bar — showed as one)
+  const tagSlot = useMemo(() => {
+    const used = new Map<string, number>();
+    const out = new Map<string, { e: number; x: number }>();
+    const slot = (k: string): number => {
+      const n = used.get(k) ?? 0;
+      used.set(k, n + 1);
+      return n;
+    };
+    for (const sg of eod.signals ?? []) {
+      const pe = istParts(sg.ts);
+      const ie = barPos.get(`${pe.day}@${String(bucketMin(pe.min, tf))}`);
+      const ix =
+        sg.exit_ts !== undefined && sg.exit_ts !== null
+          ? (() => {
+              const px = istParts(sg.exit_ts);
+              return barPos.get(`${px.day}@${String(bucketMin(px.min, tf))}`);
+            })()
+          : undefined;
+      const buy = sg.side === "CE";
+      // entry tags sit below a buy-CE bar / above a PE bar; exit tags on the other side — one stack per side
+      out.set(`${sg.ts}|${sg.strategy ?? ""}`, {
+        e: ie === undefined ? 0 : slot(`${String(ie)}${buy ? "b" : "a"}`),
+        x: ix === undefined ? 0 : slot(`${String(ix)}${buy ? "a" : "b"}`),
+      });
+    }
+    return out;
+  }, [eod.signals, barPos, tf]);
   // session CVD: cumulative bar delta, reset at each session open
   const cvdLine = useMemo(() => {
     const out: (number | null)[] = [];
@@ -1612,6 +1641,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                     const be = ie === undefined ? undefined : bars[ie];
                     const bx = ix === undefined ? undefined : bars[ix];
                     const buy = sg.side === "CE";
+                    const sl = tagSlot.get(`${sg.ts}|${sg.strategy ?? ""}`) ?? {
+                      e: 0,
+                      x: 0,
+                    };
                     // the account's result: net of costs on the lots the risk code sizes (TAKEN: the book's)
                     const pnl = sg.pnl_net ?? sg.pnl ?? null;
                     const tag = (
@@ -1656,7 +1689,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       be && ie !== undefined
                         ? tag(
                             ie,
-                            buy ? y(be.l) + 8 : y(be.h) - 24,
+                            buy
+                              ? y(be.l) + 8 + 18 * sl.e
+                              : y(be.h) - 24 - 18 * sl.e,
                             `${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
                             buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
@@ -1666,7 +1701,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       bx && ix !== undefined
                         ? tag(
                             ix,
-                            buy ? y(bx.h) - 24 : y(bx.l) + 8,
+                            buy
+                              ? y(bx.h) - 24 - 18 * sl.x
+                              : y(bx.l) + 8 + 18 * sl.x,
                             `EXIT ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${sg.exit_premium.toFixed(2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
                             `exit ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
                             buy ? y(bx.h) - 1 : y(bx.l) + 1,

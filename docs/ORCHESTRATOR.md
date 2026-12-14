@@ -1135,3 +1135,32 @@ in /etc/galadriel/env (a secret: the owner adds it; the dashboard shows only whe
   facts, opt_replay and its tests only.
 
 Tests: 1,231 pass. Deployed 475b383 at ~05:19 IST (health 302); f9bca14 (replay script) pulled.
+
+## 29. Owner 2026-12-14 10:13 — chart tags, option list, time stop, journal, weekly review
+
+- **Live day findings (10:20 IST):** the agents decided 5 SHORT entries (09:25–09:40); Risk rejected all five
+  (PLAN_BLOCKED_KEY_LEVEL_BEFORE_MIN_TARGET ×2, PLAN_BLOCKED_NOT_AT_KEY_LEVEL, STRIKE_NOT_PLAN_STRIKE,
+  PLAN_BLOCKED_WAITING_FOR_PULLBACK_OR_BREAKOUT): **no paper order**, so the journal is correctly empty. The chart's
+  bubbles were the live view's code simulation (SIM): flow_ofi_thin_book PE 26000 09:25:02→09:26:50 TARGET2,
+  absorption_breakout PE 26000 09:26:52→09:27:44 BREAKEVEN_STOP, trapped_reversal PE 25900 09:37:10→09:57:10
+  TIME_STOP (20 min, paid ₹117.35).
+- **Tags hidden on 5-minute bars:** the first two SIM trades' four tags fall in the 09:25 five-minute bar and were
+  drawn at the same spot. Tags sharing a bar now stack (18 px per tag, one stack above and one below).
+- **Option list vs bubbles:** on a live day the bubbles are the live view's SIM trades, but the option list read only
+  the signals file (written at the 16:00 archive) plus every evaluated candidate. The list now adds the live view's
+  SIM trades for the live day and shows only candidates the decision selected (pipeline verdict ≠ NOT_SELECTED).
+- **Time stop** (per strategy: `time_stop_min` in the registry, 15–40 min; `paid_premium` = entry ask + |Δ| × the
+  strategy's minimum target in points): if the first target has not paid and the option bid is still below the paid
+  premium after that many minutes, the trade closes as TIME_STOP. Not every trade has one; it no longer applies once
+  T1 has paid; the hard flat 15:15 still applies.
+- **Agent circles not blinking:** by the owner's rule of 2026-12-12 10:18 a circle blinks only when that desk is at
+  fault (red) or degraded (amber) during market hours; steady green = healthy.
+- **Weekly review: Saturday only** (`galadriel-review.timer` OnCalendar Sat 07:13). The learning loop (unchanged):
+  every session start learns from the counterfactual ledger — mistakes (losers), correct decisions (winners) and missed
+  opportunities (refused candidates that would have won), simulated 1 lot with costs — into the trade-quality model,
+  strategy × regime performance, the Strategies agent's calibration, desk weights and the day-context factors; the
+  Saturday review replays the week, grades every trade with mistake tags, simulates every refused setup, writes the
+  lessons the agents read and files gate-relax proposals for the owner. Risk limits, capital and LIVE permissions are
+  never learned.
+- **Trading journal:** only Month and Year filters (default this month); every paper and live trade of that month,
+  summaries side by side, never summed.
