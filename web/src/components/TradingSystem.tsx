@@ -1309,6 +1309,78 @@ function TradeQuality({ q }: { q: Obj }) {
   );
 }
 
+interface Lifecycle {
+  current_lifecycle_phase?: string;
+  previous_lifecycle_phase?: string | null;
+  confirmed_direction?: string | null;
+  developing_direction?: string | null;
+  trend_maturity?: string;
+  legs?: number;
+  transition_reason?: string | null;
+  transition_confidence?: number | null;
+  phase_duration_min?: number | null;
+  supporting_desks?: string[];
+  contradicting_desks?: string[];
+  timeframes?: Record<string, string | null>;
+  history?: { ts?: string; phase?: string; reason?: string }[];
+}
+
+/** MRTIE's trend lifecycle (owner 2026-12-14 16:57): how the trend got here, the phase now, and what changed. */
+function LifecycleBlock({ lc }: { lc: Lifecycle }) {
+  const ph = lc.current_lifecycle_phase ?? "—";
+  const tone = ph.startsWith("BULLISH")
+    ? "pos"
+    : ph.startsWith("BEARISH")
+      ? "neg"
+      : "muted";
+  return (
+    <div className="td-lifecycle">
+      <div className="muted small">
+        TREND LIFECYCLE (MRTIE) — confirmed direction trades; developing
+        direction is a warning only
+      </div>
+      <div>
+        Phase <b className={tone}>{nice(ph)}</b>
+        {lc.previous_lifecycle_phase
+          ? ` (from ${nice(lc.previous_lifecycle_phase)})`
+          : ""}{" "}
+        · {s(lc.phase_duration_min)} min · maturity{" "}
+        <b>{nice(lc.trend_maturity ?? "—")}</b> · legs {s(lc.legs)} · confidence{" "}
+        {s(lc.transition_confidence)}
+      </div>
+      <div className="small">
+        Confirmed{" "}
+        <b>{lc.confirmed_direction ? nice(lc.confirmed_direction) : "none"}</b>{" "}
+        · developing{" "}
+        <b className="muted">
+          {lc.developing_direction ? nice(lc.developing_direction) : "none"}
+        </b>{" "}
+        · 15-min {lc.timeframes?.["15m"] ?? "—"} · 1-min{" "}
+        {lc.timeframes?.["1m"] ? nice(lc.timeframes["1m"] ?? "") : "—"}
+      </div>
+      <div className="small muted">
+        {lc.transition_reason ?? ""}
+        {lc.supporting_desks?.length
+          ? ` · with it: ${lc.supporting_desks.join(", ")}`
+          : ""}
+        {lc.contradicting_desks?.length
+          ? ` · against: ${lc.contradicting_desks.join(", ")}`
+          : ""}
+      </div>
+      {lc.history?.length ? (
+        <div className="small">
+          {lc.history.slice(-8).map((h, i) => (
+            <span key={`${h.ts ?? ""}${String(i)}`} title={h.reason ?? ""}>
+              {i > 0 ? " → " : ""}
+              {(h.ts ?? "").slice(11, 16)} {nice(h.phase ?? "")}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function TrendDimensions({ t }: { t: Obj }) {
   const v = t as unknown as LifeView;
   const d = v.day ?? {};
@@ -1395,6 +1467,9 @@ function TrendDimensions({ t }: { t: Obj }) {
           </span>
         ) : null}
       </div>
+      {(t as { lifecycle?: Lifecycle }).lifecycle ? (
+        <LifecycleBlock lc={(t as { lifecycle: Lifecycle }).lifecycle} />
+      ) : null}
       {fu ? (
         <div className="td-fusion">
           <div className="muted small">

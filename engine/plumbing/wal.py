@@ -50,9 +50,12 @@ WAL_TABLES = frozenset(
         "strategy_performance",
         "decision_trace",
         "counterfactual_ledger",  # migration 0025: every candidate's decision-time record and simulated outcome
+        "mrtie_lifecycle_events",  # migration 0027: the MRTIE trend lifecycle's event history
     }
 )
 UPSERT_KEYS = {"active_positions": ("trade_id",)}
+# append-only event tables keyed by a deterministic key: a duplicate (re-derived after a restart) is ignored
+IGNORE_DUPLICATE_KEYS = {"mrtie_lifecycle_events": ("event_key",)}
 # trade_log_close may set only these columns, and only on a row that is still open (exit_ts IS NULL);
 # the trade_log_guard trigger then freezes it (Memory §4.6).
 CLOSE_COLUMNS = frozenset(
@@ -176,6 +179,15 @@ class WalWriter:
                     sql.SQL(", ").join(
                         sql.SQL("{} = EXCLUDED.{}").format(sql.Identifier(c), sql.Identifier(c)) for c in upd
                     ),
+                )
+                conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
+                return 1
+            if rec.table in IGNORE_DUPLICATE_KEYS:
+                stmt = sql.SQL("INSERT INTO galadriel.{} ({}) VALUES ({}) ON CONFLICT ({}) DO NOTHING").format(
+                    sql.Identifier(rec.table),
+                    sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                    sql.SQL(", ").join(sql.Identifier(k) for k in IGNORE_DUPLICATE_KEYS[rec.table]),
                 )
                 conn.execute(stmt, [_adapt(rec.row[c]) for c in cols])
                 return 1

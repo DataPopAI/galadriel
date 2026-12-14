@@ -13,9 +13,12 @@ from agents.decision import MarketBias
 def market(direction: str = "BULLISH", now: dt.datetime | None = None, strength: str = "MODERATE",
            confirmed: bool = True) -> dict[str, Any]:  # fmt: skip
     ts = (now or dt.datetime.now(dt.UTC)).isoformat(timespec="seconds")
+    lc = {"current_lifecycle_phase": f"{direction}_ESTABLISHED" if direction in ("BULLISH", "BEARISH") else "SIDEWAYS",
+          "confirmed_direction": direction if direction in ("BULLISH", "BEARISH") else None,
+          "trend_maturity": "ESTABLISHED", "timeframes": {"15m": "WITH"}}  # fmt: skip
     return {"ts": ts, "day": {"direction": direction, "strength": strength, "health": "CONTINUING",
                               "confirmed": confirmed, "score": 0.5 if direction == "BULLISH" else -0.5,
-                              "conflicts": []}}  # fmt: skip
+                              "conflicts": []}, "lifecycle": lc}  # fmt: skip
 
 
 class PinnedBias(MarketBias):

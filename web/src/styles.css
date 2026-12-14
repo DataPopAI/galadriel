@@ -2449,6 +2449,15 @@ table.health td {
 }
 
 /* MRTIE desk contributions (agents/mrtie.py) */
+.td-lifecycle {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
 .td-fusion {
   margin-top: 6px;
   display: flex;

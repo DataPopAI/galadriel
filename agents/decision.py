@@ -26,6 +26,10 @@ Mandatory entry gate (owner 2026-12-14 16:21, ``entry_gate`` — the same functi
   authorisation;
 * the plan is unblocked and the strategy's own documented entry condition is CURRENT: the live view evaluates every
   strategy every 2 s, so a trigger older than ``TRIGGER_MAX_AGE_SEC`` means the condition no longer holds;
+* the MRTIE trend lifecycle phase admits the side (agents/mrtie_lifecycle.py ``eligibility``): no entry while
+  SIDEWAYS, in a TRANSITION not yet accepted, after a FAILED breakout, while a REVERSAL is DEVELOPING, in EXHAUSTION,
+  or against the lifecycle's direction; WEAKENING, a MATURE trend or 15-minute structure against need TWO independent
+  desks;
 * at least one specialist desk supports the side with data INDEPENDENT of the strategy's own (``DESK_OF_FAMILY``):
   an order-flow strategy is not confirmed by the Orderbook desk re-reading the same flow, nor a profile strategy by
   the Indicators desk that owns the profile (no circular consensus).
@@ -44,6 +48,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.mrtie_lifecycle import eligibility as lifecycle_eligibility
 from agents.protocol import usable
 
 __all__ = [
@@ -186,7 +191,8 @@ def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datet
     mr = {"direction": day.get("direction"), "strength": day.get("strength"), "health": day.get("health"),
           "confirmed": day.get("confirmed"), "score": day.get("score"), "ts": (market or {}).get("ts"),
           "age_sec": age}  # fmt: skip
-    out: dict[str, Any] = {"direction": "NEUTRAL", "status": "OK", "code": None, "mrtie": mr, "bias": bias}
+    out: dict[str, Any] = {"direction": "NEUTRAL", "status": "OK", "code": None, "mrtie": mr, "bias": bias,
+                           "lifecycle": (market or {}).get("lifecycle")}  # fmt: skip
 
     def no(status: str, code: str, why: str) -> dict[str, Any]:
         return {**out, "status": status, "code": code, "why": why}
@@ -240,10 +246,19 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
         age = _age(plan["signal_ts"], now)
         if age is None or age > TRIGGER_MAX_AGE_SEC:
             codes.append("STRATEGY_TRIGGER_EXPIRED")
+    stricter = False
+    if plan.get("side") in ("CE", "PE"):
+        # the trend lifecycle (MRTIE, owner 2026-12-14 16:57): the phase decides WHETHER a side may be entered; it
+        # never generates an entry. Weakening / mature / 15-minute context against → two independent desks
+        lc_code, stricter = lifecycle_eligibility(md.get("lifecycle"), str(plan["side"]))
+        if lc_code:
+            codes.append(lc_code)
     if reports is not None and plan.get("side") in ("CE", "PE"):
         ind, _ = independent_support(str(plan["side"]), plan, reports)
         if not ind:
             codes.append("NO_INDEPENDENT_DESK_CONFIRMATION")
+        elif stricter and len(ind) < 2:
+            codes.append("LIFECYCLE_STRICTER_NEEDS_TWO_DESKS")
     return codes
 
 
@@ -268,6 +283,10 @@ def evidence_record(dec: Mapping[str, Any], plan: Mapping[str, Any] | None, md: 
         "level": p.get("at_level"), "invalidation": p.get("invalidation"),
         "market_direction": {k: md.get(k) for k in ("direction", "status", "code", "why", "bias")},
         "mrtie": md.get("mrtie"), "desks": desks,
+        "lifecycle": {k: (md.get("lifecycle") or {}).get(k) for k in (
+            "lifecycle_id", "current_lifecycle_phase", "previous_lifecycle_phase", "confirmed_direction",
+            "developing_direction", "trend_maturity", "transition_confidence", "phase_start_time",
+            "last_transition_timestamp", "timeframes")},
         "required_confirmations": ["overall market direction usable", "strategy trigger current",
                                    "≥ 1 independent specialist desk", "no critical contradiction", "risk approval"],
         "received_confirmations": {"independent": ind, "same_data": same},

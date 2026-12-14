@@ -198,8 +198,10 @@ def test_bias_hysteresis() -> None:
     assert b.confirmed() == "PE"
     reps = {a: rep(a, "LONG", 50) for a in ("orderbook", "options", "indicators")}
     assert specialist_score(reps) == 0.5
-    d = decide(SNAP, {**reps}, setup(conf=60), [PLAN], b, NOW, market=market("BEARISH", NOW))  # against: 0.35
-    assert d["stages"]["7_threshold"] == pytest.approx(0.35)
+    d = decide(SNAP, {**reps}, setup(conf=60), [PLAN], b, NOW, market=market("BEARISH", NOW))
+    # owner 2026-12-14 16:57: a CE against a confirmed BEARISH trend lifecycle is refused before any threshold
+    assert d["decision"] == "NO_TRADE"
+    assert d["reason_code"] == "LIFECYCLE_AGAINST_DIRECTION"
 
 
 def test_setup_validation_refuses_invented_strategies() -> None:

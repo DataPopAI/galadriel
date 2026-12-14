@@ -27,6 +27,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import copy
 import datetime as dt
+import json
 import logging
 import os
 import queue
@@ -198,6 +199,8 @@ class Orchestrator:
         self.lifecycle: dict[str, Any] = {}
         # MRTIE: the unified market-state report from all desks (agents/mrtie.py; owner 2026-12-12 17:36)
         self.mrtie = MRTIE()
+        # the trend lifecycle's append-only event file (rebuilt from it after a restart); None in tests / replays
+        self.lifecycle_dir = state_dir() / "agents" / "mrtie_lifecycle" if store is not None else None
         self.market_state: dict[str, Any] = {}
         # central event and decision trace (agents/trace.py): file only when a journal is configured (live service);
         # replays point it at their output folder
@@ -293,6 +296,8 @@ class Orchestrator:
                 "note": "shared context from all desks; judge YOUR data, do not copy this",
                 "summary": ms.get("summary"), "conflicts": (ms.get("day") or {}).get("conflicts"),
                 "uncertainty": (ms.get("uncertainty") or {}).get("value"),
+                "lifecycle": {k: (ms.get("lifecycle") or {}).get(k) for k in (
+                    "current_lifecycle_phase", "confirmed_direction", "developing_direction", "trend_maturity")},
             }  # fmt: skip
             why = "entry_cycle" if force else agent.due(now, facts, price)
             if why:
@@ -339,6 +344,7 @@ class Orchestrator:
             self.day_ctx, self.vix_open, self.ctx_size = {}, None, None
             self._review_orb(now)
             self._load_selection(now)
+            self._restore_lifecycle(now)
         stopped = not (armed or self.s.briefs_when_stopped)
         if not t_open <= now.time() <= t_close:
             self.status = "MARKET_CLOSED"
@@ -1043,6 +1049,10 @@ class Orchestrator:
         sent. True when the entry is refused (traced RISK REJECT with the reason code)."""
         md = overall_direction(self.market_state, self.bias.state, now)
         codes = entry_gate(plan_now, md, now, self.reports)
+        side = str((plan_now or dec.get("plan") or {}).get("side") or "")
+        th = self._thesis_block(side)
+        if th:
+            codes.append(th)
         if not codes:
             return False
         ev = evidence_record(dec, plan_now, md, self.reports, now)
@@ -1061,6 +1071,22 @@ class Orchestrator:
         self.execution = {"status": "NOT_SENT", "reason": codes[0]}
         self._proposal(dec, setup, snap, risk, self.execution, None, now)
         return True
+
+    # a loss exit = the thesis failed at the market (stop / invalidation / structure / backstop), not a protective exit
+    THESIS_FAILED = frozenset({"STOP", "INVALIDATED", "PREMIUM_BACKSTOP", "STRUCTURE_REVERSED_5M",
+                               "STRUCTURE_BROKEN_5M", "STRUCTURAL_INVALIDATION"})  # fmt: skip
+
+    def _thesis_block(self, side: str) -> str | None:
+        """Re-entry discipline (14 Dec audit: four PE entries in 55 min on the same resistance after stop-outs): after
+        a trade on ``side`` ended because its thesis failed, a new entry on that side needs NEW market structure — a
+        trend-lifecycle transition recorded after that exit. No new information → no new trade."""
+        trades = [t for t in self.book.st.get("trades_today") or [] if not t.get("partial")]
+        last = next((t for t in reversed(trades) if t.get("side") == side), None)
+        if last is None or str(last.get("reason")) not in self.THESIS_FAILED:
+            return None
+        closed = str(last.get("closed") or "")
+        moved = any(str(h.get("ts") or "") > closed for h in self.mrtie.lifecycle.history)
+        return None if moved else "SAME_SIDE_THESIS_FAILED_NO_NEW_STRUCTURE"
 
     def _allocation(self, dec: Mapping[str, Any]) -> float:
         """The selection engine's risk fraction (≤ 1, a multiplier on the existing risk limit) — only when it runs
@@ -1139,11 +1165,59 @@ class Orchestrator:
         }
         self.market_state = self.mrtie.update(now, view, self.reports, plans, self.lifecycle, self.direction,
                                               risk=risk_ctx)  # fmt: skip
+        self._persist_lifecycle(now, self.market_state.pop("lifecycle_events", None) or [])
         self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
                                              float(iv) if iv is not None else None,
                                              self.market_state.get("day"))  # fmt: skip
         self.market_state["regime"] = {k: self.regime.get(k) for k in ("regime", "held_regime", "probabilities",
                                                                        "confidence", "mixed")}  # fmt: skip
+
+    def _restore_lifecycle(self, now: dt.datetime) -> None:
+        """After a restart the lifecycle continues from today's persisted events (never re-derived, never doubled)."""
+        lc = self.mrtie.lifecycle
+        lc.reset(now.date())
+        if self.lifecycle_dir is None:
+            return
+        f = self.lifecycle_dir / f"{now.date().isoformat()}.jsonl"
+        try:
+            rows = [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+        except (OSError, ValueError):
+            return
+        lc.load(rows)
+        log.info("trend lifecycle restored: %s events, phase %s", len(rows), lc.s.get("phase"))
+
+    def _persist_lifecycle(self, now: dt.datetime, events: Sequence[Mapping[str, Any]]) -> None:
+        """Every lifecycle event: the local append-only file (restart) and galadriel.mrtie_lifecycle_events."""
+        if not events:
+            return
+        ms = (self.market_state or {}).get("day") or {}
+        lc = (self.market_state or {}).get("lifecycle") or {}
+        for e in events:
+            row = {**e, "session_date": now.date().isoformat(), "symbol": self.mrtie.lifecycle.symbol,
+                   "strength": ms.get("strength"), "health": ms.get("health"),
+                   "confidence": lc.get("transition_confidence"), "maturity": lc.get("trend_maturity"),
+                   "developing_direction": lc.get("developing_direction"),
+                   "data_ts": lc.get("data_timestamp"), "data_age_sec": lc.get("data_age_seconds")}  # fmt: skip
+            if self.lifecycle_dir is not None:
+                try:
+                    self.lifecycle_dir.mkdir(parents=True, exist_ok=True)
+                    with (self.lifecycle_dir / f"{now.date().isoformat()}.jsonl").open("a") as fh:
+                        fh.write(json.dumps(row, default=str) + "\n")
+                except OSError:
+                    log.exception("lifecycle event file")
+            if self.store is not None:
+                self.store.put("mrtie_lifecycle_events", {
+                    "event_key": row["event_key"], "ts": row["ts"], "session_date": row["session_date"],
+                    "symbol": row["symbol"], "lifecycle_id": row.get("lifecycle_id"), "seq": row.get("seq"),
+                    "kind": row["kind"], "prev_phase": row.get("prev_phase"), "phase": row.get("phase"),
+                    "prev_direction": row.get("prev_direction"), "confirmed_direction": row.get("confirmed_direction"),
+                    "developing_direction": row.get("developing_direction"), "strength": row.get("strength"),
+                    "health": row.get("health"), "confidence": row.get("confidence"), "maturity": row.get("maturity"),
+                    "trigger": row.get("trigger"), "reason": row.get("reason"), "status": row.get("status"),
+                    "data_ts": row.get("data_ts"), "data_age_sec": row.get("data_age_sec"),
+                    "detail": {k: v for k, v in row.items() if k not in (
+                        "event_key", "ts", "session_date", "symbol", "lifecycle_id", "seq", "kind")},
+                }, now)  # fmt: skip
 
     def _select(  # noqa: PLR0917
         self,
@@ -1390,6 +1464,12 @@ def _ms_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     out = {k: ms.get(k) for k in ("summary", "day", "immediate", "uncertainty", "regime", "explanation",
                                   "strategy_evidence")}  # fmt: skip
+    lc = ms.get("lifecycle") or {}
+    out["lifecycle"] = {k: lc.get(k) for k in (
+        "current_lifecycle_phase", "previous_lifecycle_phase", "confirmed_direction", "developing_direction",
+        "trend_maturity", "legs", "transition_reason", "transition_confidence", "reversal_status", "fakeout_status",
+        "continuation_status", "supporting_desks", "contradicting_desks", "timeframes", "phase_duration_min")} | {
+        "history": (lc.get("history") or [])[-8:]}  # fmt: skip
     fu = ms.get("fusion") or {}
     return {**out, "families": fu.get("families"), "weights": fu.get("weights"), "n_eff": fu.get("n_eff")}
 

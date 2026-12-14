@@ -61,6 +61,9 @@ from typing import Any
 
 __all__ = ["FAMILIES", "MRTIE", "fuse"]
 
+from agents.mrtie_lifecycle import LifecycleTracker
+from engine.strat.dtme import bars_n, confirmed_swings
+
 FAMILIES = ("PRICE", "INDICATORS", "ORDER_FLOW", "OPTIONS", "STRATEGIES", "MEMORY")
 BASE_REL = {"PRICE": 1.0, "INDICATORS": 0.7, "ORDER_FLOW": 1.0, "OPTIONS": 0.9, "STRATEGIES": 0.6, "MEMORY": 0.3}
 _RHO = {("PRICE", "INDICATORS"): 0.8, ("PRICE", "STRATEGIES"): 0.6, ("INDICATORS", "STRATEGIES"): 0.5,
@@ -155,6 +158,8 @@ class MRTIE:
         self.day: dt.date | None = None
         self.direction = "NEUTRAL"
         self.report: dict[str, Any] = {}
+        # the persistent trend lifecycle (owner 2026-12-14 16:57): MRTIE owns it (agents/mrtie_lifecycle.py)
+        self.lifecycle = LifecycleTracker()
 
     def update(  # noqa: PLR0917
         self,
@@ -434,7 +439,41 @@ class MRTIE:
             "summary": f"Day {direc} {strength} ({health}){' UNCONFIRMED lean' if lean_only else ''}; immediate "
                        f"{ipl} — {rel.replace('_', ' ').lower()}",
         }  # fmt: skip
+        self.report["lifecycle"], self.report["lifecycle_events"] = self._lifecycle(now, view, fam, rel, lean_only, d)
         return self.report
+
+    def _lifecycle(  # noqa: PLR0917
+        self, now: dt.datetime, view: Mapping[str, Any], fam: Mapping[str, Mapping[str, Any]], rel: str,
+        lean_only: bool, d: float | None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+        """Step the trend lifecycle on a newly closed 5-minute bar and report it with this cycle's evidence."""
+        day = self.report.get("day") or {}
+        ev = {
+            "mrtie_direction": day.get("direction"), "mrtie_confirmed": day.get("confirmed"),
+            "strength": day.get("strength"), "health": day.get("health"), "immediate_relation": rel,
+            "order_flow": (fam.get("ORDER_FLOW") or {}).get("value"),
+            "options": (fam.get("OPTIONS") or {}).get("value"),
+            "families": {k: v.get("value") for k, v in fam.items()},
+            "unconfirmed_lean": ("BULLISH" if (d or 0) > 0 else "BEARISH") if lean_only else None,
+        }  # fmt: skip
+        raw = view.get("bars") or []
+        b5 = bars_n(raw, 5, now)
+        ob = view.get("orderbook") or {}
+        a1 = _f(ob.get("atr_1m"))
+        events: list[dict[str, Any]] = []
+        try:
+            events = self.lifecycle.step(now, b5, None if a1 is None else a1 * math.sqrt(5), ev)
+            b15 = bars_n(raw, 15, now)
+            h15, l15 = confirmed_swings(b15, 1)
+            u = {"BULLISH": 1, "BEARISH": -1}.get(str(self.lifecycle.s.get("confirmed") or ""), 0)
+            ctx15 = None
+            if u and len(h15) >= 2 and len(l15) >= 2:
+                dh, dl = (h15[-1][1] - h15[-2][1]) * u, (l15[-1][1] - l15[-2][1]) * u
+                ctx15 = "WITH" if dh > 0 and dl > 0 else "AGAINST" if dh < 0 and dl < 0 else "MIXED"
+            rep = self.lifecycle.report(now, ev, (view.get("live") or {}).get("data_ts"), ctx15)
+        except Exception as exc:  # the lifecycle never stops MRTIE: no lifecycle = no new entry (the gate)
+            rep = {"current_lifecycle_phase": "UNDETERMINED", "error": repr(exc)[:200]}
+        return rep, events
 
 
 _HARD = ("NO_LIQUID_STRIKE", "SPREAD_TOO_WIDE", "STALE_QUOTE", "NO_QUOTE", "PRICE_ALREADY_BEYOND_INVALIDATION",

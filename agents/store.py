@@ -131,7 +131,11 @@ class Store:
                 if dec.get("decision") in ("LONG", "SHORT", "STRADDLE")
                 else (dec.get("reason_code") or stage[:120] or None),
                 "scores": {
-                    k: dec.get(k)
+                    k: (
+                        {kk: vv for kk, vv in dec[k].items() if kk != "lifecycle"}
+                        if k == "market_direction_detail" and isinstance(dec.get(k), Mapping)
+                        else dec.get(k)
+                    )
                     for k in (
                         "consensus_score",
                         "supporting_agents",
