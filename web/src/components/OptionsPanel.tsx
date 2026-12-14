@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // Owner 2026-12-14 02:28 / 03:25: under the futures chart, in a window of the same size, the options the trading
 // system used that day (paper / live trades, replay / simulation trades, evaluated candidates); selecting one loads
 // its 5-minute candles built from Fyers' own 1-minute candles (the same data Fyers' chart draws), with numbered
-// BUY / SELL bubbles (B1 / S1, B2 / S2 … in the order the trades were taken) and the stop / target lines.
+// bubbles numbered in the order the trades were taken (Entry 1 / Exit 1 / SL 1 / Trailing SL 1, then 2 …; owner
+// 2026-12-14 11:39), the stepped stop line and the target line.
 
 interface Leg {
   ts?: string | null;
@@ -24,6 +25,15 @@ interface Trade {
   status?: string | null;
   pnl?: number | null;
   lots?: number | null;
+  /** Trailing-stop moves (owner 2026-12-14 11:39): premium (estimated from the futures stop) and futures level. */
+  stop_moves?: {
+    ts?: string | null;
+    stop?: number | null;
+    stop_fut?: number | null;
+    estimated?: boolean;
+    reason?: string | null;
+  }[];
+  stop_fut?: number | null;
 }
 interface Contract {
   symbol: string;
@@ -334,6 +344,7 @@ function Chart({
         t.target,
         t.exit,
         ...t.legs.map((l) => l.exit),
+        ...(t.stop_moves ?? []).map((m) => m.stop),
       ])
         if (typeof p === "number") prices.push(p);
     }
@@ -478,6 +489,32 @@ function Chart({
       </g>
     );
   };
+  const pill = (
+    key: string,
+    cx: number,
+    p: number,
+    text: string,
+    col: string,
+    title: string,
+  ): React.JSX.Element => {
+    const w = 6.2 * text.length + 10;
+    return (
+      <g key={key}>
+        <rect x={cx + 3} y={y(p) - 8} width={w} height={16} rx={8} fill={col} />
+        <text
+          x={cx + 3 + w / 2}
+          y={y(p) + 4}
+          fontSize={10}
+          fill="#fff"
+          textAnchor="middle"
+          fontWeight={600}
+        >
+          {text}
+        </text>
+        <title>{title}</title>
+      </g>
+    );
+  };
   const ticks = 6;
   const step = Math.max(1, Math.round(span / Math.max(3, plotW / 70)));
   const inPlot =
@@ -600,16 +637,61 @@ function Chart({
                 : [{ ts: t.exit_ts, p: t.exit }];
             return (
               <g key={ti}>
-                {typeof t.stop === "number" ? (
-                  <line
-                    x1={xe ?? PAD_L}
-                    x2={PAD_L + plotW}
-                    y1={y(t.stop)}
-                    y2={y(t.stop)}
-                    stroke="#dc2626"
-                    strokeDasharray="4 3"
-                  />
-                ) : null}
+                {typeof t.stop === "number"
+                  ? (() => {
+                      // stepped stop line (owner 2026-12-14 11:39): the stop from the entry, stepping at each
+                      // trailing move, to the last exit (or across while open); SL n / Trailing SL n tags
+                      const xEnd =
+                        exits.reduce<number | null>((a, e) => {
+                          const xx = x(e.ts);
+                          return xx === null ? a : Math.max(a ?? xx, xx);
+                        }, null) ?? PAD_L + plotW;
+                      const x0 = xe ?? PAD_L;
+                      const pts: [number, number][] = [[x0, t.stop]];
+                      let lvl = t.stop;
+                      const tags: React.JSX.Element[] = [];
+                      (t.stop_moves ?? []).forEach((m, mi) => {
+                        const xm = x(m.ts);
+                        if (xm === null || typeof m.stop !== "number") return;
+                        pts.push([xm, lvl], [xm, m.stop]);
+                        lvl = m.stop;
+                        tags.push(
+                          pill(
+                            `tsl${String(mi)}`,
+                            xm,
+                            m.stop,
+                            `Trailing SL ${k}${mi > 0 ? ` (${String(mi + 1)})` : ""} ${m.estimated ? "≈" : ""}${m.stop.toFixed(1)}`,
+                            "#d97706",
+                            `Trade ${k}: stop moved at ${hhmm(m.ts)}${typeof m.stop_fut === "number" ? ` to futures ${m.stop_fut.toFixed(1)}` : ""} · premium ${m.estimated ? "≈ " : ""}${rupee(m.stop)}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
+                          ),
+                        );
+                      });
+                      pts.push([xEnd, lvl]);
+                      return (
+                        <>
+                          <polyline
+                            points={pts
+                              .map(
+                                ([px, pp]) => `${String(px)},${String(y(pp))}`,
+                              )
+                              .join(" ")}
+                            fill="none"
+                            stroke="#dc2626"
+                            strokeDasharray="4 3"
+                          />
+                          {pill(
+                            "sl0",
+                            x0,
+                            t.stop,
+                            `SL ${k} ${t.stop.toFixed(1)}`,
+                            "#991b1b",
+                            `Trade ${k}: stop loss ${rupee(t.stop)} at entry${typeof t.stop_fut === "number" ? ` (futures ${t.stop_fut.toFixed(1)})` : ""}`,
+                          )}
+                          {tags}
+                        </>
+                      );
+                    })()
+                  : null}
                 {typeof t.target === "number" ? (
                   <line
                     x1={xe ?? PAD_L}
@@ -625,7 +707,7 @@ function Chart({
                       "b",
                       xe,
                       t.entry,
-                      `B${k} ${t.entry.toFixed(1)}`,
+                      `Entry ${k} ${t.entry.toFixed(1)}`,
                       true,
                       `Trade ${k}: BUY ${rupee(t.entry)} at ${hhmm(t.entry_ts)} (ask) · ${t.strategy ?? ""}`,
                     )
@@ -637,7 +719,7 @@ function Chart({
                         `s${String(ei)}`,
                         xx,
                         e.p,
-                        `S${k} ${e.p.toFixed(1)}`,
+                        `Exit ${k} ${e.p.toFixed(1)}`,
                         false,
                         `Trade ${k}: SELL ${rupee(e.p)} at ${hhmm(e.ts)} (bid)`,
                       )

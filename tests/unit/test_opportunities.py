@@ -272,3 +272,27 @@ def test_vwap_curve_has_a_point_every_minute() -> None:
     body = {"bars": bars, "vwap_curve": {"values": [None, 101.7, None]}}
     fill_vwap_curve(body)
     assert body["vwap_curve"]["values"] == [100.0, 101.7, round((1000 + 3060 + 1030) / 50, 2)]
+
+
+def test_taken_trade_carries_trailing_stop_moves(tmp_path, monkeypatch):
+    """Owner 2026-12-14 11:39: every STOP_MOVED row reaches the chart with its futures level and estimated premium."""
+    import json as _json
+
+    from engine.plumbing import opportunities as op
+
+    monkeypatch.setattr(op, "state_dir", lambda: tmp_path)
+    (tmp_path / "agents").mkdir()
+    rows = [
+        {"ts": "2026-12-14T10:00:00+05:30", "event": "FILL_BUY", "side": "CE", "strike": 25900, "entry": 100.0,
+         "stop": 80.0, "target": 140.0, "lots": 1, "entry_fut": 25950.0, "mgmt": {"stop_fut0": 25910.0}},
+        {"ts": "2026-12-14T10:10:00+05:30", "event": "STOP_MOVED", "stop_fut": 25930.0, "reason": "TRAIL"},
+        {"ts": "2026-12-14T10:20:00+05:30", "event": "STOP_MOVED", "stop_fut": 25960.0, "reason": "TRAIL"},
+        {"ts": "2026-12-14T10:30:00+05:30", "event": "FILL_SELL", "exit": 120.0, "pnl": 1300.0, "reason": "STOP"},
+    ]  # fmt: skip
+    (tmp_path / "agents" / "agents_journal.jsonl").write_text("\n".join(_json.dumps(r) for r in rows))
+    [t] = op.taken_trades("2026-12-14")
+    mv = t["stop_moves"]
+    assert [m["stop_fut"] for m in mv] == [25930.0, 25960.0]
+    # 20 premium over 40 futures points = 0.5/pt: 20 pts adverse → 90; 10 pts in profit → 105
+    assert [m["stop_premium"] for m in mv] == [90.0, 105.0]
+    assert all(m["estimated"] for m in mv)

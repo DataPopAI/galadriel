@@ -245,9 +245,11 @@ export function contractLabel(
 /** What the system would buy and why (owner 2026-12-06). */
 function SignalCard({
   s,
+  n,
   onClose,
 }: {
   s: Signal;
+  n: number;
   onClose: () => void;
 }): React.JSX.Element {
   const buy = s.side === "CE";
@@ -265,6 +267,7 @@ function SignalCard({
         ×
       </button>
       <b>
+        {n > 0 ? `Trade ${String(n)} · ` : ""}
         {s.kind === "TAKEN"
           ? `TAKEN (AI agent, ${s.mode ?? "PAPER"}) · `
           : "REPLAY TRADE · "}
@@ -296,6 +299,28 @@ function SignalCard({
               </td>
             </tr>
           ) : null}
+          {s.invalidation ? (
+            <tr>
+              <td>SL {n > 0 ? String(n) : ""}</td>
+              <td>
+                futures {s.invalidation.toFixed(1)} · premium{" "}
+                {rupees(s.stop_premium)} (at entry)
+              </td>
+            </tr>
+          ) : null}
+          <tr>
+            <td>Trailing SL {n > 0 ? String(n) : ""}</td>
+            <td>
+              {s.stop_moves && s.stop_moves.length > 0
+                ? s.stop_moves
+                    .map(
+                      (m, k) =>
+                        `${k > 0 ? `move ${String(k + 1)}: ` : ""}${(m.ts ?? "").slice(11, 19)} → futures ${m.stop_fut === null || m.stop_fut === undefined ? "—" : m.stop_fut.toFixed(1)}${m.stop_premium === null || m.stop_premium === undefined ? "" : ` (${m.estimated ? "≈" : ""}${rupees(m.stop_premium)})`}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
+                    )
+                    .join(" · ")
+                : "not moved"}
+            </td>
+          </tr>
           {s.time_stop_min ? (
             <tr>
               <td>Time stop</td>
@@ -904,6 +929,22 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     }
     return out;
   }, [eod.signals, barPos, tf]);
+  // trade numbers (owner 2026-12-14 11:39): the day's trades in entry order — Entry 1 / Exit 1 / SL 1 /
+  // Trailing SL 1 for the first trade of the day, 2 for the second …
+  const tradeNo = useMemo(() => {
+    const out = new Map<string, number>();
+    const per = new Map<string, number>();
+    const all = [...(eod.signals ?? [])].sort((a, b) =>
+      (a.entry_ts ?? a.ts).localeCompare(b.entry_ts ?? b.ts),
+    );
+    for (const sg of all) {
+      const d = sg.session ?? (sg.entry_ts ?? sg.ts).slice(0, 10);
+      const k = (per.get(d) ?? 0) + 1;
+      per.set(d, k);
+      out.set(`${sg.ts}|${sg.strategy ?? ""}`, k);
+    }
+    return out;
+  }, [eod.signals]);
   // session CVD: cumulative bar delta, reset at each session open
   const cvdLine = useMemo(() => {
     const out: (number | null)[] = [];
@@ -1645,6 +1686,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       e: 0,
                       x: 0,
                     };
+                    const no =
+                      tradeNo.get(`${sg.ts}|${sg.strategy ?? ""}`) ?? 0;
+                    const nTxt = no > 0 ? ` ${String(no)}` : "";
                     // the account's result: net of costs on the lots the risk code sizes (TAKEN: the book's)
                     const pnl = sg.pnl_net ?? sg.pnl ?? null;
                     const tag = (
@@ -1692,7 +1736,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                             buy
                               ? y(be.l) + 8 + 18 * sl.e
                               : y(be.h) - 24 - 18 * sl.e,
-                            `${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
+                            `Entry${nTxt} · ${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
                             buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
                           )
@@ -1704,7 +1748,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                             buy
                               ? y(bx.h) - 24 - 18 * sl.x
                               : y(bx.l) + 8 + 18 * sl.x,
-                            `EXIT ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${sg.exit_premium.toFixed(2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
+                            `Exit${nTxt} · ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${sg.exit_premium.toFixed(2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
                             `exit ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
                             buy ? y(bx.h) - 1 : y(bx.l) + 1,
                           )
@@ -1760,8 +1804,91 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       `out ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
                       "EXIT",
                     );
+                    // stepped stop line (owner 2026-12-14 11:39): the futures stop from the entry, stepping at
+                    // each trailing move, to the exit (or the last bar while the trade is open), with an "SL n"
+                    // tag at the original stop and a "Trailing SL n" tag at every move
+                    const pill = (
+                      key: string,
+                      i: number,
+                      price: number,
+                      label: string,
+                      cls: string,
+                    ): React.JSX.Element | null => {
+                      if (i < i0 || i >= i1) return null;
+                      const w = 8 + label.length * 6.2;
+                      return (
+                        <g
+                          key={key}
+                          className={`sig-tag ${cls}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setPicked(sg);
+                          }}
+                        >
+                          <rect
+                            x={x(i) + 3}
+                            y={y(price) - 8}
+                            width={w}
+                            height={16}
+                            rx={8}
+                          />
+                          <text
+                            x={x(i) + 3 + w / 2}
+                            y={y(price) + 4}
+                            textAnchor="middle"
+                          >
+                            {label}
+                          </text>
+                          <title>{`${label} · ${String(sg.strike ?? "")} ${sg.side} — click for details`}</title>
+                        </g>
+                      );
+                    };
+                    const stops: React.JSX.Element[] = [];
+                    if (
+                      ie !== undefined &&
+                      typeof sg.invalidation === "number"
+                    ) {
+                      const iEnd =
+                        ix ?? (sg.exit_ts ? undefined : bars.length - 1);
+                      const pts: [number, number][] = [[ie, sg.invalidation]];
+                      let lvl = sg.invalidation;
+                      (sg.stop_moves ?? []).forEach((m, k) => {
+                        if (typeof m.stop_fut !== "number" || !m.ts) return;
+                        const im = barAt(m.ts);
+                        if (im === undefined) return;
+                        pts.push([im, lvl], [im, m.stop_fut]);
+                        lvl = m.stop_fut;
+                        const t = pill(
+                          `tsl${String(k)}${sg.ts}`,
+                          im,
+                          m.stop_fut,
+                          `Trailing SL${nTxt}${k > 0 ? ` (${String(k + 1)})` : ""} ${m.stop_fut.toFixed(0)}`,
+                          "trail",
+                        );
+                        if (t) stops.push(t);
+                      });
+                      if (iEnd !== undefined) pts.push([iEnd, lvl]);
+                      stops.unshift(
+                        <polyline
+                          key={`sl${sg.ts}`}
+                          className="stop-step"
+                          points={pts
+                            .map(([i, p]) => `${String(x(i))},${String(y(p))}`)
+                            .join(" ")}
+                        />,
+                      );
+                      const t0 = pill(
+                        `sl0${sg.ts}`,
+                        ie,
+                        sg.invalidation,
+                        `SL${nTxt} ${sg.invalidation.toFixed(0)}`,
+                        "sl",
+                      );
+                      if (t0) stops.push(t0);
+                    }
                     return (
                       <g key={`trade${sg.ts}`}>
+                        {stops}
                         {link}
                         {bIn}
                         {bOut}
@@ -2028,6 +2155,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           {picked ? (
             <SignalCard
               s={picked}
+              n={tradeNo.get(`${picked.ts}|${picked.strategy ?? ""}`) ?? 0}
               onClose={() => {
                 setPicked(null);
               }}

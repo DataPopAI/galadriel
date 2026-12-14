@@ -155,6 +155,9 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
             lg = r.get("legacy") or {}
             open_["legacy_arm"] = {"pnl_net": lg.get("pnl"), "exits": lg.get("exits"),
                                    "last_exit_ts": lg.get("last_exit_ts")}  # fmt: skip
+        elif r.get("event") == "STOP_MOVED" and open_ is not None:
+            # owner 2026-12-14 11:39: every trailing-stop move is drawn (stepped stop line + "Trailing SL n" tags)
+            open_.setdefault("stop_moves", []).append(stop_move(open_, r))
         elif r.get("event") == "FILL_SELL_PART" and open_ is not None:
             # the runner's first-target half (owner 2026-12-07: every exit shows as it happens)
             open_.setdefault("legs", []).append({"ts": r.get("closed") or r.get("ts"), "lots": r.get("lots"),
@@ -175,6 +178,32 @@ def taken_trades(day: str) -> list[dict[str, Any]]:
                 open_.update(status=r.get("reason"), exit_ts=r.get("closed") or r.get("ts"),
                              exit_premium=r.get("exit"), pnl=r.get("pnl"))  # fmt: skip
             open_ = None
+    return out
+
+
+def stop_move(trade: Mapping[str, Any], r: Mapping[str, Any]) -> dict[str, Any]:
+    """One STOP_MOVED journal row as a chart point. A single-leg trade's stop is a Nifty-futures level; its premium
+    equivalent uses the same premium-per-futures-point the entry's own stop premium was set with (entry premium −
+    stop premium over entry futures − original futures stop), so it is an estimate and marked so. A two-leg
+    structure's stop is already a premium."""
+    out: dict[str, Any] = {"ts": r.get("ts"), "reason": r.get("reason"), "stop_fut": None, "stop_premium": None,
+                           "estimated": False}  # fmt: skip
+    if r.get("stop_fut") is None:
+        if r.get("stop") is not None:
+            out["stop_premium"] = round(float(r["stop"]), 2)
+        return out
+    sf = float(r["stop_fut"])
+    out["stop_fut"] = round(sf, 2)
+    try:
+        e, sp = float(trade["entry_premium"]), float(trade["stop_premium"])
+        ef, f0 = float(trade["fut"]), float(trade["invalidation"])
+    except (KeyError, TypeError, ValueError):
+        return out
+    if abs(ef - f0) < 1e-6:
+        return out
+    k = (e - sp) / abs(ef - f0)
+    adverse = (ef - sf) if trade.get("side") == "CE" else (sf - ef)
+    out.update(stop_premium=round(max(0.05, e - k * adverse), 2), estimated=True)
     return out
 
 

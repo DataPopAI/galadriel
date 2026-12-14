@@ -211,6 +211,14 @@ export interface Signal {
     readonly why: string;
     readonly ts?: string;
   }[];
+  /** Each trailing-stop move (owner 2026-12-14 11:39): the futures level and its estimated premium. */
+  readonly stop_moves?: readonly {
+    readonly ts?: string | null;
+    readonly stop_fut?: number | null;
+    readonly stop_premium?: number | null;
+    readonly estimated?: boolean;
+    readonly reason?: string | null;
+  }[];
   /** The same trade with every lot sold at the first target, for the exit comparison. */
   readonly fixed_arm?: {
     readonly status: string;

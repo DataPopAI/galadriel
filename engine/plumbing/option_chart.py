@@ -63,6 +63,10 @@ def _add(out: dict[str, dict[str, Any]], sym: str | None, role: str, item: Mappi
         "legs": [{"ts": lg.get("ts"), "lots": lg.get("lots"), "exit": _f(lg.get("exit_premium")), "why": lg.get("why")}
                  for lg in item.get("legs") or []],
         "status": item.get("status"), "pnl": item.get("pnl_net", item.get("pnl")), "lots": item.get("lots"),
+        "stop_moves": [{"ts": m.get("ts"), "stop": _f(m.get("stop_premium")), "stop_fut": _f(m.get("stop_fut")),
+                        "estimated": bool(m.get("estimated")), "reason": m.get("reason")}
+                       for m in item.get("stop_moves") or []],
+        "stop_fut": _f(item.get("invalidation")),
     })  # fmt: skip
 
 
