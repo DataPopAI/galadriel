@@ -64,7 +64,9 @@ __all__ = ["FAMILIES", "MRTIE", "fuse"]
 from agents.daytype import _ts
 from agents.mrtie_lifecycle import LifecycleTracker
 from agents.trend_evidence import KAPPA_START, chain_score, flow_score
+from agents.trend_nowcast import TrendNowcast, load_nowcast
 from agents.trend_read import TrendRead
+from engine.plumbing.paths import state_dir
 from engine.strat.dtme import bars_n, confirmed_swings
 
 FAMILIES = ("PRICE", "INDICATORS", "ORDER_FLOW", "OPTIONS", "STRATEGIES", "MEMORY")
@@ -165,6 +167,8 @@ class MRTIE:
         # published beside the day direction; the entry gate uses it when trend_gate is ACTIVE (agents/decision.py)
         self.trend_read = TrendRead(trend_params)
         self.trend_gate = trend_gate
+        # the anti-flicker trend nowcast (owner 2026-12-15 23:17; agents/trend_nowcast.py): RECORD — shown and logged
+        self.nowcast = TrendNowcast(load_nowcast(state_dir()))
         # the live evidence streams' earned weights (agents/trend_evidence.py), set by the orchestrator at session
         # start from the scored minutes; KAPPA_START until enough sessions are scored
         self.evidence_kappa: dict[str, dict[str, Any]] = {}
@@ -463,8 +467,24 @@ class MRTIE:
         }  # fmt: skip
         self.report["lifecycle"], self.report["lifecycle_events"] = self._lifecycle(now, view, fam, rel, lean_only, d)
         self.report["trend_read"] = self._trend_read(now, view, ctx)
+        self.report["trend_nowcast"] = self._nowcast(now, view, ctx)
         self.report["trend_gate"] = self.trend_gate
         return self.report
+
+    def _nowcast(self, now: dt.datetime, view: Mapping[str, Any], ctx: Mapping[str, Any] | None) -> dict[str, Any]:
+        """The anti-flicker trend nowcast on today's closed 1-minute bars (RECORD: it gates nothing)."""
+        b1 = []
+        for b in view.get("bars") or []:
+            t = _ts(b.get("t"))
+            vals = [_f(b.get(k)) for k in ("o", "h", "l", "c")]
+            if b.get("forming") or t is None or t.date() != now.date() or None in vals:
+                continue
+            o, h, lo, c = (float(x) for x in vals)  # type: ignore[arg-type]
+            b1.append({"t": t, "o": o, "h": h, "l": lo, "c": c, "v": _f(b.get("v")) or 0.0})
+        try:
+            return self.nowcast.update(ctx, b1)
+        except Exception as e:  # the nowcast never stops MRTIE
+            return {"status": "ERROR", "why": f"{type(e).__name__}: {e}"[:200]}
 
     def _trend_read(self, now: dt.datetime, view: Mapping[str, Any], ctx: Mapping[str, Any] | None) -> dict[str, Any]:
         """The trend read on the session's closed 1-minute bars (naive IST times), without its per-bar history."""

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TrendNowcastBlock, type TrendNowcastView } from "./TrendNowcastBlock";
 import type { Eod, KeyLevel } from "../eod/useEod";
 import type { DataStatus } from "../types";
 import { ModeSwitch } from "./ModeSwitch";
@@ -1649,6 +1650,11 @@ function TrendDimensions({ t }: { t: Obj }) {
         <TrendReadBlock
           tr={(t as { trend_read: TrendReadView }).trend_read}
           gate={(t as { trend_gate?: string }).trend_gate ?? "RECORD"}
+        />
+      ) : null}
+      {(t as { trend_nowcast?: TrendNowcastView }).trend_nowcast ? (
+        <TrendNowcastBlock
+          nc={(t as { trend_nowcast: TrendNowcastView }).trend_nowcast}
         />
       ) : null}
       {(t as { lifecycle?: Lifecycle }).lifecycle ? (
