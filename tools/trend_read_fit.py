@@ -43,7 +43,11 @@ from agents.trend_read import PARAMS, TrendRead, open_read, prior_features
 FLAT = dt.time(15, 15)
 PERIODS = {"DESIGN": ("2019-01-01", "2022-12-31"), "CONFIRM": ("2023-01-01", "2024-12-31"),
            "FINAL": ("2025-01-01", "2099-12-31")}  # fmt: skip
-GRID = {"HAZARD": (1 / 45, 1 / 75, 1 / 120), "DRIFT": (0.4, 0.6, 0.9)}
+GRID = {"HAZARD": (1 / 15, 1 / 30, 1 / 45, 1 / 75), "DRIFT": (0.4, 0.6, 0.9, 1.2)}
+# owner 2026-12-15 16:52: the call thresholds and the "stay in state" settings are searched too (DESIGN only). Each
+# row: P_EARLY (a trend is called), P_BALANCE (a balance is called), MIN_HOLD_MIN; exits sit 0.15 / 0.10 below.
+LABEL_GRID = [(pe, pb, mh) for pe in (0.45, 0.50, 0.55, 0.60, 0.65) for pb in (0.50, 0.60) for mh in (3, 5)]
+MIN_CALL_SHARE = 0.70  # a candidate must call a trend (not late) on ≥ 70 % of DESIGN sessions
 HIT_TOLERANCE = 0.02
 STEP_MIN = 5
 OPEN_TYPES = ("OPEN_DRIVE", "OPEN_TEST_DRIVE", "OPEN_REJECTION_REVERSE", "OPEN_AUCTION")
@@ -306,7 +310,28 @@ def fit(dsn: str) -> dict[str, Any]:
                 best = (b, {"HAZARD": hz, "DRIFT": dr})
     assert best is not None
     fitted.update(best[1])
-    return {"params": fitted, "design_grid": grid, "design_sessions": len(prior_rows)}
+    # the labels: on DESIGN, the earliest first call (not late) whose hit rate is no worse than the backbone's
+    # moderate call on the same sessions (− HIT_TOLERANCE) and which calls on ≥ MIN_CALL_SHARE of the days
+    base = evaluate(dsn, d0, d1, {**PARAMS, **fitted}, backbone=True)["first_call"]["backbone_moderate"]
+    labels = []
+    pick: tuple[tuple[float, float], dict[str, Any]] | None = None
+    for pe, pb, mh in LABEL_GRID:
+        lp = {"P_EARLY": pe, "P_EXIT": round(pe - 0.15, 2), "P_CONFIRM": round(max(pe + 0.15, 0.70), 2),
+              "P_BALANCE": pb, "P_BALANCE_EXIT": round(pb - 0.10, 2), "MIN_HOLD_MIN": mh}  # fmt: skip
+        fc = evaluate(dsn, d0, d1, {**PARAMS, **fitted, **lp}, backbone=False)["first_call"]["read_early_not_late"]
+        row = {**lp, **{k: fc.get(k) for k in ("share_of_days", "hit_rate", "minute_median", "done_median")}}
+        labels.append(row)
+        ok = (fc.get("share_of_days") or 0) >= MIN_CALL_SHARE and (fc.get("hit_rate") or 0) >= (
+            base.get("hit_rate") or 0
+        ) - HIT_TOLERANCE
+        if ok:
+            key = (float(fc.get("minute_median") or 1e9), -float(fc.get("hit_rate") or 0))
+            if pick is None or key < pick[0]:
+                pick = (key, lp)
+    if pick is not None:
+        fitted.update(pick[1])
+    return {"params": fitted, "design_grid": grid, "design_sessions": len(prior_rows), "label_grid": labels,
+            "design_backbone_moderate": base, "labels_chosen": None if pick is None else pick[1]}  # fmt: skip
 
 
 def main() -> int:

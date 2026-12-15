@@ -902,6 +902,7 @@ class LiveView:
                 self.sr_zones = self.lmap.zones()
                 self.key_lv = list(self.sr_zones)
                 self.trade_lv = self.lmap.active()
+                self._save_levels()
                 return
         except Exception:
             log.exception("level map failed; the confluence zones are used")
@@ -914,6 +915,25 @@ class LiveView:
             self.sr_zones = sr_zones_calc(kb, self.last_ob, self.last_ns, self.sr_struct)["zones"]
         except Exception:
             log.exception("S/R zones failed; previous kept")
+
+    def _save_levels(self) -> None:
+        """The session's live level map, kept per day (``levels_<date>.json`` beside live_view.json) so the chart of an
+        archived session shows the levels the system actually traded on, not a rebuild (owner 2026-12-15 16:52). Live
+        only (a replay never writes it); written when a level's id, state or the set shown changes."""
+        if self.simulate:
+            return
+        key = tuple((z["id"], z["state"], z["role"]) for z in self.sr_zones) + tuple(
+            (z["id"], z["state"]) for z in self.trade_lv
+        )
+        if key == getattr(self, "_levels_key", None):
+            return
+        self._levels_key = key
+        try:
+            body = {"date": self.day.isoformat(), "sr_zones": self.sr_zones, "key_levels": self.key_lv,
+                    "trade_levels": self.trade_lv, "level_map": self.lmap.summary()}  # fmt: skip
+            _write(body, live_view_path().with_name(f"levels_{self.day.isoformat()}.json"))
+        except Exception:
+            log.exception("level map not saved")
 
     # -- the view -----------------------------------------------------------------------------------
     def payload(

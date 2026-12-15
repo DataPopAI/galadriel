@@ -431,7 +431,21 @@ def finish_body(body: dict[str, Any]) -> None:
         except Exception:
             log.exception("key levels failed")
             body["key_levels"], body["fast_zones"] = [], []
-    if "sr_zones" not in body:  # an archived session: its level map rebuilt bar by bar (engine/ind/level_map.py)
+    if "sr_zones" not in body:  # an archived session: the levels the live system traded on, when kept
+        try:
+            from engine.plumbing.live_view import live_view_path  # noqa: PLC0415
+
+            day_s = str((body.get("session") or {}).get("date") or "")[:10]
+            kept = live_view_path().with_name(f"levels_{day_s}.json")
+            if day_s and kept.exists():
+                saved = json.loads(kept.read_text())
+                if saved.get("date") == day_s and saved.get("sr_zones"):
+                    body["sr_zones"] = saved["sr_zones"]
+                    body["key_levels"] = saved.get("key_levels") or saved["sr_zones"]
+                    body["level_map"] = saved.get("level_map")
+        except Exception:
+            log.exception("kept level map unreadable")
+    if "sr_zones" not in body:  # otherwise: its level map rebuilt bar by bar (engine/ind/level_map.py)
         try:
             from engine.ind.level_map import replay_map  # noqa: PLC0415
 
