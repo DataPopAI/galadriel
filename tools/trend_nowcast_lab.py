@@ -55,7 +55,7 @@ EVAL_LEG_MIN = 15
 START_MIN, END_MIN = 5, 330  # 09:20 … 14:45
 RIDGE = 1.0
 CLASSES = ("UP", "BALANCE", "DOWN")
-ENTER_GRID = (0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70)
+ENTER_GRID = (0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
 HOLD_GRID = (1, 3, 5)
 FEATURES = (
     "r5", "r15", "r30", "r60", "er10", "er30", "vw", "vwslope", "pos", "dhi", "dlo", "open_ret", "gap", "hhll",
@@ -178,9 +178,12 @@ def fit_logit(x: np.ndarray, y: np.ndarray, ridge: float = RIDGE, iters: int = 4
     lr, b1, b2 = 0.05, 0.9, 0.999
     reg = np.ones_like(w)
     reg[-1] = 0.0
+    # class-balanced weights: trends are ~14 % of minutes; unweighted, the model learns "always balance"
+    cw = len(y) / (k * np.maximum(yy.sum(0), 1.0))
+    sw = (yy * cw).sum(1, keepdims=True)
     for t in range(1, iters + 1):
         p = softmax(z @ w)
-        g = z.T @ (p - yy) / len(y) + ridge * reg * w / len(y)
+        g = z.T @ ((p - yy) * sw) / len(y) + ridge * reg * w / len(y)
         m = b1 * m + (1 - b1) * g
         s = b2 * s + (1 - b2) * g * g
         w -= lr * (m / (1 - b1**t)) / (np.sqrt(s / (1 - b2**t)) + 1e-8)
