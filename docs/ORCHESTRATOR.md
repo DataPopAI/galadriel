@@ -1459,3 +1459,35 @@ UP / DOWN / BALANCE are held ≥ 5 minutes unless another trend reaches 0.80; ex
 to UNCLEAR only after 3 consecutive weaker minutes. On 41 synthetic "down 35 minutes, then flat" sessions every
 committed label held ≥ 5 minutes and no label flickered minute by minute (one session showed one 2-minute UNCLEAR
 blip between two UP runs). The thresholds are refitted / checked by tools/trend_read_fit.py like the rest.
+
+## 37. The support / resistance level map (owner 2026-12-15 13:17 / 13:26)
+
+Owner: the S/R levels kept changing in the live market. Causes (research: claude/SR_LEVELS_REVIEW.md): the zones were
+rebuilt from scratch on every refresh from inputs that move by construction (today's high / low, developing profile,
+anchored VWAPs, the single highest-OI strike above / below the CURRENT spot), greedily re-clustered, re-ranked by live
+order flow and re-labelled by the last price.
+
+engine/ind/level_map.py replaces them as the ONE source of truth: the live view keeps a ``LevelMap`` per session and
+publishes ``sr_zones`` (the chart and the agents), ``key_levels`` (the same 3 + 3: facts, trade plans' room to the next
+level) and ``trade_levels`` (every live level within one mean daily range: the plans' "at a key level") from it, plus
+``level_map`` (live / retired counts and the options walls). An archived session's map is rebuilt bar by bar
+(gateway/app.py, ``replay_map``).
+
+* PRE tier, built once at the first bar and frozen: key_levels.candidates without any TODAY-developing source
+  (today high / low / POC / VAH / VAL / HVN, IB, anchored VWAPs), the previous day's floor pivots (never a level alone)
+  and round numbers (100s at weight 1, 500s at 1.5; a bare 100 is not a level alone), clustered once.
+* OPEN tier: the dominant call / put OI strike of the front expiry at the first chain (dominance ≥ 1.3× the median of
+  its ±2 neighbours; an adjacent strike with ≥ 70 % of its OI widens the band), at the basis of that moment.
+* EVENT tier, frozen at creation: opening range (09:30), IB (10:15), proven rejection swings (a 1-minute swing extreme
+  of ±5 bars followed by ≥ 1.5 ATR away), a migrated OI wall (a new leader for ≥ 15 minutes). An event inside an
+  existing band joins that level (score, sources) — never moves it; a repeated rejection there is a hold.
+* State per level: UNTESTED → TESTED (n) → HELD (left by ≥ 0.5 ATR on its side, or a failed break of ≥ 2 closes) /
+  BREAKING (a close beyond) → 10 consecutive closes beyond = acceptance: the role flips (FLIPPED, −0.5 score); a
+  third flip retires it. One hold per test, +0.5 score each up to +2.
+* OI walls: DEFENDED / ABANDONED from the wall strike's OI change while futures trade within 50 pts of it (+5 % /
+  −10 %); MIGRATED after 15 minutes of a new leader (the old wall's level −1.0 score).
+* Live order flow (sr_zones._orderflow: absorption on executed volume, replenishing rows, failed break, exhaustion)
+  is recorded as each test's confirmation; it no longer ranks levels.
+* Score stays on key_levels' scale (Σ weights) so ``WALL_MIN_SCORE`` and every reader keep their meaning; Strong ≥ 7,
+  Medium ≥ 4. All weights are research priors — plan step 6 (measure touch → reversal vs break against random
+  levels on the 8-year history, walls on the recorded chain) is still to do; multi-day carry of flipped levels too.

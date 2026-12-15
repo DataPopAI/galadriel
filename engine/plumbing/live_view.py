@@ -28,6 +28,7 @@ from typing import Any
 
 from engine.ind.desk import IndicatorsDesk
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
+from engine.ind.level_map import LevelMap
 from engine.ind.sr_zones import sr_zones as sr_zones_calc
 from engine.ob.desk import OrderbookDesk
 from engine.opt.buildup import futures_buildup
@@ -258,6 +259,9 @@ class LiveView:
         self.sr_struct_bar: int | None = None
         self.trade_lv: list[dict[str, Any]] = []
         self.fast_lv: list[dict[str, Any]] = []
+        # the session's frozen support / resistance map (engine/ind/level_map.py, owner 2026-12-15): ONE source
+        # of truth for the chart, the trade plans and the agents — levels with ids and states that never move
+        self.lmap = LevelMap()
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.derived = DerivedInputs(float(fut["tick"]))  # inputs no desk published (engine/strat/derived.py)
         self.next_eval: int | None = None
@@ -890,8 +894,19 @@ class LiveView:
             log.exception("key levels failed; previous kept")
             return
         try:
-            # confluence zones (engine/ind/sr_zones.py): structure re-clustered once per closed bar; live order
-            # flow only re-scores the cached structural zones (it never moves their prices)
+            # the frozen level map (engine/ind/level_map.py): new closed bars and the chain folded in; every reader
+            # gets its levels from it — the chart's zones, the plans' trade levels, the agents' key levels
+            closed = [b for b in bars if not b.get("forming") and b.get("c") is not None]
+            self.lmap.update(kb, closed, self.last_ob, self.last_ns or None, self._fut_price() or last)
+            if self.lmap.built:
+                self.sr_zones = self.lmap.zones()
+                self.key_lv = list(self.sr_zones)
+                self.trade_lv = self.lmap.active()
+                return
+        except Exception:
+            log.exception("level map failed; the confluence zones are used")
+        try:
+            # fallback only (no map yet): confluence zones (engine/ind/sr_zones.py)
             nb = len(bars) - 1
             if self.sr_struct_bar != nb or self.sr_struct is None:
                 self.sr_struct_bar = nb
@@ -1060,6 +1075,7 @@ class LiveView:
             "trade_levels": self.trade_lv,
             "fast_zones": self.fast_lv,
             "sr_zones": self.sr_zones,
+            "level_map": self.lmap.summary(),
             "fut_buildup": futures_buildup({t: v[3] for t, v in self.xc.items()}, self.xoi, self.last_ob.get("atr_1m")),
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),

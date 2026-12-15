@@ -163,6 +163,22 @@ export interface KeyLevel {
     events: readonly string[];
     state: string;
   };
+  /** The frozen level map (engine/ind/level_map.py): a level's id, tier and history. */
+  readonly id?: string;
+  readonly tier?: string;
+  readonly state?: string;
+  readonly tests?: number;
+  readonly holds?: number;
+  readonly flips?: number;
+  readonly created?: string;
+  readonly role_since?: string;
+  readonly events?: readonly string[];
+  readonly wall?: {
+    kind: string;
+    strike: number;
+    state: string;
+    since?: string;
+  } | null;
 }
 export interface Signal {
   readonly kind: "SIGNAL" | "TAKEN";
@@ -480,6 +496,19 @@ export interface Eod {
   readonly key_levels?: readonly KeyLevel[];
   /** The 3 supports + 3 resistances by weighted confluence (owner 2026-12-12): drawn in place of key_levels. */
   readonly sr_zones?: readonly KeyLevel[];
+  /** The level map's summary: live level count and the options walls (engine/ind/level_map.py). */
+  readonly level_map?: {
+    levels: number;
+    retired: number;
+    walls: readonly {
+      kind: string;
+      strike: number;
+      state: string;
+      since: string;
+      from?: number | null;
+      futures_price: number;
+    }[];
+  };
   /** Low-volume nodes near price (previous day, week composite, today): price tends to move fast through them. */
   readonly fast_zones?: readonly {
     low: number;

@@ -1508,7 +1508,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 const res = z.role === "RESISTANCE";
                 return (
                   <g
-                    key={`kl${String(z.price)}`}
+                    key={`kl${z.id ?? String(z.price)}`}
                     className={`sr ${res ? "res" : "sup"}`}
                   >
                     <rect
@@ -1544,7 +1544,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? ` +${String(z.sources.length - 3)} more`
                         : ""}
                     </text>
-                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)}${z.area_low !== undefined && (z.area_low < z.low || (z.area_high ?? z.high) > z.high) ? ` (area ${z.area_low.toFixed(0)}–${(z.area_high ?? z.high).toFixed(0)})` : ""} · score ${z.score.toFixed(1)} · ${z.sources.join(", ")}`}</title>
+                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)}${z.area_low !== undefined && (z.area_low < z.low || (z.area_high ?? z.high) > z.high) ? ` (area ${z.area_low.toFixed(0)}–${(z.area_high ?? z.high).toFixed(0)})` : ""} · score ${z.score.toFixed(1)}${z.state ? ` · ${z.state}, ${String(z.tests ?? 0)} tests, ${String(z.holds ?? 0)} held${z.created ? `, since ${z.created}` : ""}` : ""} · ${z.sources.join(", ")}${z.events && z.events.length > 0 ? ` · ${z.events.join("; ")}` : ""}`}</title>
                   </g>
                 );
               })}

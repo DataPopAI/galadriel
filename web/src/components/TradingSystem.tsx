@@ -363,16 +363,20 @@ function Zones({ zones }: { zones: readonly KeyLevel[] }): React.JSX.Element {
         <tr>
           <th>Zone</th>
           <th>Price</th>
+          <th>Band</th>
           <th>Strength</th>
           <th>Score</th>
-          <th>Live confirmation</th>
+          <th>State</th>
+          <th>Tests / held</th>
+          <th>OI wall</th>
+          <th>Last test</th>
           <th>Sources</th>
         </tr>
       </thead>
       <tbody>
         {sorted.map((z) => (
           <tr
-            key={`${z.role}${String(z.rank)}`}
+            key={z.id ?? `${z.role}${String(z.rank)}`}
             className={z.role === "RESISTANCE" ? "neg" : "pos"}
           >
             <td>
@@ -382,13 +386,29 @@ function Zones({ zones }: { zones: readonly KeyLevel[] }): React.JSX.Element {
             <td>
               {z.price.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
             </td>
+            <td className="muted">
+              {z.low.toFixed(0)}–{z.high.toFixed(0)}
+            </td>
             <td>{z.strength ?? "—"}</td>
             <td>{z.score.toFixed(2)}</td>
+            <td title={(z.events ?? []).join("\n")}>
+              {z.state ?? z.confirmation?.state ?? "—"}
+              {z.flips ? ` (flipped ${String(z.flips)}×)` : ""}
+            </td>
             <td>
-              {z.confirmation?.state ?? "—"}
+              {z.tests === undefined
+                ? "—"
+                : `${String(z.tests)} / ${String(z.holds ?? 0)}`}
+            </td>
+            <td>
+              {z.wall
+                ? `${z.wall.kind} ${String(z.wall.strike)} · ${z.wall.state}`
+                : "—"}
+            </td>
+            <td className="muted">
               {z.confirmation && z.confirmation.events.length > 0
-                ? ` · ${z.confirmation.events.join("; ")}`
-                : ""}
+                ? z.confirmation.events.join("; ")
+                : "—"}
             </td>
             <td className="muted">{z.sources.slice(0, 5).join(", ")}</td>
           </tr>
@@ -754,12 +774,27 @@ export function TradingSystemPanel({
         </Card>
       </div>
       <div className="card sys-card">
-        <h3>Support & resistance — 3 + 3 confluence zones</h3>
+        <h3>
+          Support & resistance — session level map (the 3 strongest a side near
+          price; prices frozen, roles flip only on acceptance)
+        </h3>
         {eod?.sr_zones && eod.sr_zones.length > 0 ? (
           <Zones zones={eod.sr_zones} />
         ) : (
           <div className="muted">no zones yet</div>
         )}
+        {eod?.level_map ? (
+          <div className="muted">
+            {String(eod.level_map.levels)} live levels
+            {eod.level_map.retired
+              ? `, ${String(eod.level_map.retired)} retired`
+              : ""}
+            {eod.level_map.walls.map(
+              (w) =>
+                ` · ${w.kind === "CE" ? "call" : "put"} wall ${String(w.strike)} (fut ${w.futures_price.toFixed(0)}) ${w.state} since ${w.since}${w.from ? `, migrated from ${String(w.from)}` : ""}`,
+            )}
+          </div>
+        ) : null}
       </div>
       <div className="card sys-card">
         <h3>

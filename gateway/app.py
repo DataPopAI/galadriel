@@ -431,13 +431,19 @@ def finish_body(body: dict[str, Any]) -> None:
         except Exception:
             log.exception("key levels failed")
             body["key_levels"], body["fast_zones"] = [], []
-    if "sr_zones" not in body:  # an archived session: its confluence zones from structure (no live order flow)
+    if "sr_zones" not in body:  # an archived session: its level map rebuilt bar by bar (engine/ind/level_map.py)
         try:
-            from engine.ind.sr_zones import sr_zones  # noqa: PLC0415
+            from engine.ind.level_map import replay_map  # noqa: PLC0415
 
-            body["sr_zones"] = sr_zones(body)["zones"]
+            lm = replay_map(body)
+            if lm.built:
+                body["sr_zones"] = lm.zones()
+                body["key_levels"] = list(body["sr_zones"])
+                body["level_map"] = lm.summary()
+            else:
+                body["sr_zones"] = []
         except Exception:
-            log.exception("S/R zones failed")
+            log.exception("level map failed")
             body["sr_zones"] = []
     ctx = body.pop("level_context", None) or {}
     body.setdefault("profile_week", ctx.get("week_profile") or [])

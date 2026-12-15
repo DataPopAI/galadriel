@@ -206,11 +206,13 @@ def _indicators(v: Mapping[str, Any]) -> dict[str, Any]:
     il = v.get("ind_live") or {}
     bars = list(v.get("bars") or [])
     last = _f((v.get("live") or {}).get("price"))
-    # one key support / resistance list (engine/ind/key_levels.py): previous-day / weekly-composite / today's
-    # profile, PDH/PDL/PDC, previous week / month, IB, untouched swing extremes, anchored VWAPs, order blocks,
-    # OI walls — merged and scored; ≤ 3 a side. Low-volume nodes are where price moves fast, not levels.
+    # one key support / resistance list: the session's frozen level map (engine/ind/level_map.py, 2026-12-15) —
+    # ≤ 3 a side, each with an id, a state (UNTESTED / TESTED / HELD / BREAKING / FLIPPED), its tests and holds;
+    # the role changes only on acceptance. Low-volume nodes are where price moves fast, not levels.
     kl = [{"price": z.get("price"), "low": z.get("low"), "high": z.get("high"), "role": z.get("role"),
            "rank": z.get("rank"), "score": z.get("score"), "sources": list(z.get("sources") or [])[:5],
+           "id": z.get("id"), "state": z.get("state"), "tests": z.get("tests"), "holds": z.get("holds"),
+           "flips": z.get("flips"), "wall": z.get("wall"),
            "dist": None if last is None else round(float(z["price"]) - last, 1)}
           for z in v.get("key_levels") or []]  # fmt: skip
     return {
