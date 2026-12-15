@@ -41,6 +41,11 @@ class Settings:
     # material change) and an entry is decided at once on their latest valid reports; no model call sits between a
     # trigger and the order any more (the 14 Dec entry cycle took 20–36 s, so flow triggers had expired and 7 of 19
     # decisions had to be re-priced). The Strategies agent advises asynchronously.
+    # the fast trend read (owner 2026-12-15 10:56; agents/trend_read.py, claude/TREND_DETECTION_REVIEW.md): RECORD =
+    # computed, published and logged beside MRTIE's day direction, the entry gate unchanged; ACTIVE = the entry gate's
+    # overall market direction comes from the trend read (its probability, conviction and late flag). ACTIVE only after
+    # tools/trend_read_fit.py shows it earlier AND as accurate as the current read on 2023–2024 and 2025–2026.
+    trend_gate: str = "RECORD"
     entry_cycle_min_gap_sec: float = 5.0  # entry decisions (code only now) at most this often
     report_ttl_sec: float = 90.0  # a specialist report is usable this long (agents/protocol.py)
     strategies_min_gap_sec: float = 120.0  # the Strategies agent (Opus) advises at most this often, asynchronously

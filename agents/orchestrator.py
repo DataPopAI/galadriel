@@ -80,6 +80,7 @@ from agents.trace import Tracer, report_status, view_inputs
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
 from agents.trend_lifecycle import TrendLifecycle
+from agents.trend_read import load_params as load_trend_params
 from engine.opt.buildup import chain_buildup
 from engine.opt.gamma_regime import GammaCalibration
 from engine.plumbing.opportunities import read_signals, taken_trades
@@ -201,7 +202,8 @@ class Orchestrator:
         self.lifecycle_eng = TrendLifecycle()
         self.lifecycle: dict[str, Any] = {}
         # MRTIE: the unified market-state report from all desks (agents/mrtie.py; owner 2026-12-12 17:36)
-        self.mrtie = MRTIE()
+        # + the fast trend read with its fitted parameters (state/learned/trend_read.json; defaults in tests / replays)
+        self.mrtie = MRTIE(load_trend_params(state_dir() if store is not None else None), s.trend_gate)
         # the trend lifecycle's append-only event file (rebuilt from it after a restart); None in tests / replays
         self.lifecycle_dir = state_dir() / "agents" / "mrtie_lifecycle" if store is not None else None
         self.market_state: dict[str, Any] = {}
@@ -1285,7 +1287,7 @@ class Orchestrator:
             "event_window": bool(_event_near(dict(getattr(self.cfg.opt, "EVENT_CALENDAR", None) or {}), now)),
         }
         self.market_state = self.mrtie.update(now, view, self.reports, plans, self.lifecycle, self.direction,
-                                              risk=risk_ctx)  # fmt: skip
+                                              risk=risk_ctx, ctx=self.orb_ctx)  # fmt: skip
         self._persist_lifecycle(now, self.market_state.pop("lifecycle_events", None) or [])
         self.regime = self.regime_clf.update(self.orb_ctx, b1, b5, vw, self.direction, self.trend, now,
                                              float(iv) if iv is not None else None,

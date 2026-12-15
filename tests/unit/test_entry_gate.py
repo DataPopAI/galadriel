@@ -195,3 +195,58 @@ def test_orb_exemption_keeps_its_desk_check_and_block_and_covers_no_other_plan()
     assert entry_gate(blocked, overall_direction(market("NEUTRAL", NOW), "BULLISH", NOW), NOW, LONG3)
     other = {**PLAN, "strategy": "trend_day_momentum", "family": "price", "side": "CE"}
     assert "MARKET_NEUTRAL" in entry_gate(other, overall_direction(market("NEUTRAL", NOW), "BULLISH", NOW), NOW, LONG3)
+
+
+# -- the fast trend read as the gate (owner 2026-12-15 10:56; agents/trend_read.py) ---------------------------------
+def active(read: dict[str, Any], mrtie: str = "NEUTRAL", phase: str | None = None) -> dict[str, Any]:
+    m = market(mrtie, NOW)
+    if phase:
+        m["lifecycle"]["current_lifecycle_phase"] = phase
+    return {
+        **m,
+        "trend_gate": "ACTIVE",
+        "trend_read": {
+            "status": "OK",
+            "p_up": 0.7,
+            "p_balance": 0.2,
+            "p_down": 0.1,
+            "conviction": "EARLY",
+            "late": False,
+            "move": {},
+            **read,
+        },
+    }
+
+
+def test_active_gate_trades_the_early_read_while_mrtie_is_still_neutral() -> None:
+    md = overall_direction(active({"direction": "UP"}), "NEUTRAL", NOW)
+    assert (md["status"], md["direction"]) == ("OK", "BULLISH")  # MRTIE NEUTRAL, desks NEUTRAL: the read decides
+    # the lifecycle's slow phases no longer block; the read's side does
+    md = overall_direction(active({"direction": "UP"}, phase="BULLISH_TRANSITION"), "NEUTRAL", NOW)
+    assert entry_gate({**PLAN, "side": "CE"}, md, NOW, LONG3) == []
+    assert "AGAINST_TREND_READ" in entry_gate({**PLAN, "side": "PE"}, md, NOW, LONG3)
+    # exhaustion still blocks
+    md = overall_direction(active({"direction": "UP"}, phase="BULLISH_EXHAUSTION"), "NEUTRAL", NOW)
+    assert "LIFECYCLE_EXHAUSTED_LATE_ENTRY" in entry_gate({**PLAN, "side": "CE"}, md, NOW, LONG3)
+
+
+@pytest.mark.parametrize(("read", "bias", "code"), [
+    ({"direction": "BALANCE"}, "BULLISH", "MARKET_NEUTRAL"),
+    ({"direction": "UNCLEAR"}, "BULLISH", "MARKET_DIRECTION_UNCONFIRMED"),
+    ({"direction": "UP", "late": True, "move": {"extension_atr": 1.2, "legs": 4, "age_min": 160}}, "BULLISH",
+     "MARKET_TREND_LATE"),
+    ({"direction": "UP"}, "BEARISH", "MARKET_DIRECTION_CONTRADICTED"),
+    ({"status": "NO_DATA", "direction": None}, "BULLISH", "MARKET_DIRECTION_UNAVAILABLE"),
+])  # fmt: skip
+def test_active_gate_refusals(read: dict[str, Any], bias: str, code: str) -> None:
+    md = overall_direction(active(read, "BULLISH"), bias, NOW)
+    assert md["status"] != "OK"
+    assert md["code"] == code
+
+
+def test_record_mode_keeps_the_current_gate_and_logs_the_read() -> None:
+    m = {**market("NEUTRAL", NOW), "trend_gate": "RECORD",
+         "trend_read": {"status": "OK", "direction": "UP", "p_up": 0.8}}  # fmt: skip
+    md = overall_direction(m, "BULLISH", NOW)
+    assert md["code"] == "MARKET_NEUTRAL"  # unchanged behaviour
+    assert md["trend_read"]["direction"] == "UP"  # recorded beside it

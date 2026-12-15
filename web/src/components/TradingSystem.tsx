@@ -1343,6 +1343,65 @@ function smcEv(
 }
 
 /** MRTIE's trend lifecycle (owner 2026-12-14 16:57): how the trend got here, the phase now, and what changed. */
+interface TrendReadView {
+  status?: string;
+  why?: string | string[];
+  direction?: string;
+  conviction?: string | null;
+  p_up?: number;
+  p_balance?: number;
+  p_down?: number;
+  late?: boolean;
+  fading?: boolean;
+  move?: {
+    origin_px?: number;
+    origin_t?: string;
+    age_min?: number;
+    extension_atr?: number;
+    legs?: number;
+  };
+}
+
+/** The fast trend read (agents/trend_read.py, owner 2026-12-15): P(up / balance / down) every minute. */
+function TrendReadBlock({ tr, gate }: { tr: TrendReadView; gate: string }) {
+  if (tr.status !== "OK") {
+    return (
+      <div className="td-lifecycle small muted">
+        TREND READ — {tr.status ?? "—"}
+        {typeof tr.why === "string" ? `: ${tr.why}` : ""}
+      </div>
+    );
+  }
+  const tone =
+    tr.direction === "UP" ? "pos" : tr.direction === "DOWN" ? "neg" : "muted";
+  const pct = (x?: number) =>
+    x === undefined ? "—" : `${String(Math.round(x * 100))}%`;
+  const mv = tr.move ?? {};
+  return (
+    <div className="td-lifecycle">
+      <div className="muted small">
+        TREND READ (fast, probabilistic){" "}
+        {gate === "ACTIVE"
+          ? "— decides the market direction"
+          : "— recorded beside MRTIE, not yet deciding"}
+      </div>
+      <div>
+        <b className={tone}>{tr.direction ?? "—"}</b>
+        {tr.conviction ? ` ${tr.conviction.toLowerCase()}` : ""} · up{" "}
+        {pct(tr.p_up)} · balance {pct(tr.p_balance)} · down {pct(tr.p_down)}
+        {tr.late ? <b className="neg"> · LATE</b> : null}
+        {tr.fading ? <span className="muted"> · fading</span> : null}
+      </div>
+      {mv.origin_px !== undefined ? (
+        <div className="small muted">
+          Move from {s(mv.origin_px)} at {(mv.origin_t ?? "").slice(11, 16)}:{" "}
+          {s(mv.extension_atr)} ATR · {s(mv.legs)} legs · {s(mv.age_min)} min
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function LifecycleBlock({ lc }: { lc: Lifecycle }) {
   const ph = lc.current_lifecycle_phase ?? "—";
   const tone = ph.startsWith("BULLISH")
@@ -1512,6 +1571,12 @@ function TrendDimensions({ t }: { t: Obj }) {
           </span>
         ) : null}
       </div>
+      {(t as { trend_read?: TrendReadView }).trend_read ? (
+        <TrendReadBlock
+          tr={(t as { trend_read: TrendReadView }).trend_read}
+          gate={(t as { trend_gate?: string }).trend_gate ?? "RECORD"}
+        />
+      ) : null}
       {(t as { lifecycle?: Lifecycle }).lifecycle ? (
         <LifecycleBlock lc={(t as { lifecycle: Lifecycle }).lifecycle} />
       ) : null}

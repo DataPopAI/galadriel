@@ -192,12 +192,17 @@ def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datet
     mr = {"direction": day.get("direction"), "strength": day.get("strength"), "health": day.get("health"),
           "confirmed": day.get("confirmed"), "score": day.get("score"), "ts": (market or {}).get("ts"),
           "age_sec": age}  # fmt: skip
+    tr = (market or {}).get("trend_read") or {}
+    gate = str((market or {}).get("trend_gate") or "RECORD")
     out: dict[str, Any] = {"direction": "NEUTRAL", "status": "OK", "code": None, "mrtie": mr, "bias": bias,
-                           "lifecycle": (market or {}).get("lifecycle")}  # fmt: skip
+                           "lifecycle": (market or {}).get("lifecycle"), "trend_gate": gate,
+                           "trend_read": {k: tr.get(k) for k in TREND_READ_KEYS}}  # fmt: skip
 
     def no(status: str, code: str, why: str) -> dict[str, Any]:
         return {**out, "status": status, "code": code, "why": why}
 
+    if gate == "ACTIVE":
+        return _trend_read_direction(out, tr, age, bias, no)
     if not day:
         return no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", "no MRTIE market state")
     if age is None or age > MARKET_STATE_MAX_AGE_SEC or age < -5:
@@ -216,6 +221,40 @@ def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datet
     if bias != d:
         return no("CONTRADICTED", "MARKET_DIRECTION_CONTRADICTED", f"MRTIE {d} vs specialists' bias {bias}")
     return {**out, "direction": d, "why": f"MRTIE {d} {day.get('strength')} confirmed, specialists {bias}"}
+
+
+ACTIVE_LIFECYCLE_SKIP = ("LIFECYCLE_UNDETERMINED", "LIFECYCLE_SIDEWAYS", "LIFECYCLE_TRANSITION_UNCONFIRMED",
+                         "LIFECYCLE_AGAINST_DIRECTION", "LIFECYCLE_UNAVAILABLE")  # fmt: skip
+TREND_READ_KEYS = ("status", "direction", "conviction", "p_up", "p_balance", "p_down", "late", "fading", "move")
+
+
+def _trend_read_direction(out: dict[str, Any], tr: Mapping[str, Any], age: float | None, bias: str,
+                          no: Any) -> dict[str, Any]:  # fmt: skip
+    """ACTIVE trend gate (owner 2026-12-15 10:56; agents/trend_read.py): the overall direction is the trend read's —
+    UP / DOWN at P ≥ P_EARLY; BALANCE / UNCLEAR → no new entry; LATE → no new with-trend entry; the specialists' bias
+    may only veto (opposite), its NEUTRAL no longer blocks (the read replaces the slow consensus)."""
+    if age is None or age > MARKET_STATE_MAX_AGE_SEC or age < -5:
+        return dict(
+            no("STALE", "MARKET_DIRECTION_STALE", f"market state {age} s old (> {MARKET_STATE_MAX_AGE_SEC:g} s)")
+        )
+    if tr.get("status") != "OK":
+        return dict(
+            no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", f"trend read {tr.get('status')}: {tr.get('why')}")
+        )
+    d = {"UP": "BULLISH", "DOWN": "BEARISH"}.get(str(tr.get("direction")))
+    p = f"P(up) {tr.get('p_up')} · P(balance) {tr.get('p_balance')} · P(down) {tr.get('p_down')}"
+    if tr.get("direction") == "BALANCE":
+        return dict(no("NEUTRAL", "MARKET_NEUTRAL", f"trend read BALANCE ({p})"))
+    if d is None:
+        return dict(no("UNCONFIRMED", "MARKET_DIRECTION_UNCONFIRMED", f"trend read UNCLEAR ({p})"))
+    if tr.get("late"):
+        mv = tr.get("move") or {}
+        why = f"trend read {d} but the move is late: {mv.get('extension_atr')} ATR, {mv.get('legs')} legs, " \
+            f"{mv.get('age_min')} min"  # fmt: skip
+        return dict(no("LATE", "MARKET_TREND_LATE", why))
+    if bias in ("BULLISH", "BEARISH") and bias != d:
+        return dict(no("CONTRADICTED", "MARKET_DIRECTION_CONTRADICTED", f"trend read {d} vs specialists' bias {bias}"))
+    return {**out, "direction": d, "why": f"trend read {d} {tr.get('conviction')} ({p})"}
 
 
 def independent_support(side: str, plan: Mapping[str, Any], reports: Mapping[str, Mapping[str, Any]],
@@ -253,6 +292,15 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
         # the trend lifecycle (MRTIE, owner 2026-12-14 16:57): the phase decides WHETHER a side may be entered; it
         # never generates an entry. Weakening / mature / 15-minute context against → two independent desks
         lc_code, stricter = lifecycle_eligibility(md.get("lifecycle"), str(plan["side"]))
+        if md.get("trend_gate") == "ACTIVE":
+            # the trend read replaces the slow lifecycle phases (undetermined / sideways / transition / against the
+            # lifecycle's older direction); a failed breakout, a developing reversal and exhaustion still block, and
+            # the entry must be on the read's side
+            if lc_code in ACTIVE_LIFECYCLE_SKIP:
+                lc_code = None
+            want = "BULLISH" if plan["side"] == "CE" else "BEARISH"
+            if md.get("status") == "OK" and md.get("direction") != want:
+                codes.append("AGAINST_TREND_READ")
         if lc_code:
             codes.append(lc_code)
     if reports is not None and plan.get("side") in ("CE", "PE") and not orb:

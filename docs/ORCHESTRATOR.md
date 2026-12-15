@@ -1401,3 +1401,38 @@ late, mid-range or on stale signals.
   still enforces.
 Tests: `tests/unit/test_fast_decisions.py` (the decision does not wait for a 5-s Strategies answer; valid reports are
 reused; a stale answer is not used); 1,269 pass.
+
+## 36. Strategy tester, ORB own gate, and the fast trend read (owner 2026-12-15)
+
+**ORB (07:09).** The ORB keeps its own tested direction check (agents/orb.py, direction ≥ ±0.25): it is exempt from
+the MRTIE market-direction gate, the lifecycle eligibility and the independent-desk rule, at decision and at
+approval; its blocked state, desk check, statistical veto and risk approval are unchanged. Deployed 208e2b1.
+
+**Strategy tester (07:46).** Per-strategy paper ledgers (agents/strategy_ledgers.py), the options view scored as a
+direction call every minute (agents/options_score.py), the edge lab (tools/edge_lab.py, nightly 16:30–08:30 at idle
+priority), the keep / eliminate rules and 0–10 meter (agents/strategy_rating.py, docs/STRATEGY_TESTER.md), the
+Strategy tester tab. Paper trading until the 2027-04-15 review. Deployed d322b2e (migration 0029).
+
+**Trend read (10:40 / 10:56: "the trading system identifies trend very late … implement the proposed fix").**
+Diagnosis and plan: claude/TREND_DETECTION_REVIEW.md. agents/trend_read.py (owned by MRTIE, published as
+``market_state.trend_read``):
+1. day prior at the first bar (the futures open = the F&O pre-open auction price since 8 Dec 2025): open location
+   against yesterday's value area / range, gap, previous close location, 5-/20-day trend, value migration →
+   P(UP / BALANCE / DOWN);
+2. opening read: Dalton open type at 15 and 30 minutes, initial-balance class at 60, high relative opening volume —
+   each applied once as a likelihood ratio;
+3. a three-state sticky HMM {UP, BALANCE, DOWN} on every closed 1-minute bar (forward algorithm = Bayesian online
+   change-point detection with three drift levels; Student-t emissions on an EWMA volatility scale, so one big bar
+   does not flip it);
+4. the move measured from its own origin (the extreme since the opposite phase began): extension, anchored VWAP,
+   persistence, efficiency — not from 09:15;
+5. BOS / CHoCH on 3-minute bars inside the move;
+6. trend age: extension ≥ 1 ATR, ≥ 3 legs or ≥ 150 min → LATE (no new with-trend entry).
+Gate: ``Settings.trend_gate`` RECORD (default; the read is computed, shown on the dashboard and logged in every
+decision's ``market_direction_detail``, the gate unchanged) or ACTIVE (agents/decision.py ``_trend_read_direction``:
+UP / DOWN at P ≥ 0.65 trade, BALANCE / UNCLEAR / LATE refuse; the slow lifecycle phases no longer block, a failed
+breakout / developing reversal / exhaustion still do; an entry must be on the read's side). Calibration and the
+proof before ACTIVE: tools/trend_read_fit.py (fit on 2019–2022 only; CONFIRM 2023–2024 and FINAL 2025–today must
+show an earlier first call with a hit rate no worse than the current backbone's − 0.02; --write refuses otherwise).
+Step 0 (the current lag): tools/trend_lag_probe.py. Tests: tests/unit/test_trend_read.py, test_trend_read_fit.py,
+test_entry_gate.py (ACTIVE / RECORD).
