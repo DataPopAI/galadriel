@@ -27,11 +27,11 @@ def test_truth_labels_the_morning_down_leg_and_balance_after() -> None:
     bars = _day()
     lab = truth([float(b["c"]) for b in bars], atr=200.0)
     assert sum(1 for x in lab[0:25] if x == -1) >= 22
-    assert sum(1 for x in lab[60:] if x == 0) / len(lab[60:]) > 0.7
+    assert sum(1 for x in lab[80:] if x == 0) / len(lab[80:]) > 0.7
     s, e, d = legs(lab)[0]
     assert d == -1
     assert s <= 5
-    assert 15 <= e <= 40
+    assert 15 <= e <= 75
 
 
 def test_features_use_only_the_past() -> None:

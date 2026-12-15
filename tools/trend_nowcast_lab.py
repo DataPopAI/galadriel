@@ -7,9 +7,10 @@ a FORECAST of the rest of the day, which no detector beats by much (52–55 %, s
 IDENTIFY the trend in progress the way the chart shows it ("09:15–09:50 down, then balance"), fast. That is measured
 here directly, against a hindsight segmentation of each day, and a model is TRAINED for it.
 
-Truth (hindsight, uses the rest of the day — it is the answer key, never an input): trend scanning — minute t is
-UP / DOWN when price then moves efficiently (net / path ≥ ``SCAN_ER``) by ≥ ``SCAN_MOVE_ATR`` × daily ATR over some
-window of ``SCAN_L`` minutes from t; every other minute is BALANCE.
+Truth (hindsight, uses the whole day — it is the answer key, never an input): trend scanning — every window of
+``SCAN_L`` minutes in which price moved efficiently (net / path ≥ ``SCAN_ER``) by ≥ ``SCAN_MOVE_ATR`` × daily ATR is
+a trend segment; minutes inside one are UP / DOWN (the whole leg), all others BALANCE. (Run 1–2 of 2026-12-15 labelled
+only a segment's FIRST minute — a forecast of the next 20–45 minutes, which past data cannot make; superseded.)
 
 Model: multinomial logistic regression (ridge, numpy) on past-only features at every minute — returns over 5 / 15 /
 30 / 60 min, efficiency ratios, VWAP distance and slope, position in the day's range, new highs vs lows, bulk-volume
@@ -50,7 +51,7 @@ from tools.trend_read_fit import PERIODS, sessions
 
 SCAN_L = (20, 30, 45)
 SCAN_MOVE_ATR = 0.12
-SCAN_ER = 0.40
+SCAN_ER = 0.50
 EVAL_LEG_MIN = 15
 START_MIN, END_MIN = 5, 330  # 09:20 … 14:45
 RIDGE = 1.0
@@ -65,27 +66,28 @@ FEATURES = (
 
 # -- truth ------------------------------------------------------------------------------------------------------
 def truth(closes: Sequence[float], atr: float) -> list[int]:
-    """+1 / 0 / −1 per minute (hindsight, forward-looking "trend scanning", López de Prado 2020): minute t is UP / DOWN
-    when, over some window [t, t + L] (L in ``SCAN_L``), price moved ≥ ``SCAN_MOVE_ATR`` × daily ATR its way with an
-    efficiency (net move / path) ≥ ``SCAN_ER`` — the best such window decides; otherwise BALANCE. A trend is labelled
-    from the minute it begins to the minute it stops making efficient progress, as a chart reader marks it."""
+    """+1 / 0 / −1 per minute (hindsight; trend scanning, López de Prado 2020): every window [s, s + L] (L in
+    ``SCAN_L``) in which price moved ≥ ``SCAN_MOVE_ATR`` × daily ATR with an efficiency (net move / path) ≥ ``SCAN_ER``
+    is a trend segment, and every minute inside one is labelled its way (minutes inside both an up and a down segment
+    are BALANCE) — the whole leg, from its start to its end, as a chart reader marks it. Real time can only recognise a
+    leg after part of it has happened; the detection delay measures exactly that."""
     n = len(closes)
     c = np.asarray(closes, dtype=float)
     path = np.concatenate([[0.0], np.cumsum(np.abs(np.diff(c)))])
-    lab = [0] * n
-    for t in range(n):
-        best, sign = 0.0, 0
-        for win in SCAN_L:
-            e = min(n - 1, t + win)
-            if e - t < min(SCAN_L):
-                continue
-            mv = c[e] - c[t]
-            pth = path[e] - path[t]
-            er = abs(mv) / pth if pth > 0 else 0.0
-            if abs(mv) >= SCAN_MOVE_ATR * atr and er >= SCAN_ER and er > best:
-                best, sign = er, (1 if mv > 0 else -1)
-        lab[t] = sign
-    return lab
+    up = np.zeros(n, dtype=bool)
+    dn = np.zeros(n, dtype=bool)
+    for win in SCAN_L:
+        for s0 in range(0, n - win):
+            e = s0 + win
+            mv = c[e] - c[s0]
+            pth = path[e] - path[s0]
+            if abs(mv) >= SCAN_MOVE_ATR * atr and pth > 0 and abs(mv) / pth >= SCAN_ER:
+                seg = c[s0 : e + 1]
+                # trimmed to the move itself: from the window's low to its high (up), or high to low (down)
+                hi = int(np.argmax(seg)) if mv > 0 else int(np.argmin(seg))
+                lo = int(np.argmin(seg[: hi + 1])) if mv > 0 else int(np.argmax(seg[: hi + 1]))
+                (up if mv > 0 else dn)[s0 + lo + 1 : s0 + hi + 1] = True
+    return [1 if u and not d else -1 if d and not u else 0 for u, d in zip(up, dn, strict=True)]
 
 
 def legs(lab: Sequence[int]) -> list[tuple[int, int, int]]:
