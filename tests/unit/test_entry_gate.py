@@ -169,3 +169,29 @@ def test_every_exit_reason_is_classified_and_unknown_is_unexplained() -> None:
     assert exit_class("BREAKEVEN_STOP").startswith("HARD_STOP_LOSS")
     assert exit_class("HARD_FLAT").startswith("RISK_LIMIT")
     assert exit_class("SOMETHING_NEW") == "UNEXPLAINED"
+
+
+# -- the ORB keeps its own tested direction check (owner 2026-12-15 07:09) -----------------------------------
+ORB_PLAN = {**PLAN, "strategy": "orb_15m_confirmed", "family": "price", "side": "CE"}
+
+
+@pytest.mark.parametrize("mkt", [market("NEUTRAL", NOW), None])
+def test_orb_trades_on_its_own_gate_before_mrtie_has_a_direction(mkt: Any) -> None:
+    d = decide(SNAP, LONG3, {"setup_valid": False}, [ORB_PLAN], MarketBias("BULLISH"), NOW, market=mkt)
+    assert d["decision"] == "LONG", d["reasoning"]
+    assert str(d["stages"]["1b_direction"]).startswith("ORB_OWN_GATE")
+    assert entry_gate(ORB_PLAN, overall_direction(mkt, "BULLISH", NOW), NOW, LONG3) == []
+
+
+def test_orb_exemption_keeps_its_desk_check_and_block_and_covers_no_other_plan() -> None:
+    short3 = {a: rep(a, "SHORT", 70) for a in ("orderbook", "options", "indicators")}
+    d = decide(SNAP, short3, {"setup_valid": False}, [ORB_PLAN], MarketBias("BULLISH"), NOW,
+               market=market("NEUTRAL", NOW))  # fmt: skip
+    assert d["decision"] == "NO_TRADE"  # desks strongly against: the ORB's own specialist check refuses
+    blocked = {**ORB_PLAN, "blocked": "FAKEOUT"}
+    d = decide(SNAP, LONG3, {"setup_valid": False}, [blocked], MarketBias("BULLISH"), NOW,
+               market=market("NEUTRAL", NOW))  # fmt: skip
+    assert (d["decision"], d["reason_code"]) == ("NO_TRADE", "MARKET_NEUTRAL")
+    assert entry_gate(blocked, overall_direction(market("NEUTRAL", NOW), "BULLISH", NOW), NOW, LONG3)
+    other = {**PLAN, "strategy": "trend_day_momentum", "family": "price", "side": "CE"}
+    assert "MARKET_NEUTRAL" in entry_gate(other, overall_direction(market("NEUTRAL", NOW), "BULLISH", NOW), NOW, LONG3)

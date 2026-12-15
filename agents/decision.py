@@ -237,7 +237,8 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
                reports: Mapping[str, Mapping[str, Any]] | None = None) -> list[str]:  # fmt: skip
     """The mandatory entry gate (module docstring): [] = pass, else the reason codes (first = the main one)."""
     codes: list[str] = []
-    if md.get("status") != "OK":
+    orb = plan is not None and plan.get("strategy") == ORB_ID  # its own tested gate (owner 2026-12-15 07:09)
+    if md.get("status") != "OK" and not orb:
         codes.append(str(md.get("code") or "MARKET_DIRECTION_UNAVAILABLE"))
     if plan is None:
         return [*codes, "NO_PLAN"]
@@ -248,13 +249,13 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
         if age is None or age > TRIGGER_MAX_AGE_SEC:
             codes.append("STRATEGY_TRIGGER_EXPIRED")
     stricter = False
-    if plan.get("side") in ("CE", "PE"):
+    if plan.get("side") in ("CE", "PE") and not orb:
         # the trend lifecycle (MRTIE, owner 2026-12-14 16:57): the phase decides WHETHER a side may be entered; it
         # never generates an entry. Weakening / mature / 15-minute context against → two independent desks
         lc_code, stricter = lifecycle_eligibility(md.get("lifecycle"), str(plan["side"]))
         if lc_code:
             codes.append(lc_code)
-    if reports is not None and plan.get("side") in ("CE", "PE"):
+    if reports is not None and plan.get("side") in ("CE", "PE") and not orb:
         ind, _ = independent_support(str(plan["side"]), plan, reports)
         if not ind:
             codes.append("NO_INDEPENDENT_DESK_CONFIRMATION")
@@ -357,7 +358,13 @@ def decide(  # noqa: PLR0917
     out["market_direction"] = md["direction"]
     out["market_direction_detail"] = md
     stages["1b_direction"] = md["code"] or "OK"
-    if md["status"] != "OK":
+    # the ORB keeps its own tested direction check (owner 2026-12-15 07:09): agents/direction.py ≥ ±0.25 inside
+    # agents/orb.py, the gate the history test measured. MRTIE cannot call a direction before 09:45 (two complete
+    # 15-minute bars) and the lifecycle is still in TRANSITION at 09:30, so the market-direction gate and the
+    # lifecycle would cancel the only strategy that passed out of sample. Only the ORB plan may pass stage 1b this way.
+    orb_live = next((p for p in plans if p.get("strategy") == ORB_ID and not p.get("blocked")
+                     and p.get("side") in ("CE", "PE")), None)  # fmt: skip
+    if md["status"] != "OK" and orb_live is None:
         reasons.append(f"stage 1b: {md['code']} — {md.get('why')}: no new entry")
         out["reason_code"] = md["code"]
         out["evidence_record"] = evidence_record(out, selected, md, reports, now)
@@ -401,6 +408,12 @@ def decide(  # noqa: PLR0917
         stages["1c_gate"] = "OK"
         return False
 
+    if md["status"] != "OK" and orb_live is not None:
+        reasons.append(f"stage 1b: {md['code']} — ORB uses its own tested direction check (agents/orb.py)")
+        stages["1b_direction"] = f"ORB_OWN_GATE ({md['code']})"
+        if gated(orb_live) or stat_veto(orb_live):
+            return out
+        return _decide_trend(out, reports, s, orb_live, reasons, stages)
     if selected is not None and selected.get("side") in ("CE", "PE"):
         if gated(selected) or stat_veto(selected):
             return out
