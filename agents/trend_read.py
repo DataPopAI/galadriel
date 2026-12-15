@@ -39,8 +39,10 @@ How a professional desk reads the day, made explicit and measurable:
    ≥ LATE_AGE_MIN — the point where a professional desk stops adding and manages what it has.
 
 Output (``TrendRead.report``): p_up / p_balance / p_down, ``direction`` (UP / DOWN when its probability ≥ P_EARLY,
-BALANCE when P(BALANCE) ≥ P_BALANCE, else UNCLEAR), ``conviction`` EARLY (≥ P_EARLY) / CONFIRMED (≥ P_CONFIRM and a
-3-minute BOS or anchored-VWAP persistence with it), the prior, the open read, the move (origin, age, extension, legs,
+BALANCE when P(BALANCE) ≥ P_BALANCE, else UNCLEAR — with hysteresis: a label is kept until its probability falls below
+P_EXIT / P_BALANCE_EXIT or another label reaches its entry level, held ≥ MIN_HOLD_MIN, left only after EXIT_CONFIRM_MIN
+minutes), ``conviction`` EARLY (≥ P_EARLY) / CONFIRMED (≥ P_CONFIRM and a 3-minute BOS or anchored-VWAP persistence
+with it), the prior, the open read, the move (origin, age, extension, legs,
 anchored VWAP), ``late`` and a plain explanation.
 
 Every number in PARAMS is a declared default, refitted on 2019–2022 by tools/trend_read_fit.py (its output
@@ -74,6 +76,10 @@ PARAMS: dict[str, Any] = {
     "P_EARLY": 0.65,
     "P_CONFIRM": 0.80,
     "P_BALANCE": 0.60,
+    "P_EXIT": 0.50,  # a trend label is kept until its probability falls below this (hysteresis)
+    "P_BALANCE_EXIT": 0.50,
+    "EXIT_CONFIRM_MIN": 3,  # a committed label falls to UNCLEAR only after this many consecutive minutes
+    "MIN_HOLD_MIN": 5,  # a committed label is held at least this many minutes (unless a trend reaches P_CONFIRM)
     "LATE_EXT_ATR": 1.0,
     "LATE_LEGS": 3,
     "LATE_AGE_MIN": 150.0,
@@ -258,6 +264,9 @@ class TrendRead:
         self.dn_origin: dict[str, Any] | None = None
         self.was_up = self.was_dn = False
         self.lead = 0
+        self.label = "UNCLEAR"
+        self.label_since = 0
+        self.exit_from: int | None = None
         self.peak_p = 0.0
         self.report: dict[str, Any] = {}
         self.history: list[tuple[str, float, float, float]] = []
@@ -314,6 +323,7 @@ class TrendRead:
             self.n += 1
             self._opening(bars[: self.n], atr, ctx)
             self._track_origin(b)
+            self.label = self._label(*self.p)  # once per closed bar: the same path live, after a restart, in history
             pu, pb, pd = (round(x, 4) for x in self.p)
             self.history = [*self.history[-400:], (str(b["t"]), pu, pb, pd)]
         self.report = self._report(bars, atr)
@@ -406,25 +416,63 @@ class TrendRead:
                 "avwap_persistence": round(above / len(seg), 3), "efficiency": round(er, 3), "legs": legs,
                 "last_structure": bos}  # fmt: skip
 
+    def _label(self, u: float, bal: float, d: float) -> str:
+        """The label with hysteresis (owner 2026-12-15 11:43: no DOWN ↔ UNCLEAR flicker):
+        * bands — a trend is ENTERED at P ≥ P_EARLY and KEPT until its probability falls below P_EXIT (or the opposite
+          trend reaches P_EARLY); BALANCE is entered at P_BALANCE and kept until below P_BALANCE_EXIT;
+        * minimum hold — a committed label (UP / DOWN / BALANCE) is held at least MIN_HOLD_MIN minutes, unless another
+          trend reaches P_CONFIRM (strong evidence switches at once). UNCLEAR commits to nothing and may change any
+          minute;
+        * exit confirmation — a committed label drops to UNCLEAR only after EXIT_CONFIRM_MIN consecutive minutes."""
+        pr = self.params
+        enter, keep = float(pr["P_EARLY"]), float(pr["P_EXIT"])
+        b_enter, b_keep = float(pr["P_BALANCE"]), float(pr["P_BALANCE_EXIT"])
+        prev = self.label
+        if prev == "UP" and d < enter and u >= keep:
+            new = "UP"
+        elif prev == "DOWN" and u < enter and d >= keep:
+            new = "DOWN"
+        elif prev == "BALANCE" and max(u, d) < enter and bal >= b_keep:
+            new = "BALANCE"
+        elif max(u, d) >= enter:
+            new = "UP" if u >= d else "DOWN"
+        elif bal >= b_enter:
+            new = "BALANCE"
+        else:
+            new = "UNCLEAR"
+        if new == "UNCLEAR" and prev != "UNCLEAR":
+            # debounce: a committed label falls to UNCLEAR only after the weaker reading has lasted EXIT_CONFIRM_MIN
+            # consecutive minutes (a dip of one or two minutes is not the end of a trend or a balance)
+            if self.exit_from is None:
+                self.exit_from = self.n
+            if self.n - self.exit_from + 1 < int(pr["EXIT_CONFIRM_MIN"]):  # the weak reading's minutes so far
+                return prev
+        else:
+            self.exit_from = None
+        if prev not in (new, "UNCLEAR") and self.n - self.label_since < int(pr["MIN_HOLD_MIN"]):
+            strong = (new == "UP" and u >= float(pr["P_CONFIRM"])) or (new == "DOWN" and d >= float(pr["P_CONFIRM"]))
+            if not strong:
+                return prev
+        if new != prev:
+            self.label_since, self.exit_from = self.n, None
+        return new
+
     def _report(self, bars: Sequence[Mapping[str, Any]], atr: float) -> dict[str, Any]:
         pr = self.params
         u, bal, d = self.p
-        lead = "UP" if u > d else "DOWN"
         pl = max(u, d)
         mv = self._move(bars, atr) if pl >= 0.40 else {}
         late = bool(mv) and (float(mv.get("extension_atr") or 0) >= float(pr["LATE_EXT_ATR"])
                              or int(mv.get("legs") or 0) >= int(pr["LATE_LEGS"])
                              or float(mv.get("age_min") or 0) >= float(pr["LATE_AGE_MIN"]))  # fmt: skip
-        if pl >= float(pr["P_EARLY"]):
-            direction = lead
+        direction = self.label
+        conviction = None
+        if direction in ("UP", "DOWN"):
+            pd_ = u if direction == "UP" else d
             st = (mv.get("last_structure") or {}) if mv else {}
-            structured = st.get("direction") == ("BULLISH" if lead == "UP" else "BEARISH") or float(
+            structured = st.get("direction") == ("BULLISH" if direction == "UP" else "BEARISH") or float(
                 mv.get("avwap_persistence") or 0) >= 0.7  # fmt: skip
-            conviction = "CONFIRMED" if pl >= float(pr["P_CONFIRM"]) and structured else "EARLY"
-        elif bal >= float(pr["P_BALANCE"]):
-            direction, conviction = "BALANCE", None
-        else:
-            direction, conviction = "UNCLEAR", None
+            conviction = "CONFIRMED" if pd_ >= float(pr["P_CONFIRM"]) and structured else "EARLY"
         fading = direction in ("UP", "DOWN") and self.peak_p - pl >= 0.25
         why = [f"P(up) {u:.2f} · P(balance) {bal:.2f} · P(down) {d:.2f} after {self.n} one-minute bars",
                f"prior from the open ({self.prior.get('location')}): "

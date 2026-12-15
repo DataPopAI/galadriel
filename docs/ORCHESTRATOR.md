@@ -1451,3 +1451,11 @@ scored, then κ = clip((hit₁₅ − 0.5) / 0.08, 0, 1) × n / (n + 20) from it
 than a coin goes to weight 0. Agents see the read in market_state_context / market_state.trend_read (strategist rule
 7b). Dashboard: the trend-read block shows both streams with their weights; the Strategy tester's options card shows
 their measured hit rates. Tests: tests/unit/test_trend_evidence.py.
+
+**Trend read labels do not flicker (11:43: "Fix the DOWN ↔ UNCLEAR weakness").** The label is evaluated once per
+closed 1-minute bar (identical live, after a restart and in history) with three guards (agents/trend_read.py
+``_label``): bands — a trend is entered at P ≥ 0.65 and kept until below 0.50 (balance 0.60 / 0.50); minimum hold —
+UP / DOWN / BALANCE are held ≥ 5 minutes unless another trend reaches 0.80; exit confirmation — a committed label falls
+to UNCLEAR only after 3 consecutive weaker minutes. On 41 synthetic "down 35 minutes, then flat" sessions every
+committed label held ≥ 5 minutes and no label flickered minute by minute (one session showed one 2-minute UNCLEAR
+blip between two UP runs). The thresholds are refitted / checked by tools/trend_read_fit.py like the rest.

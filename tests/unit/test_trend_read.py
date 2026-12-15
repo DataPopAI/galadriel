@@ -4,6 +4,7 @@ regime filter, the move's origin and age, the late flag."""
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import random
 from typing import Any
 
@@ -113,6 +114,7 @@ def test_restart_rebuilds_the_same_read_and_learned_params_override(tmp_path: An
     _, reps = run(bars)
     fresh = TrendRead().update(CTX, bars, bars[-1]["t"] + dt.timedelta(minutes=1))  # all bars at once (a restart)
     assert fresh["p_up"] == pytest.approx(reps[-1]["p_up"], abs=1e-9)
+    assert fresh["direction"] == reps[-1]["direction"]  # the label path is per bar: identical after a restart
     (tmp_path / "learned").mkdir()
     (tmp_path / "learned" / "trend_read.json").write_text('{"params": {"HAZARD": 0.05, "unknown": 1}}')
     p = load_params(tmp_path)
@@ -137,3 +139,52 @@ def test_mrtie_publishes_the_read_from_live_bars() -> None:
     assert tr["direction"] == "UP"
     assert rep["trend_gate"] == "RECORD"
     assert MRTIE().update(now, {"bars": live}, {}, [], {}, {})["trend_read"]["status"] == "NO_DATA"
+
+
+def test_label_hysteresis_no_flicker_near_the_threshold() -> None:
+    tr = TrendRead()
+    tr.n, tr.label_since = 100, 0  # past the minimum hold
+    seq = [(0.10, 0.20, 0.70), (0.12, 0.25, 0.63), (0.10, 0.30, 0.60), (0.12, 0.36, 0.52)]
+    labels = []
+    for u, b, d in seq:  # P(down) drifting 0.70 → 0.52: stays DOWN (exit only below 0.50)
+        labels.append(tr._label(u, b, d))
+        tr.label = labels[-1]
+    assert labels == ["DOWN"] * 4
+    tr.label_since = 0  # DOWN held long past the minimum hold
+    for k in range(3):  # below the exit level: DOWN is kept for the 3-minute exit confirmation, then UNCLEAR
+        tr.n += 1
+        tr.label = tr._label(0.15, 0.41, 0.44)
+        assert tr.label == ("DOWN" if k < 2 else "UNCLEAR")
+    tr.n += 1
+    tr.label, tr.label_since = "DOWN", 0
+    assert tr._label(0.66, 0.24, 0.10) == "UP"  # the opposite reaching its entry level switches (hold passed)
+    tr.label, tr.label_since = "DOWN", tr.n - 1
+    assert tr._label(0.66, 0.24, 0.10) == "DOWN"  # within the 5-minute hold: kept …
+    assert tr._label(0.85, 0.12, 0.03) == "UP"  # … unless the evidence is strong (≥ P_CONFIRM)
+    tr.label = "UNCLEAR"
+    assert tr._label(0.10, 0.27, 0.63) == "UNCLEAR"  # not entered below 0.65
+    tr.label, tr.label_since = "BALANCE", 0
+    assert tr._label(0.25, 0.52, 0.23) == "BALANCE"  # balance kept until below 0.50
+
+
+def test_down_then_balance_like_15_dec() -> None:
+    bars = session([-2.5] * 35 + [0.0] * 150, seed=29)  # a 35-minute downtrend, then a balanced market
+    _, reps = run(bars)
+    labels = [r["direction"] for r in reps]
+    i_down = labels.index("DOWN")
+    assert i_down <= 30  # inside the 35-minute down leg (calibration on real sessions sets the real speed)
+    runs, n = [], 1  # (label, minutes) of consecutive equal labels
+    for a, b in itertools.pairwise(labels):
+        if a == b:
+            n += 1
+        else:
+            runs.append((a, n))
+            n = 1
+    committed = [m for lab, m in runs[1:] if lab != "UNCLEAR"]
+    assert not committed or min(committed) >= 5  # UP / DOWN / BALANCE hold ≥ 5 minutes: no flicker
+    runs.append((labels[-1], n))
+    # flicker = a label returning after a blip of < 3 minutes (A → X → A); a short UNCLEAR passage between two
+    # different labels (BALANCE → UNCLEAR → DOWN) is a transition, not flicker
+    blips = [runs[i] for i in range(1, len(runs) - 1) if runs[i - 1][0] == runs[i + 1][0] and runs[i][1] < 3]
+    assert len(blips) <= 1  # 1 of 41 random sessions shows one 2-minute blip; none flickers minute by minute
+    assert labels[-1] in ("BALANCE", "UNCLEAR", "UP")  # after the down leg: no longer DOWN
