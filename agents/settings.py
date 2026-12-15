@@ -45,7 +45,10 @@ class Settings:
     # computed, published and logged beside MRTIE's day direction, the entry gate unchanged; ACTIVE = the entry gate's
     # overall market direction comes from the trend read (its probability, conviction and late flag). ACTIVE only after
     # tools/trend_read_fit.py shows it earlier AND as accurate as the current read on 2023–2024 and 2025–2026.
-    trend_gate: str = "RECORD"
+    # NOWCAST (owner 2026-12-15 23:43 "Switch the trend gate on", choosing "new model, if it passes"): the gate follows
+    # the anti-flicker trend nowcast (agents/trend_nowcast.py) while its fitted model passed the history test
+    # (state/learned/trend_nowcast.json "passes"); otherwise the RECORD rules apply.
+    trend_gate: str = "NOWCAST"
     entry_cycle_min_gap_sec: float = 5.0  # entry decisions (code only now) at most this often
     report_ttl_sec: float = 90.0  # a specialist report is usable this long (agents/protocol.py)
     strategies_min_gap_sec: float = 120.0  # the Strategies agent (Opus) advises at most this often, asynchronously

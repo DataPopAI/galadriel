@@ -250,3 +250,34 @@ def test_record_mode_keeps_the_current_gate_and_logs_the_read() -> None:
     md = overall_direction(m, "BULLISH", NOW)
     assert md["code"] == "MARKET_NEUTRAL"  # unchanged behaviour
     assert md["trend_read"]["direction"] == "UP"  # recorded beside it
+
+
+# -- the anti-flicker trend nowcast as the gate (owner 2026-12-15 23:43: "new model, if it passes") -------------------
+def nowcast(nc: dict[str, Any], passed: bool = True, mrtie: str = "NEUTRAL") -> dict[str, Any]:
+    return {**market(mrtie, NOW), "trend_gate": "NOWCAST",
+            "trend_nowcast": {"status": "OK", "since": "09:31", "p_up": 0.7, "p_balance": 0.2, "p_down": 0.1,
+                              "passed_history_test": passed, **nc}}  # fmt: skip
+
+
+def test_nowcast_gate_follows_the_nowcast_when_its_model_passed() -> None:
+    md = overall_direction(nowcast({"direction": "UP"}), "NEUTRAL", NOW)
+    assert (md["status"], md["direction"], md["trend_gate_effective"]) == ("OK", "BULLISH", "ACTIVE")
+    assert entry_gate({**PLAN, "side": "CE"}, md, NOW, LONG3) == []
+    assert "AGAINST_TREND_NOWCAST" in entry_gate({**PLAN, "side": "PE"}, md, NOW, LONG3)
+    md = overall_direction(nowcast({"direction": "BALANCE"}), "BULLISH", NOW)
+    assert md["code"] == "MARKET_NEUTRAL"
+    md = overall_direction(nowcast({"direction": "DOWN"}), "BULLISH", NOW)
+    assert md["code"] == "MARKET_DIRECTION_CONTRADICTED"  # the specialists may still veto
+
+
+def test_nowcast_gate_falls_back_to_record_when_the_model_did_not_pass() -> None:
+    md = overall_direction(nowcast({"direction": "UP"}, passed=False), "BULLISH", NOW)
+    assert md["trend_gate_effective"] == "RECORD"
+    assert md["code"] == "MARKET_NEUTRAL"  # the unchanged RECORD rules (MRTIE NEUTRAL)
+    assert md["trend_nowcast"]["direction"] == "UP"  # logged beside it
+
+
+def test_orb_keeps_its_own_gate_under_the_nowcast() -> None:
+    md = overall_direction(nowcast({"direction": "DOWN"}), "NEUTRAL", NOW)
+    orb = {**PLAN, "strategy": "orb_15m_confirmed", "side": "CE"}
+    assert "AGAINST_TREND_NOWCAST" not in entry_gate(orb, md, NOW, LONG3)

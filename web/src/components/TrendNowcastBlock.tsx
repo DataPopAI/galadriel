@@ -1,5 +1,5 @@
-/** The anti-flicker trend nowcast (agents/trend_nowcast.py, owner 2026-12-15 23:17): RECORD mode — shown and
- * logged, it gates nothing until the owner approves. */
+/** The anti-flicker trend nowcast (agents/trend_nowcast.py, owner 2026-12-15 23:17). It drives the entry gate
+ * (Settings.trend_gate NOWCAST, owner 23:43) only while its fitted model passed the history test. */
 export interface TrendNowcastView {
   status?: string;
   why?: string;
@@ -31,7 +31,13 @@ export function TrendNowcastBlock({ nc }: { nc: TrendNowcastView }) {
   const last = (nc.changes ?? []).slice(-4);
   return (
     <div className="td-lifecycle small">
-      <span className="muted">TREND NOWCAST (record only) · </span>
+      <span className="muted">
+        TREND NOWCAST{" "}
+        {nc.passed_history_test
+          ? "(drives the entry gate)"
+          : "(record only — history test not passed)"}{" "}
+        ·{" "}
+      </span>
       <b className={tone}>{nc.direction}</b> since {nc.since} · up{" "}
       {pct(nc.p_up)} / balance {pct(nc.p_balance)} / down {pct(nc.p_down)} ·{" "}
       {nc.ma_aligned ? "SMA10/20 agree" : "SMA10/20 not aligned"} ·{" "}
@@ -39,9 +45,6 @@ export function TrendNowcastBlock({ nc }: { nc: TrendNowcastView }) {
       {last.length > 0
         ? ` (${last.map((c) => `${c.t} ${c.to}`).join(", ")})`
         : ""}
-      {nc.passed_history_test === false ? (
-        <span className="muted"> · history test: not passed</span>
-      ) : null}
     </div>
   );
 }

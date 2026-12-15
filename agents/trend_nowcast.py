@@ -4,8 +4,9 @@ The model fitted by tools/trend_nowcast_lab.py (multinomial logistic regression 
 on 2019–2022; anti-flicker labels: a switch needs the new side to hold ``confirm`` minutes, a minimum hold since the
 last switch, and — when chosen — price on that side of SMA10 and SMA20). Loaded from state/learned/trend_nowcast.json.
 
-RECORD mode: computed every MRTIE cycle on the session's closed 1-minute bars, published as
-``market_state.trend_nowcast`` (dashboard, agents' context, decision log); it gates nothing until the owner approves.
+Computed every MRTIE cycle on the session's closed 1-minute bars, published as
+``market_state.trend_nowcast`` (dashboard, decision log). It drives the entry gate (Settings.trend_gate NOWCAST,
+owner 2026-12-15 23:43) only while the fitted model passed the history test; otherwise it is recorded only.
 Recomputed only when a new 1-minute bar has closed (the whole day's path is re-derived, so the label is identical to
 the history test's).
 """

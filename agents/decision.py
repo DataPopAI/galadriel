@@ -202,7 +202,18 @@ def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datet
         return {**out, "status": status, "code": code, "why": why}
 
     if gate == "ACTIVE":
-        return _trend_read_direction(out, tr, age, bias, no)
+        return _trend_read_direction(out, {**tr, "source": "trend read"}, age, bias, no)
+    if gate == "NOWCAST":
+        # owner 2026-12-15 23:43: the gate follows the anti-flicker trend nowcast (agents/trend_nowcast.py) — but
+        # only while its fitted model passed the history test; otherwise the RECORD rules below apply unchanged
+        nc = (market or {}).get("trend_nowcast") or {}
+        out["trend_nowcast"] = {k: nc.get(k) for k in ("status", "direction", "since", "p_up", "p_balance", "p_down",
+                                                       "changes_today", "passed_history_test")}  # fmt: skip
+        if nc.get("passed_history_test") and nc.get("status") in ("OK", "WAITING"):
+            out["trend_gate_effective"] = "ACTIVE"
+            src = {**nc, "source": "trend nowcast", "late": False, "conviction": f"since {nc.get('since')}"}
+            return _trend_read_direction(out, src, age, bias, no)
+        out["trend_gate_effective"] = "RECORD"
     if not day:
         return no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", "no MRTIE market state")
     if age is None or age > MARKET_STATE_MAX_AGE_SEC or age < -5:
@@ -237,24 +248,23 @@ def _trend_read_direction(out: dict[str, Any], tr: Mapping[str, Any], age: float
         return dict(
             no("STALE", "MARKET_DIRECTION_STALE", f"market state {age} s old (> {MARKET_STATE_MAX_AGE_SEC:g} s)")
         )
+    src = str(tr.get("source") or "trend read")
     if tr.get("status") != "OK":
-        return dict(
-            no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", f"trend read {tr.get('status')}: {tr.get('why')}")
-        )
+        return dict(no("UNAVAILABLE", "MARKET_DIRECTION_UNAVAILABLE", f"{src} {tr.get('status')}: {tr.get('why')}"))
     d = {"UP": "BULLISH", "DOWN": "BEARISH"}.get(str(tr.get("direction")))
     p = f"P(up) {tr.get('p_up')} · P(balance) {tr.get('p_balance')} · P(down) {tr.get('p_down')}"
     if tr.get("direction") == "BALANCE":
-        return dict(no("NEUTRAL", "MARKET_NEUTRAL", f"trend read BALANCE ({p})"))
+        return dict(no("NEUTRAL", "MARKET_NEUTRAL", f"{src} BALANCE ({p})"))
     if d is None:
-        return dict(no("UNCONFIRMED", "MARKET_DIRECTION_UNCONFIRMED", f"trend read UNCLEAR ({p})"))
+        return dict(no("UNCONFIRMED", "MARKET_DIRECTION_UNCONFIRMED", f"{src} UNCLEAR ({p})"))
     if tr.get("late"):
         mv = tr.get("move") or {}
-        why = f"trend read {d} but the move is late: {mv.get('extension_atr')} ATR, {mv.get('legs')} legs, " \
+        why = f"{src} {d} but the move is late: {mv.get('extension_atr')} ATR, {mv.get('legs')} legs, " \
             f"{mv.get('age_min')} min"  # fmt: skip
         return dict(no("LATE", "MARKET_TREND_LATE", why))
     if bias in ("BULLISH", "BEARISH") and bias != d:
-        return dict(no("CONTRADICTED", "MARKET_DIRECTION_CONTRADICTED", f"trend read {d} vs specialists' bias {bias}"))
-    return {**out, "direction": d, "why": f"trend read {d} {tr.get('conviction')} ({p})"}
+        return dict(no("CONTRADICTED", "MARKET_DIRECTION_CONTRADICTED", f"{src} {d} vs specialists' bias {bias}"))
+    return {**out, "direction": d, "why": f"{src} {d} {tr.get('conviction')} ({p})"}
 
 
 def independent_support(side: str, plan: Mapping[str, Any], reports: Mapping[str, Mapping[str, Any]],
@@ -292,7 +302,7 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
         # the trend lifecycle (MRTIE, owner 2026-12-14 16:57): the phase decides WHETHER a side may be entered; it
         # never generates an entry. Weakening / mature / 15-minute context against → two independent desks
         lc_code, stricter = lifecycle_eligibility(md.get("lifecycle"), str(plan["side"]))
-        if md.get("trend_gate") == "ACTIVE":
+        if md.get("trend_gate") == "ACTIVE" or md.get("trend_gate_effective") == "ACTIVE":
             # the trend read replaces the slow lifecycle phases (undetermined / sideways / transition / against the
             # lifecycle's older direction); a failed breakout, a developing reversal and exhaustion still block, and
             # the entry must be on the read's side
@@ -300,7 +310,7 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
                 lc_code = None
             want = "BULLISH" if plan["side"] == "CE" else "BEARISH"
             if md.get("status") == "OK" and md.get("direction") != want:
-                codes.append("AGAINST_TREND_READ")
+                codes.append("AGAINST_TREND_NOWCAST" if md.get("trend_gate") == "NOWCAST" else "AGAINST_TREND_READ")
         if lc_code:
             codes.append(lc_code)
     if reports is not None and plan.get("side") in ("CE", "PE") and not orb:

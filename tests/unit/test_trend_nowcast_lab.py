@@ -69,7 +69,7 @@ def test_score_measures_delay() -> None:
 
 
 def test_anti_flicker_needs_confirmation_and_hold() -> None:
-    from tools.trend_nowcast_lab import label_path_af  # noqa: PLC0415
+    from tools.trend_nowcast_lab import label_path_af
 
     # up probability flickers above / below the bar every minute: the plain path flips, the anti-flicker one does not
     p = np.array([[0.75, 0.2, 0.05] if i % 2 == 0 else [0.3, 0.6, 0.1] for i in range(20)] + [[0.8, 0.15, 0.05]] * 10)
