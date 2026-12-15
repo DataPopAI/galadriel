@@ -66,3 +66,17 @@ def test_score_measures_delay() -> None:
     assert sc["trend_legs"] == 1
     assert sc["delay_median_min"] == 10
     assert sc["wrong_direction_share"] == 0
+
+
+def test_anti_flicker_needs_confirmation_and_hold() -> None:
+    from tools.trend_nowcast_lab import label_path_af  # noqa: PLC0415
+
+    # up probability flickers above / below the bar every minute: the plain path flips, the anti-flicker one does not
+    p = np.array([[0.75, 0.2, 0.05] if i % 2 == 0 else [0.3, 0.6, 0.1] for i in range(20)] + [[0.8, 0.15, 0.05]] * 10)
+    plain = label_path(p, enter=0.7, hold=1)
+    af = label_path_af(p, None, {"enter": 0.7, "confirm": 3, "hold": 5, "ma_gate": False})
+    assert sum(1 for i in range(1, len(plain)) if plain[i] != plain[i - 1]) > 5
+    assert sum(1 for i in range(1, len(af)) if af[i] != af[i - 1]) == 1
+    assert af[-1] == 1
+    ma = np.array([[-1.0, -1.0]] * 30)  # price below both averages: an up label is never allowed with the MA gate
+    assert set(label_path_af(p, ma, {"enter": 0.7, "confirm": 3, "hold": 5, "ma_gate": True})) == {0}

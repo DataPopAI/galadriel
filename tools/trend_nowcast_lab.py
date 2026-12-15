@@ -282,6 +282,59 @@ def label_path(p: np.ndarray, enter: float, hold: int) -> list[int]:
     return out
 
 
+def label_path_af(p: np.ndarray, ma: np.ndarray | None, af: Mapping[str, Any]) -> list[int]:
+    """Anti-flicker labels (owner 2026-12-15 23:17). A trend side is a CANDIDATE while its probability ≥ enter (and,
+    with the moving-average gate, price is on that side of both SMA10 and SMA20); balance is the candidate when the
+    current trend's probability falls below enter − 0.15. The label switches only after the same candidate has held
+    ``confirm`` consecutive minutes, and never sooner than ``hold`` minutes after the last switch.
+    ``ma``: rows of (ma10, ma20) normalised positions, or None."""
+    enter, confirm, hold, gate = float(af["enter"]), int(af["confirm"]), int(af["hold"]), bool(af["ma_gate"])
+    out, cur, since, cand, run = [], 0, -(10**6), 0, 0
+    for i in range(len(p)):
+        up, dn = float(p[i, 0]), float(p[i, 2])
+        ok_up = not gate or ma is None or (ma[i, 0] > 0 and ma[i, 1] > 0)
+        ok_dn = not gate or ma is None or (ma[i, 0] < 0 and ma[i, 1] < 0)
+        if up >= enter and up >= dn and ok_up:
+            c = 1
+        elif dn >= enter and dn > up and ok_dn:
+            c = -1
+        elif cur != 0 and (up if cur > 0 else dn) >= enter - 0.15:
+            c = cur
+        else:
+            c = 0
+        run = run + 1 if c == cand else 1
+        cand = c
+        if c != cur and run >= confirm and i - since >= hold:
+            cur, since = c, i
+        out.append(cur)
+    return out
+
+
+AF_GRID = [{"enter": e, "confirm": c, "hold": h, "ma_gate": g} for e in (0.5, 0.6, 0.7, 0.8)
+           for c in (2, 3, 5) for h in (5, 10, 15) for g in (True, False)]  # fmt: skip
+AF_MAX_CHANGES = 8.0  # the anti-flicker target: at most ~8 label changes a day (chosen on DESIGN as a hard limit)
+MA_COLS = (FEATURES.index("ma10"), FEATURES.index("ma20"))
+
+
+def choose_af(design: Sequence[Mapping[str, Any]], model: Mapping[str, Any], cols: Sequence[int]) -> dict[str, Any]:
+    probs = [predict(model, s["x"][:, cols]) for s in design]
+    best: tuple[float, dict[str, Any]] | None = None
+    grid = []
+    for af in AF_GRID:
+        days = [(window(s["y"]), window(label_path_af(pp, s["x"][:, MA_COLS], af)), window(s["c"]))
+                for s, pp in zip(design, probs, strict=True)]  # fmt: skip
+        sc = score(days)
+        row = {**af, **{k: sc[k] for k in ("macro_f1", "delay_median_min", "wrong_direction_share",
+                                            "label_changes_per_day")}}  # fmt: skip
+        grid.append(row)
+        if (sc["label_changes_per_day"] or 99) > AF_MAX_CHANGES:
+            continue
+        key = sc["macro_f1"] - 0.002 * float(sc["delay_median_min"] or 60)
+        if best is None or key > best[0]:
+            best = (key, af)
+    return {"af": None if best is None else best[1], "grid": grid}
+
+
 # -- scoring ------------------------------------------------------------------------------------------------------
 def score(days: Sequence[tuple[list[int], list[int], Sequence[float]]]) -> dict[str, Any]:
     """days: (truth, prediction, closes) over the evaluated minutes."""
@@ -448,7 +501,7 @@ def main() -> int:
     design = load(dsn, d0, d1, with_backbone=False)
     ys = np.concatenate([[1 - v for v in window(s["y"])] for s in design])  # UP 0, BALANCE 1, DOWN 2
     models: dict[str, dict[str, Any]] = {}
-    for name, cols in (("model_base", list(range(BASE_N))), ("model_all", list(range(len(FEATURES))))):
+    for name, cols in (("model_base", list(range(BASE_N))),):
         xs = np.vstack([s["x"][START_MIN:END_MIN][:, cols] for s in design])
         mdl = fit_logit(xs, ys)
         ch = choose(design, mdl, cols)
@@ -457,7 +510,12 @@ def main() -> int:
         models[name] = {"model": mdl, "cols": cols, "enter": ch["enter"], "hold": ch["hold"], "grid": ch["grid"],
                         "lean": dict(sorted(zip(names, np.round(wa[:, 0] - wa[:, 2], 3).tolist(), strict=True),
                                             key=lambda kv: -abs(kv[1]))[:12])}  # fmt: skip
+    base = models["model_base"]
+    afc = choose_af(design, base["model"], base["cols"])
+    af = afc["af"]
     out: dict[str, Any] = {
+        "anti_flicker": af,
+        "af_grid_top": sorted(afc["grid"], key=lambda r: -r["macro_f1"])[:12],
         "design_sessions": len(design),
         "design_label_mix": [round(float((ys == k).mean()), 3) for k in range(3)],
         "models": {k: {kk: v[kk] for kk in ("enter", "hold", "lean")} for k, v in models.items()},
@@ -468,10 +526,15 @@ def main() -> int:
         p0, p1 = PERIODS[name]
         data = load(dsn, p0, min(p1, now.date().isoformat()), with_backbone=True)
         res: dict[str, Any] = {}
-        for arm in (*models, "backbone", "rule", *DETECTORS):
+        for arm in (*models, "model_af", "backbone", "rule", "macross", "tsmom"):
+            if arm == "model_af" and af is None:
+                continue
             days = []
             for s in data:
-                if arm in models:
+                if arm == "model_af":
+                    pp = predict(base["model"], s["x"][:, base["cols"]])
+                    path = label_path_af(pp, s["x"][:, MA_COLS], af or {})
+                elif arm in models:
                     mm = models[arm]
                     path = label_path(predict(mm["model"], s["x"][:, mm["cols"]]), mm["enter"], mm["hold"])
                 elif arm == "backbone":
@@ -482,7 +545,7 @@ def main() -> int:
                     path = detector(arm, s["x"])
                 days.append((window(s["y"]), window(path), window(s["c"])))
             res[arm] = score(days)
-        m, b = res["model_all"], res["backbone"]
+        m, b = res.get("model_af") or res["model_base"], res["backbone"]
         verdict = {
             "earlier": (m["delay_median_min"] or 1e9) <= (b["delay_median_min"] or 0) - 10,
             "more_accurate": m["macro_f1"] >= b["macro_f1"] + 0.03,
@@ -494,16 +557,16 @@ def main() -> int:
         ok = ok and all(verdict.values())
         out["test"][name] = res
     out["passes"] = ok
-    if a.write and ok:
+    if a.write and af is not None:  # owner 23:17: deploy it (record mode: shown and logged, gating nothing)
         from pathlib import Path  # noqa: PLC0415
 
         from engine.plumbing.paths import state_dir  # noqa: PLC0415
 
-        mm = models["model_all"]
         dest = Path(state_dir()) / "learned" / "trend_nowcast.json"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps({"model": mm["model"], "cols": mm["cols"], "enter": mm["enter"],
-                                    "hold": mm["hold"], "fitted": now.isoformat()}))  # fmt: skip
+        dest.write_text(json.dumps({"model": base["model"], "cols": base["cols"], "anti_flicker": af,
+                                    "passes": ok, "test": {n: t.get("model_af") for n, t in out["test"].items()},
+                                    "fitted": now.isoformat()}, default=str))  # fmt: skip
         out["written"] = str(dest)
     json.dump(out, sys.stdout, default=str)
     print()
