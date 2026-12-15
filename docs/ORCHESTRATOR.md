@@ -1491,3 +1491,12 @@ level) and ``trade_levels`` (every live level within one mean daily range: the p
 * Score stays on key_levels' scale (Σ weights) so ``WALL_MIN_SCORE`` and every reader keep their meaning; Strong ≥ 7,
   Medium ≥ 4. All weights are research priors — plan step 6 (measure touch → reversal vs break against random
   levels on the 8-year history, walls on the recorded chain) is still to do; multi-day carry of flipped levels too.
+
+Who uses the map (owner 2026-12-15 13:50: every strategy except the ORB and those with their own built-in references):
+the strategy inputs (engine/strat/derived.py: ``level_retest``, ``trap_confluence`` "key_level", the trend-pullback
+zone, ``exhaustion_at_level``) receive the map's live levels (``trade_levels``) from the live view; the code plans'
+at-key-level and room-to-next-level checks read ``trade_levels`` / ``key_levels``; so the main PAPER book, the
+per-strategy paper ledgers and the replays all use it. Own references stay their own: ORB range, VAH / VAL / POC /
+naked POC / LVN / unfinished auctions, IB, session high / low, surge bar, OI-wall break / writer wall (Options desk
+levels), swept pools. The edge lab's history strategies all use own references; the level strategies above need
+order flow that history lacks and are measured live in the ledgers.
