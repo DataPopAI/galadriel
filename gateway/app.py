@@ -743,6 +743,18 @@ def api_journal(request: Request) -> Response:
     return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/strategy-tester")
+def api_strategy_tester(request: Request) -> Response:
+    """The Strategy tester tab (owner 2026-12-15 07:46): history test, live per-strategy ledgers, rating and verdict."""
+    if not _authed(request):
+        return _unauth()
+    from gateway.strategy_tester import strategy_tester  # noqa: PLC0415
+
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        body = strategy_tester(conn)
+    return JSONResponse(json.loads(json.dumps(body, default=str)), headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/risk")
 def api_risk(request: Request) -> Response:
     """UI_SPEC §6: limits, acknowledgements, goal, commands, Telegram, the full configuration and its hash."""

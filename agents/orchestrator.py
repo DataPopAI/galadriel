@@ -59,6 +59,7 @@ from agents.facts import desk_facts
 from agents.learning import FACTORS, Learner
 from agents.memory_ctx import MemoryStore
 from agents.mrtie import MRTIE
+from agents.options_score import OptionsCallScorer
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.orb_review import evaluate as orb_evaluate
@@ -73,6 +74,7 @@ from agents.store import Store
 from agents.straddle import STRATEGY_ID as STRADDLE_ID
 from agents.straddle import straddle_plan
 from agents.strategist import MemoryAgent, StrategiesAgent
+from agents.strategy_ledgers import StrategyLedgers
 from agents.supervisor import Supervisor, open_structure
 from agents.trace import Tracer, report_status, view_inputs
 from agents.trend import STRATEGY_ID as TREND_ID
@@ -214,6 +216,12 @@ class Orchestrator:
         self.ledger = CounterfactualLedger(
             cfg, state_dir() / "agents" / "counterfactual_ledger.json" if store is not None else None, lot,
             sink=self._trace_sink)  # fmt: skip
+        # per-strategy paper ledgers (owner 2026-12-15 07:46): every strategy's signals paper traded independently on
+        # live bid / ask until the 2027-04-15 review; and the options view scored as a direction call every minute
+        self.strategy_ledgers = StrategyLedgers(
+            cfg, state_dir() / "agents" / "strategy_ledgers.json" if store is not None else None, lot,
+            sink=self._trace_sink)  # fmt: skip
+        self.options_scorer = OptionsCallScorer(sink=self._trace_sink)
         self.qcfg = QualityConfig.from_settings(s)
         self.quality = QualityModel([], self.qcfg)
         self.calib: dict[str, Any] = calibration([])
@@ -439,6 +447,8 @@ class Orchestrator:
         }
         with tr.span("mrtie", timing):
             self._market_state(view, now, plans)
+        with tr.span("strategy_ledgers", timing):
+            self._strategy_ledgers(view, now, plans)
         with tr.span("selection", timing):
             self._select(plans, view, snap, now, failed, t_open, t_close, armed)
         tr.sample("analysis_cycle", (time.perf_counter() - t_cycle) * 1000)
@@ -825,6 +835,33 @@ class Orchestrator:
 
         return bid
 
+    def _leg_bid(self, view: Mapping[str, Any] | None, now: dt.datetime) -> Callable[[str, float], float | None]:
+        def bid(side: str, strike: float) -> float | None:
+            if view is None:
+                return None
+            q = quote_for(view, side, strike, now)
+            return None if q is None or q.bid is None else float(q.bid)
+
+        return bid
+
+    def _strategy_ledgers(self, view: Mapping[str, Any], now: dt.datetime, plans: Sequence[Mapping[str, Any]]) -> None:
+        """Every strategy's new signal into its own paper ledger, and this minute's options call into the scorer."""
+        try:
+            fam = (((self.market_state.get("fusion") or {}).get("families") or {}).get("OPTIONS") or {}).get("value")
+            day = self.market_state.get("day") or {}
+            self.strategy_ledgers.consider(
+                now, plans, lambda side, k: quote_for(view, side, k, now), self.reports.get("options"),
+                None if fam is None else float(fam),
+                {"fut": _price(view), "regime": self.regime.get("regime"), "session": session_phase(now.isoformat()),
+                 "mrtie": {k: day.get(k) for k in ("direction", "strength", "health", "score", "confirmed")},
+                 "lifecycle": (self.market_state.get("lifecycle") or {}).get("current_lifecycle_phase"),
+                 "agents": {a: {k: (self.reports.get(a) or {}).get(k) for k in ("direction", "confidence")}
+                            for a in SPECIALISTS}},
+            )  # fmt: skip
+            self.options_scorer.observe(now, _price(view), self.market_state, self.reports.get("options"))
+        except Exception:  # the measurement ledgers never stop the trading loop
+            log.exception("strategy ledgers / options scorer")
+
     def _plans(self, view: Mapping[str, Any], now: dt.datetime, recheck: bool = False) -> list[dict[str, Any]]:
         """The code's single-leg plans plus the hedged two-leg (straddle) plan of this moment.
 
@@ -993,6 +1030,10 @@ class Orchestrator:
     ) -> None:
         self.supervisor.tick(now, view, fut, atr)
         self.ledger.update(now, fut, self._ledger_bid(view, now), atr)
+        try:
+            self.strategy_ledgers.update(now, fut, self._leg_bid(view, now), atr)
+        except Exception:  # the measurement ledgers never stop the trading loop
+            log.exception("strategy ledgers update")
         while True:
             try:
                 item = self.queue.get_nowait()

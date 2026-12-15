@@ -1,0 +1,11 @@
+# Every day 16:30 IST (after the 16:00 post-session archive adds the day's bars). Runs until 08:30 at most.
+[Unit]
+Description=Run the Galadriel edge lab after the close
+
+[Timer]
+OnCalendar=*-*-* 16:30 Asia/Kolkata
+Persistent=false
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

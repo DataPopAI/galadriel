@@ -2493,3 +2493,167 @@ table.health td {
   margin: 4px 0 0;
   padding-left: 16px;
 }
+
+/* Strategy tester (owner 2026-12-15 07:46) */
+.st-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.st-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.st-sum {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+.st-sum h3,
+.st-group h3,
+.st-rules h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.st-group h3 {
+  padding: 12px 12px 0;
+}
+.st-sum p {
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0 0 8px;
+}
+.st-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.st-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.st-tbl tr.row {
+  cursor: pointer;
+}
+.st-tbl tr.row:hover {
+  background: rgba(56, 189, 248, 0.06);
+}
+.st-name {
+  display: block;
+  font-weight: 600;
+}
+.st-id {
+  font-size: 10px;
+}
+.st-meter {
+  display: grid;
+  grid-template-columns: 70px 30px 76px;
+  align-items: center;
+  gap: 6px;
+  justify-content: end;
+}
+.st-meter-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: #1e293b;
+  overflow: hidden;
+}
+.st-meter-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--muted);
+}
+.st-meter-bar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(229, 231, 235, 0.35);
+}
+.st-meter em {
+  font-style: normal;
+  font-size: 11px;
+  text-align: left;
+}
+.v-keep .st-meter-bar span,
+.st-pill.v-keep {
+  background: var(--buy);
+  color: #04130a;
+}
+.v-promising .st-meter-bar span,
+.st-pill.v-promising {
+  background: #84cc16;
+  color: #0b1220;
+}
+.v-testing .st-meter-bar span {
+  background: var(--acc);
+}
+.v-watch .st-meter-bar span,
+.st-pill.v-watch {
+  background: var(--pull);
+  color: #1a1203;
+}
+.v-eliminate .st-meter-bar span,
+.st-pill.v-eliminate {
+  background: var(--sell);
+  color: #fff;
+}
+.v-keep em {
+  color: var(--buy);
+}
+.v-eliminate em {
+  color: var(--sell);
+}
+.v-watch em {
+  color: var(--pull);
+}
+.st-open td {
+  background: rgba(15, 23, 42, 0.6);
+  text-align: left !important;
+}
+.st-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  padding: 8px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.st-detail h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.st-detail p {
+  margin: 0 0 6px;
+}
+.st-detail ul {
+  margin: 0 0 8px;
+  padding-left: 16px;
+}
+.st-crit {
+  list-style: none;
+  padding-left: 0 !important;
+}
+.st-crit .ok {
+  color: var(--buy);
+}
+.st-crit .bad {
+  color: var(--sell);
+}
+.st-crit .na {
+  color: var(--muted);
+}
+.st-rules ul {
+  font-size: 12px;
+  line-height: 1.6;
+  padding-left: 18px;
+}
+.st-rules {
+  max-width: none;
+}

@@ -51,11 +51,17 @@ WAL_TABLES = frozenset(
         "decision_trace",
         "counterfactual_ledger",  # migration 0025: every candidate's decision-time record and simulated outcome
         "mrtie_lifecycle_events",  # migration 0027: the MRTIE trend lifecycle's event history
+        "strategy_ledger_trades",  # migration 0029: the per-strategy paper ledgers (OPEN / CLOSE)
+        "options_call_scores",  # migration 0029: the Options desk's direction call, scored at +15 / +30 min
     }
 )
 UPSERT_KEYS = {"active_positions": ("trade_id",)}
 # append-only event tables keyed by a deterministic key: a duplicate (re-derived after a restart) is ignored
-IGNORE_DUPLICATE_KEYS = {"mrtie_lifecycle_events": ("event_key",)}
+IGNORE_DUPLICATE_KEYS = {
+    "mrtie_lifecycle_events": ("event_key",),
+    "strategy_ledger_trades": ("event_key",),
+    "options_call_scores": ("event_key",),
+}
 # trade_log_close may set only these columns, and only on a row that is still open (exit_ts IS NULL);
 # the trade_log_guard trigger then freezes it (Memory §4.6).
 CLOSE_COLUMNS = frozenset(

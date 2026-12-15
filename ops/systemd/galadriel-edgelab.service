@@ -1,0 +1,26 @@
+# Edge lab (owner 2026-12-15 07:46): the option-cost-aware history test of every price-testable strategy, one strategy
+# at a time, after the close until 08:30 IST at the lowest priority (tools/edge_lab.py; it stops itself at 08:30 and
+# refuses 09:00-15:45). Read-only research: it writes only galadriel.edge_lab_runs. A strategy already tested on the
+# latest session's data is skipped, so weekend runs finish at once.
+[Unit]
+Description=Galadriel edge lab (nightly strategy history test)
+After=network-online.target galadriel-postsession.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+ExecStart=/home/galadriel/galadriel/.venv/bin/python -m tools.edge_lab nightly
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=60%
+MemoryMax=1500M
+TimeoutStartSec=17h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel
