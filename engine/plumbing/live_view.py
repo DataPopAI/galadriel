@@ -171,6 +171,18 @@ def _meta(recs: list[Record]) -> dict[str, Any] | None:
     return last
 
 
+def _scan_meta(path: Path) -> dict[str, Any] | None:
+    """The recording's newest META record, read in bounded chunks. Reading a whole Prime day's data stream into one
+    list took several GB: every restart late in the session (a deploy, the watchdog) was killed by the kernel before it
+    began catching up (2026-12-15 15:19–15:58: 15 OOM kills; tools/agents_replay.py had the same fix on 2026-12-12)."""
+    tail, last = Tail(path), None
+    while recs := tail.poll(max_frames=2000):
+        m = _meta(recs)
+        if m is not None:
+            last = m
+    return last
+
+
 def _hours(meta: Mapping[str, Any]) -> tuple[dt.time, dt.time]:
     first = str(meta["future"].get("trading_session") or "0915-1530").split("|")[0].strip(":")
     a, b = first.split("-")
@@ -1181,7 +1193,7 @@ def run(
     status_out = out.with_name("live_status.json")
     while meta is None:
         if (session / "data.galrec").exists():
-            meta = _meta(list(Tail(session / "data.galrec").poll()))
+            meta = _scan_meta(session / "data.galrec")
         if meta is None:
             now = dt.datetime.now(IST)
             # alive, waiting for the recording (the Fyers sign-in): the watchdog must not restart this
