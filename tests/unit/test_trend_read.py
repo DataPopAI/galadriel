@@ -121,7 +121,7 @@ def test_restart_rebuilds_the_same_read_and_learned_params_override(tmp_path: An
 
 
 def test_mrtie_publishes_the_read_from_live_bars() -> None:
-    from agents.mrtie import MRTIE  # noqa: PLC0415
+    from agents.mrtie import MRTIE
 
     bars = session([0.0] * 10 + [2.5] * 50, seed=17)
     ist = dt.timezone(dt.timedelta(hours=5, minutes=30))

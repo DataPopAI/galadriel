@@ -1360,6 +1360,16 @@ interface TrendReadView {
     extension_atr?: number;
     legs?: number;
   };
+  prior?: { location?: string; p?: number[] };
+  opening?: Record<string, { type?: string | null; direction?: number }>;
+  evidence?: Record<
+    string,
+    {
+      score?: number | null;
+      kappa?: number;
+      measured?: { hit_rate_15?: number | null; sessions?: number } | null;
+    }
+  >;
 }
 
 /** The fast trend read (agents/trend_read.py, owner 2026-12-15): P(up / balance / down) every minute. */
@@ -1398,6 +1408,35 @@ function TrendReadBlock({ tr, gate }: { tr: TrendReadView; gate: string }) {
           {s(mv.extension_atr)} ATR · {s(mv.legs)} legs · {s(mv.age_min)} min
         </div>
       ) : null}
+      <div className="small muted">
+        Open {nice(tr.prior?.location ?? "—")}
+        {tr.opening?.["30"]?.type
+          ? ` · ${nice(tr.opening["30"].type)}`
+          : tr.opening?.["15"]?.type
+            ? ` · ${nice(tr.opening["15"].type)}`
+            : ""}
+      </div>
+      {Object.entries(tr.evidence ?? {}).map(([k, e]) => (
+        <div key={k} className="small">
+          {k === "chain" ? "Full option chain (since open)" : "Order flow"}:{" "}
+          <b
+            className={
+              (e.score ?? 0) > 0.15
+                ? "pos"
+                : (e.score ?? 0) < -0.15
+                  ? "neg"
+                  : "muted"
+            }
+          >
+            {e.score === null || e.score === undefined ? "—" : s(e.score)}
+          </b>{" "}
+          · weight {s(e.kappa)}
+          {e.measured?.hit_rate_15 !== undefined &&
+          e.measured.hit_rate_15 !== null
+            ? ` (right ${s(Math.round(e.measured.hit_rate_15 * 100))}% over ${s(e.measured.sessions)} sessions)`
+            : " (being measured)"}
+        </div>
+      ))}
     </div>
   );
 }

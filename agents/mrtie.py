@@ -63,6 +63,7 @@ __all__ = ["FAMILIES", "MRTIE", "fuse"]
 
 from agents.daytype import _ts
 from agents.mrtie_lifecycle import LifecycleTracker
+from agents.trend_evidence import KAPPA_START, chain_score, flow_score
 from agents.trend_read import TrendRead
 from engine.strat.dtme import bars_n, confirmed_swings
 
@@ -164,6 +165,10 @@ class MRTIE:
         # published beside the day direction; the entry gate uses it when trend_gate is ACTIVE (agents/decision.py)
         self.trend_read = TrendRead(trend_params)
         self.trend_gate = trend_gate
+        # the live evidence streams' earned weights (agents/trend_evidence.py), set by the orchestrator at session
+        # start from the scored minutes; KAPPA_START until enough sessions are scored
+        self.evidence_kappa: dict[str, dict[str, Any]] = {}
+        self.evidence: dict[str, dict[str, Any]] = {}
         # the persistent trend lifecycle (owner 2026-12-14 16:57): MRTIE owns it (agents/mrtie_lifecycle.py)
         self.lifecycle = LifecycleTracker()
 
@@ -261,6 +266,16 @@ class MRTIE:
         fb = (view.get("fut_buildup") or {}).get("15m") or {}
         add("options", "OPTIONS", "futures OI buildup 15m", _FUT.get(str(fb.get("class"))) if fb.get("significant")
             else (0.0 if fb else None), 0.8, why_missing="futures OI not available")  # fmt: skip
+        # the full option chain since the open (owner 2026-12-15 11:25; agents/trend_evidence.py): every strike's OI
+        # change since the first snapshot, PCR change, the writers' walls moving, the OI analysis' own assessment
+        ch_ev = chain_score(view)
+        add("options", "OPTIONS", "full option chain since the open", ch_ev["score"], 1.0,
+            why_missing=f"option-chain OI analysis {ch_ev['status']}")  # fmt: skip
+        fl_ev = flow_score(view, imm.get("parts"))
+        self.evidence = {
+            "chain": {**ch_ev, "kappa": (self.evidence_kappa.get("chain") or {}).get("kappa", KAPPA_START)},
+            "flow": {**fl_ev, "kappa": (self.evidence_kappa.get("flow") or {}).get("kappa", KAPPA_START)},
+        }  # fmt: skip
         v, q, why = _report_item(reports.get("options"), now)
         add("options", "OPTIONS", "Options agent report", v, 0.5 * q, why_missing=why)
         # STRATEGIES
@@ -466,7 +481,13 @@ class MRTIE:
             o, h, lo, c = (float(x) for x in vals)  # type: ignore[arg-type]
             b1.append({"t": t, "o": o, "h": h, "l": lo, "c": c, "v": _f(b.get("v")) or 0.0})
         try:
-            return dict(self.trend_read.update(ctx, b1, now))
+            ev = {k: {"score": v.get("score"), "kappa": v.get("kappa")} for k, v in self.evidence.items()}
+            out = dict(self.trend_read.update(ctx, b1, now, evidence=ev))
+            out["evidence"] = {
+                k: {kk: v.get(kk) for kk in ("score", "kappa", "parts", "n")} | {"measured": self.evidence_kappa.get(k)}
+                for k, v in self.evidence.items()
+            }
+            return out
         except Exception as e:  # the read never stops MRTIE
             return {"status": "ERROR", "why": f"{type(e).__name__}: {e}"[:200]}
 

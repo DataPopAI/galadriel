@@ -51,7 +51,9 @@ class OptionsCallScorer:
         if self.last_minute == minute or not dt.time(9, 15) <= now.time() < dt.time(15, 30):
             return
         self.last_minute = minute
-        fam = (((market_state or {}).get("fusion") or {}).get("families") or {}).get("OPTIONS") or {}
+        ms = market_state or {}
+        ev = {k: (x or {}).get("score") for k, x in ((ms.get("trend_read") or {}).get("evidence") or {}).items()}
+        fam = ((ms.get("fusion") or {}).get("families") or {}).get("OPTIONS") or {}
         v = _f(fam.get("value"))
         call = "NEUTRAL" if v is None or abs(v) < LEAN else ("BULLISH" if v > 0 else "BEARISH")
         r = opt_report or {}
@@ -61,7 +63,11 @@ class OptionsCallScorer:
         self.pending.append({
             "t": minute, "call": call, "value": v, "fut": fut,
             "features": {"family_value": v, "parts": parts, "agent_direction": r.get("direction"),
-                         "agent_confidence": r.get("confidence"), "agent_status": r.get("status")},
+                         "agent_confidence": r.get("confidence"), "agent_status": r.get("status"),
+                         # the trend read's live streams (agents/trend_evidence.py), scored here so their weight
+                         # is earned: the full option chain since the open and the order flow
+                         "chain_score": ev.get("chain"), "flow_score": ev.get("flow"),
+                         "trend_read": (ms.get("trend_read") or {}).get("direction")},
         })  # fmt: skip
 
     def _fill(self, now: dt.datetime, fut: float) -> None:
@@ -101,6 +107,24 @@ class OptionsCallScorer:
             logging.getLogger("galadriel.agents.options_score").exception("options call row")
 
 
+def load_rows(dsn: str | None, day: dt.date, sessions: int = 60) -> list[dict[str, Any]]:
+    """The scored minutes of the last ``sessions`` sessions before ``day`` ([] without a database)."""
+    if not dsn:
+        return []
+    try:
+        import psycopg  # noqa: PLC0415
+
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as conn:
+            rows = conn.execute(
+                "SELECT session_date, signed, hit_15, ret_15_pts, features FROM galadriel.options_call_scores "
+                "WHERE session_date < %s AND session_date >= %s::date - %s ORDER BY ts",
+                (day, day, int(sessions * 1.6)),
+            ).fetchall()
+    except Exception:
+        return []
+    return [{"session_date": d, "signed": sg, "hit_15": h, "ret_15_pts": r, "features": f} for d, sg, h, r, f in rows]
+
+
 def _spearman(xs: list[float], ys: list[float]) -> float | None:
     from engine.core.stats import spearman_rho  # noqa: PLC0415
 
@@ -127,4 +151,7 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "ic": None if ic is None else round(ic, 3),
             "agent_calls": len(ag), "agent_hit_rate": round(sum(ag) / len(ag), 3) if ag else None,
         }  # fmt: skip
+    from agents.trend_evidence import kappas_from_rows  # noqa: PLC0415
+
+    out["streams"] = kappas_from_rows(rows)
     return out

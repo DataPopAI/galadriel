@@ -66,6 +66,11 @@ PARAMS: dict[str, Any] = {
     "NU": 4.0,  # Student-t degrees of freedom (heavy tails)
     "VOL_HL": 20.0,  # minutes, half-life of the |r| EWMA
     "FLOW_MU": 0.5,  # mean OFI z in a trending state
+    # live evidence streams (agents/trend_evidence.py: the full option chain since the open, the order flow): each a
+    # score in [−1, 1] read as N(±EVID_MU, EVID_SD) in UP / DOWN and N(0, EVID_SD) in BALANCE, its log-likelihood
+    # tempered by the stream's earned weight κ ∈ [0, 1]
+    "EVID_MU": 0.5,
+    "EVID_SD": 0.5,
     "P_EARLY": 0.65,
     "P_CONFIRM": 0.80,
     "P_BALANCE": 0.60,
@@ -258,8 +263,11 @@ class TrendRead:
         self.history: list[tuple[str, float, float, float]] = []
 
     def update(self, ctx: Mapping[str, Any], b1: Sequence[Mapping[str, Any]], now: dt.datetime,
-               flow_z: Mapping[str, float] | None = None) -> dict[str, Any]:  # fmt: skip
-        """``b1``: the session's CLOSED 1-minute bars (t as datetime); ``flow_z``: {bar time iso → OFI z} when live."""
+               flow_z: Mapping[str, float] | None = None,
+               evidence: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:  # fmt: skip
+        """``b1``: the session's CLOSED 1-minute bars (t as datetime); ``flow_z``: {bar time iso → OFI z} when live;
+        ``evidence``: {stream → {"score": [−1, 1], "kappa": [0, 1]}} — the live streams' current readings, applied to
+        each newly closed bar (agents/trend_evidence.py)."""
         if self.day != now.date():
             self.reset(now.date())
         bars = [b for b in b1 if not b.get("forming")]
@@ -295,6 +303,12 @@ class TrendRead:
             if fz is not None:
                 fm = float(pr["FLOW_MU"])
                 logs = [lg - 0.5 * (fz - m) ** 2 for lg, m in zip(logs, (fm, 0.0, -fm), strict=True)]
+            for ev in (evidence or {}).values():
+                x, k = _f(ev.get("score")), _f(ev.get("kappa"))
+                if x is None or not k:
+                    continue
+                em, es = float(pr["EVID_MU"]), float(pr["EVID_SD"])
+                logs = [lg - k * 0.5 * ((x - m) / es) ** 2 for lg, m in zip(logs, (em, 0.0, -em), strict=True)]
             top = max(logs)
             self.p = _norm([q * math.exp(lg - top) for q, lg in zip(pred, logs, strict=True)])
             self.n += 1
@@ -303,6 +317,8 @@ class TrendRead:
             pu, pb, pd = (round(x, 4) for x in self.p)
             self.history = [*self.history[-400:], (str(b["t"]), pu, pb, pd)]
         self.report = self._report(bars, atr)
+        self.report["evidence"] = {k: {"score": v.get("score"), "kappa": v.get("kappa")}
+                                   for k, v in (evidence or {}).items()}  # fmt: skip
         return self.report
 
     def _apply(self, key: str, lr: Sequence[float]) -> None:

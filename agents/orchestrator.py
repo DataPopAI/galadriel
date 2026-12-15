@@ -60,6 +60,7 @@ from agents.learning import FACTORS, Learner
 from agents.memory_ctx import MemoryStore
 from agents.mrtie import MRTIE
 from agents.options_score import OptionsCallScorer
+from agents.options_score import load_rows as load_scored_rows
 from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.orb_review import evaluate as orb_evaluate
@@ -79,6 +80,7 @@ from agents.supervisor import Supervisor, open_structure
 from agents.trace import Tracer, report_status, view_inputs
 from agents.trend import STRATEGY_ID as TREND_ID
 from agents.trend import trend_plan, trend_state
+from agents.trend_evidence import kappas_from_rows
 from agents.trend_lifecycle import TrendLifecycle
 from agents.trend_read import load_params as load_trend_params
 from engine.opt.buildup import chain_buildup
@@ -320,6 +322,7 @@ class Orchestrator:
                 "uncertainty": (ms.get("uncertainty") or {}).get("value"),
                 "lifecycle": {k: (ms.get("lifecycle") or {}).get(k) for k in (
                     "current_lifecycle_phase", "confirmed_direction", "developing_direction", "trend_maturity")},
+                "trend_read": _tr_brief(ms),
             }  # fmt: skip
             # market structure on closed 5-minute bars (engine/ind/smc.py; owner 2026-12-14 17:19): BOS / CHoCH / MSS,
             # open fair value gaps and valid order blocks — the Indicators desk reads structure, the Orderbook desk
@@ -392,6 +395,10 @@ class Orchestrator:
             self.supervisor.dtme_cfg = merge_config(load_config_rows(os.environ.get("ENGINE_DSN")))
             # daily context for the router / ORB: daily ATR, previous 5-minute closes, time-of-day volume
             self.orb_ctx = context_from_db(os.environ.get("ENGINE_DSN"), now.date())
+            # the trend read's live streams (full option chain, order flow): their weight from their measured hit
+            # rate over the last sessions (agents/trend_evidence.py; owner 2026-12-15 11:25)
+            if self.store is not None:
+                self.mrtie.evidence_kappa = kappas_from_rows(load_scored_rows(os.environ.get("ENGINE_DSN"), now.date()))
             self.orb_state = {}
             self._learn(now)
             self.day_ctx, self.vix_open, self.ctx_size = {}, None, None
@@ -1595,7 +1602,24 @@ def _ms_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:
         "smc")} | {
         "history": (lc.get("history") or [])[-8:]}  # fmt: skip
     fu = ms.get("fusion") or {}
-    return {**out, "families": fu.get("families"), "weights": fu.get("weights"), "n_eff": fu.get("n_eff")}
+    return {**out, "families": fu.get("families"), "weights": fu.get("weights"), "n_eff": fu.get("n_eff"),
+            "trend_read": _tr_brief(ms)}  # fmt: skip
+
+
+def _tr_brief(ms: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The fast trend read for the agents (agents/trend_read.py): probabilities, the move's age, the open read and
+    the live option-chain / order-flow evidence with their earned weights."""
+    tr = ms.get("trend_read") or {}
+    if tr.get("status") != "OK":
+        return None
+    op = tr.get("opening") or {}
+    return {"direction": tr.get("direction"), "conviction": tr.get("conviction"), "p_up": tr.get("p_up"),
+            "p_balance": tr.get("p_balance"), "p_down": tr.get("p_down"), "late": tr.get("late"),
+            "fading": tr.get("fading"), "move": tr.get("move"), "gate": ms.get("trend_gate"),
+            "open_type_30m": (op.get("30") or op.get("15") or {}).get("type"),
+            "open_location": (tr.get("prior") or {}).get("location"), "ib": op.get("ib"),
+            "evidence": {k: {"score": v.get("score"), "weight": v.get("kappa")}
+                         for k, v in (tr.get("evidence") or {}).items()}}  # fmt: skip
 
 
 def _pm_single(pos: Mapping[str, Any], m: Mapping[str, Any], sup: Mapping[str, Any]) -> dict[str, Any]:

@@ -95,6 +95,15 @@ interface Tester {
     sessions: number;
     h15: HitBlock;
     h30: HitBlock;
+    streams?: Record<
+      string,
+      {
+        kappa: number;
+        hit_rate_15: number | null;
+        calls: number;
+        sessions: number;
+      }
+    >;
   };
   lab_last_run: string | null;
 }
@@ -349,6 +358,20 @@ export function StrategyTesterPage(): React.JSX.Element {
                   {num(ov.h30.ic, 3)}
                 </td>
               </tr>
+              {Object.entries(ov.streams ?? {}).map(([k, v]) => (
+                <tr key={k}>
+                  <td>
+                    {k === "chain"
+                      ? "Full option chain (since open)"
+                      : "Order flow"}
+                    , 15 min
+                  </td>
+                  <td>
+                    {pct(v.hit_rate_15)} of {v.calls} · trend-read weight{" "}
+                    {num(v.kappa, 2)}
+                  </td>
+                </tr>
+              ))}
               <tr>
                 <td>Options agent, 15 / 30 min</td>
                 <td>

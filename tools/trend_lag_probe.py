@@ -42,9 +42,7 @@ def stat(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def measure(
-    b1: list[dict[str, Any]], t: dt.datetime, u: int, flat_px: float, open_px: float
-) -> dict[str, Any]:
+def measure(b1: list[dict[str, Any]], t: dt.datetime, u: int, flat_px: float, open_px: float) -> dict[str, Any]:
     """Call at time t in direction u: how much of the day's directional range was already done, what was left."""
     px = next(b["c"] for b in reversed(b1) if b["t"] < t)
     sess = [b for b in b1 if b["t"].time() < FLAT]

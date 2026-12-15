@@ -1436,3 +1436,18 @@ proof before ACTIVE: tools/trend_read_fit.py (fit on 2019–2022 only; CONFIRM 2
 show an earlier first call with a hit rate no worse than the current backbone's − 0.02; --write refuses otherwise).
 Step 0 (the current lag): tools/trend_lag_probe.py. Tests: tests/unit/test_trend_read.py, test_trend_read_fit.py,
 test_entry_gate.py (ACTIVE / RECORD).
+
+**Option chain and order flow in the trend read (11:25: "should we use live options chain overall analysis of full
+options chain throughout the day … Should we leave orderflow out?").** Both are used (agents/trend_evidence.py):
+* CHAIN SCORE from the Options desk's full-chain OI analysis (every strike of the trade expiry): put vs call OI added
+  since the open, PCR change since the open, the 15-minute positioning lean, the call / put OI walls' shift, the
+  analysis' overall assessment, net writer bias and the 15-minute futures OI buildup. It is also a new MRTIE OPTIONS
+  item ("full option chain since the open"), so the fusion, the lifecycle and the per-strategy ledgers' options-agreed
+  flag see it too.
+* FLOW SCORE from the Orderbook desk: OFI, delta share, the 60-second executed flow imbalance, the CVD slope.
+Each enters the trend filter as a Gaussian likelihood tempered by an EARNED weight κ: 0.25 until 10 sessions are
+scored, then κ = clip((hit₁₅ − 0.5) / 0.08, 0, 1) × n / (n + 20) from its own 15-minute hit rate, measured every minute
+(galadriel.options_call_scores features chain_score / flow_score) and loaded at session start. A stream no better
+than a coin goes to weight 0. Agents see the read in market_state_context / market_state.trend_read (strategist rule
+7b). Dashboard: the trend-read block shows both streams with their weights; the Strategy tester's options card shows
+their measured hit rates. Tests: tests/unit/test_trend_evidence.py.
