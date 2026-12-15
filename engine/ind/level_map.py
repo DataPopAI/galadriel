@@ -84,6 +84,7 @@ MAP_REACH = 2.0  # pre-market levels kept within 2 × the mean daily range of th
 STRONG_SCORE = 7.0
 MEDIUM_SCORE = 4.0
 WALL_SPAN = 600.0  # strikes within ±600 pts of spot compete for the wall
+WALL_STEP = 50.0  # Nifty strike interval
 WALL_DOMINANCE = 1.3  # leader OI vs the median of its ±2 neighbouring strikes
 WALL_ADJ = 0.7  # an adjacent strike with ≥ 70 % of the leader's OI widens the wall's band
 WALL_PERSIST_MIN = 15
@@ -234,8 +235,12 @@ class WallTracker:
         spot = fut - basis
         new: list[dict[str, Any]] = []
         for kind in ("CE", "PE"):
+            # a call wall is overhead supply, a put wall support below: calls at strikes from one step under spot up,
+            # puts from one step over spot down (an at- or in-the-money put is not a floor under price)
             oi = {float(r["strike"]): float(r["oi"]) for r in rows
-                  if r.get("type") == kind and abs(float(r["strike"]) - spot) <= WALL_SPAN}  # fmt: skip
+                  if r.get("type") == kind and abs(float(r["strike"]) - spot) <= WALL_SPAN
+                  and (float(r["strike"]) >= spot - WALL_STEP if kind == "CE"
+                       else float(r["strike"]) <= spot + WALL_STEP)}  # fmt: skip
             lead = self._leader(oi)
             cur = self.walls.get(kind)
             if cur is None:
@@ -247,7 +252,7 @@ class WallTracker:
                 continue
             cur["oi"] = oi.get(cur["strike"], cur["oi"])
             # defence while price tests the wall (within one strike step of it, in futures terms)
-            step = 50.0
+            step = WALL_STEP
             wall_fut = cur["strike"] + cur["basis"]
             if abs(fut - wall_fut) <= step:
                 if cur["test_oi"] is None:
@@ -303,7 +308,8 @@ class LevelMap:
         self.ib_done = False
         self.walls = WallTracker()
         self.wall_level: dict[str, str] = {}  # kind → level id of the current wall
-        self.swings_done: set[int] = set()
+        self.swings_done: set[str] = set()  # bar times of the swing extremes already judged
+        self.last_t: str | None = None
         self.last: float | None = None
 
     # -- construction -------------------------------------------------------------------------------
@@ -399,8 +405,13 @@ class LevelMap:
             return
         if not self.built:
             self._build(body, closed[0])
-        for i in range(self.n_closed, len(closed)):
-            self._on_bar(closed, i, ob or {}, now_ns)
+        # by bar time, never by position: a caller's bar list can be shorter on a later call (a view rebuilt while
+        # catching up), and re-reading bars by index then replayed them as new tests (2026-12-15 replay: 283 "tests")
+        for i in range(len(closed)):
+            t = str(closed[i].get("t"))
+            if self.last_t is None or t > self.last_t:
+                self._on_bar(closed, i, ob or {}, now_ns)
+                self.last_t = t
         self.n_closed = len(closed)
         px = fut if fut is not None else float(closed[-1]["c"])
         self.last = px
@@ -435,18 +446,18 @@ class LevelMap:
             self.ib_done = True
         # proven rejection swings: the bar REJ_K back, once both sides of it are known
         j = i - REJ_K
-        if j >= REJ_K and j not in self.swings_done:
+        if j >= REJ_K and str(closed[j].get("t")) not in self.swings_done:
             win = closed[j - REJ_K : i + 1]
             s = closed[j]
             sh, sl = float(s["h"]), float(s["l"])
             after = closed[j + 1 : i + 1]
             if sh >= max(float(x["h"]) for x in win) and sh - min(float(x["l"]) for x in after) >= REJ_ATR * atr:
-                self.swings_done.add(j)
+                self.swings_done.add(str(s.get("t")))
                 lv = self._add("EVENT", sh, sh - 0.25 * atr, sh, W_REJ, f"rejection high {str(s.get('t'))[11:16]}",
                                at, c)  # fmt: skip
                 lv.events.append(f"{at} rejected from {sh:.0f}")
             elif sl <= min(float(x["l"]) for x in win) and max(float(x["h"]) for x in after) - sl >= REJ_ATR * atr:
-                self.swings_done.add(j)
+                self.swings_done.add(str(s.get("t")))
                 lv = self._add("EVENT", sl, sl, sl + 0.25 * atr, W_REJ, f"rejection low {str(s.get('t'))[11:16]}",
                                at, c)  # fmt: skip
                 lv.events.append(f"{at} rejected from {sl:.0f}")
@@ -501,8 +512,8 @@ class LevelMap:
             if lv.touching and away >= HOLD_ATR * atr:
                 lv.touching = False
                 lv.hold(at, f"held ({away:.0f} pts away)")
-            elif lv.touching and not touched:
-                lv.touching = False
+            # a test ends only when price has LEFT the level (held: ≥ HOLD_ATR × ATR on its side; or accepted beyond),
+            # not when one bar misses the band — otherwise a level price sits on counts a "test" every other minute
 
     def _on_chain(self, options: Mapping[str, Any], fut: float, minute: int | None) -> None:
         for e in self.walls.update(options, fut, minute):

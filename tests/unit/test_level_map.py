@@ -137,3 +137,37 @@ def test_wall_enters_the_map_and_replay_matches_incremental() -> None:
     assert any(lv.wall is not None and lv.wall["kind"] == "CE" for lv in lm.levels)
     rp = replay_map(_body(bars, ch))
     assert [(lv.id, lv.price, lv.state) for lv in rp.levels] == [(lv.id, lv.price, lv.state) for lv in lm.levels]
+
+
+def test_price_sitting_on_a_level_is_one_test_not_one_per_bar() -> None:
+    # price oscillates a few points around the previous-day low (25,900) for 60 minutes, never leaving it
+    path = [25940.0] * 3 + [25900.0 + (4 if i % 2 else -4) for i in range(60)]
+    bars = _walk(path)
+    lm = LevelMap()
+    for i in range(1, len(bars) + 1):
+        lm.update(_body(bars[:i]), bars[:i])
+    pdl = next(lv for lv in lm.levels if any("prev-day low" in s for s in lv.sources))
+    assert pdl.tests <= 2
+
+
+def test_put_wall_is_never_above_spot() -> None:
+    ks = [25700.0 + 50 * i for i in range(13)]
+    pe = {**dict.fromkeys(ks, 100.0), 26200.0: 900.0, 25750.0: 400.0}  # the biggest put OI is in the money
+    ce = {**dict.fromkeys(ks, 100.0), 26200.0: 500.0}
+    wt = WallTracker()
+    wt.update(_chain(ce, pe), 26050.0, 600)  # spot 25,950
+    assert wt.walls["PE"]["strike"] <= 25950.0 + 50
+    assert wt.walls["CE"]["strike"] >= 25950.0 - 50
+
+
+def test_a_shorter_bar_list_never_replays_bars() -> None:
+    path = [25930.0] * 5 + [25915, 25905, 25880, 25878, 25879, 25910, 25925, 25935] + [25935.0] * 5
+    bars = _walk(path)
+    a, b = LevelMap(), LevelMap()
+    for i in range(1, len(bars) + 1):
+        a.update(_body(bars[:i]), bars[:i])
+        b.update(_body(bars[:i]), bars[:i])
+        b.update(_body(bars[: max(1, i - 6)]), bars[: max(1, i - 6)])  # a rebuilt, shorter view in between
+    assert [(lv.id, lv.tests, lv.holds, lv.state) for lv in a.levels] == [
+        (lv.id, lv.tests, lv.holds, lv.state) for lv in b.levels
+    ]
