@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import sys
 from collections.abc import Mapping, Sequence
@@ -57,11 +58,19 @@ START_MIN, END_MIN = 5, 330  # 09:20 … 14:45
 RIDGE = 1.0
 CLASSES = ("UP", "BALANCE", "DOWN")
 ENTER_GRID = (0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
-HOLD_GRID = (1, 3, 5)
+HOLD_GRID = (1, 3, 5, 10)
 FEATURES = (
     "r5", "r15", "r30", "r60", "er10", "er30", "vw", "vwslope", "pos", "dhi", "dlo", "open_ret", "gap", "hhll",
     "delta15", "mins", "or_state", "rv", "trend20", "ret5", "r15_er10", "r30_er30", "vw_slope", "r5_r30",
+    # owner 2026-12-15 20:49 — the textbook trend formulas, each causal (past bars only):
+    "lz5", "lz15", "lz30", "lz60",  # log-return momentum, volatility-scaled: ln(P_t/P_t−k) / (σ₁ √k) (TSMOM)
+    "ac1_30", "vr5_60",  # lag-1 autocorrelation of 1-min returns (30 min); variance ratio VR(5) (Lo–MacKinlay, 60 min)
+    "ma10", "ma20", "ma50",  # price vs SMA_n, normalised: (P − SMA_n) / (σ₁ √n) (stationary across levels)
+    "ts15", "ts30", "ts45",  # OLS slope t-statistic of log price over the last n minutes (backward trend scanning)
+    "comp",  # weighted composite: ⅓ MA20 position + ⅓ open-to-now move + ⅓ close location in the day's range
+    "cusum_up", "cusum_dn",  # symmetric CUSUM filter (structural-break detector), h = 3 σ₁, normalised by h
 )  # fmt: skip
+BASE_N = 24  # the first 24 features: the model of run 3 (to measure what the formulas add)
 
 
 # -- truth ------------------------------------------------------------------------------------------------------
@@ -131,7 +140,38 @@ def features(bars: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any]) -> np.nd
     orh = float(h[:15].max())
     orl = float(lo[:15].min())
     r1 = np.diff(c, prepend=c[0])
-    sig = float(sg or (np.std(r1[1:]) if n > 2 else 1.0)) or 1.0
+    sig = float(sg or 4e-4 * float(c[0])) or 1.0
+    lp = np.log(c)
+    lr1 = np.diff(lp, prepend=lp[0])
+    # σ of 1-minute log returns from the PREVIOUS sessions (ctx sigma_1m, points) — never today's later bars
+    sl = float(sg) / float(c[0]) if sg else 4e-4
+    cs = np.cumsum(c)
+    h_cu = 3 * sl
+    cu_up, cu_dn = np.zeros(n), np.zeros(n)
+    su = sd_ = 0.0
+    for i in range(1, n):
+        su, sd_ = max(0.0, su + lr1[i]), min(0.0, sd_ + lr1[i])
+        cu_up[i], cu_dn[i] = su / h_cu, -sd_ / h_cu
+        if su >= h_cu or -sd_ >= h_cu:
+            su = sd_ = 0.0
+
+    def tstat(i: int, k: int) -> float:
+        j = max(0, i - k + 1)
+        y = lp[j : i + 1]
+        m = len(y)
+        if m < 5:
+            return 0.0
+        t_ = np.arange(m, dtype=float)
+        tt = t_ - t_.mean()
+        b = float((tt * (y - y.mean())).sum() / (tt * tt).sum())
+        res = y - (y.mean() + b * tt)
+        se = math.sqrt(max(float((res * res).sum()) / (m - 2), 1e-18) / float((tt * tt).sum()))
+        return max(-20.0, min(20.0, b / se))
+
+    def sma(i: int, k: int) -> float:
+        j = max(0, i - k + 1)
+        return float((cs[i] - (cs[j - 1] if j > 0 else 0.0)) / (i - j + 1))
+
     x = np.zeros((n, len(FEATURES)))
     for i in range(n):
 
@@ -162,6 +202,24 @@ def features(bars: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any]) -> np.nd
         f["r30_er30"] = f["r30"] * f["er30"]
         f["vw_slope"] = f["vw"] * (1.0 if f["vwslope"] > 0 else -1.0 if f["vwslope"] < 0 else 0.0)
         f["r5_r30"] = f["r5"] * (1.0 if f["r30"] > 0 else -1.0)
+        for k in (5, 15, 30, 60):
+            f[f"lz{k}"] = float(lp[i] - lp[max(0, i - k)]) / (sl * math.sqrt(k))
+        a30 = lr1[max(1, i - 29) : i + 1]
+        f["ac1_30"] = float(np.corrcoef(a30[:-1], a30[1:])[0, 1]) if len(a30) >= 10 and np.std(a30) > 0 else 0.0
+        if not math.isfinite(f["ac1_30"]):
+            f["ac1_30"] = 0.0
+        a60 = lr1[max(1, i - 59) : i + 1]
+        if len(a60) >= 20 and np.var(a60) > 0:
+            r5_ = np.convolve(a60, np.ones(5), "valid")
+            f["vr5_60"] = min(5.0, float(np.var(r5_)) / (5 * float(np.var(a60))))
+        else:
+            f["vr5_60"] = 1.0
+        for k in (10, 20, 50):
+            f[f"ma{k}"] = (c[i] - sma(i, k)) / (c[i] * sl * math.sqrt(k))
+        for k in (15, 30, 45):
+            f[f"ts{k}"] = tstat(i, k)
+        f["comp"] = (max(-1.0, min(1.0, f["ma20"] / 2)) + max(-1.0, min(1.0, f["open_ret"] / 0.5)) + 2 * f["pos"]) / 3
+        f["cusum_up"], f["cusum_dn"] = float(cu_up[i]), float(cu_dn[i])
         x[i] = [f[k] for k in FEATURES]
     return x
 
@@ -245,11 +303,14 @@ def score(days: Sequence[tuple[list[int], list[int], Sequence[float]]]) -> dict[
                 continue
             nleg += 1
             hit = next((i for i in range(s, e + 1) if pr[i] == d), None)
+            mv = (cl[e] - cl[max(s - 1, 0)]) * d
             if hit is not None:
                 det += 1
                 delays.append(hit - s)
-                mv = (cl[e] - cl[max(s - 1, 0)]) * d
                 dones.append((cl[hit] - cl[max(s - 1, 0)]) * d / mv if mv > 0 else 0.0)
+            else:  # a missed leg counts as found at its end (the fair delay: a detector cannot win by missing legs)
+                delays.append(e - s + 1)
+                dones.append(1.0)
     f1 = []
     for k in range(3):
         tp_, fp_, fn_ = conf[k, k], conf[:, k].sum() - conf[k, k], conf[k, :].sum() - conf[k, k]
@@ -319,6 +380,61 @@ def window(seq: Sequence[Any]) -> list[Any]:
     return list(seq[START_MIN:END_MIN])
 
 
+def detector(name: str, x: np.ndarray) -> list[int]:
+    """The owner's formulas as stand-alone trend detectors (thresholds declared before any run, textbook values)."""
+    col = {k: x[:, FEATURES.index(k)] for k in FEATURES}
+    out: list[int] = []
+    for i in range(len(x)):
+        if name == "tsmom":  # 30-min log-return momentum ≥ 2 σ
+            z = col["lz30"][i]
+            out.append((1 if z > 0 else -1) if abs(z) >= 2.0 else 0)
+        elif name == "tsmom_vr":  # the same, only while returns are positively autocorrelated (VR(5) > 1)
+            z = col["lz30"][i]
+            out.append((1 if z > 0 else -1) if abs(z) >= 2.0 and col["vr5_60"][i] > 1.0 else 0)
+        elif name == "macross":  # price above SMA10 above SMA20 above SMA50 (each ≥ 0.5 σ apart), or the mirror
+            m10, m20, m50 = col["ma10"][i], col["ma20"][i], col["ma50"][i]
+            out.append(1 if m10 > 0.5 and m20 > 0.5 and m50 > 0.5 else -1 if m10 < -0.5 and m20 < -0.5 and m50 < -0.5
+                       else 0)  # fmt: skip
+        elif name == "regslope":  # the strongest backward OLS-slope t-statistic ≥ 3
+            ts = [col["ts15"][i], col["ts30"][i], col["ts45"][i]]
+            t = max(ts, key=abs)
+            out.append((1 if t > 0 else -1) if abs(t) >= 3.0 else 0)
+        elif name == "composite":  # weighted composite score ≥ 0.5
+            v = col["comp"][i]
+            out.append((1 if v > 0 else -1) if abs(v) >= 0.5 else 0)
+        elif name == "cusum":  # the last CUSUM event's side, until the opposite one
+            prev = out[-1] if out else 0
+            up, dn = col["cusum_up"][i], col["cusum_dn"][i]
+            out.append(1 if up >= 0.999 else -1 if dn >= 0.999 else prev)
+        else:
+            raise ValueError(name)
+    return out
+
+
+DETECTORS = ("tsmom", "tsmom_vr", "macross", "regslope", "composite", "cusum")
+MAX_CHANGES = 6.0  # label changes a day a trader can use; more is penalised when choosing thresholds
+
+
+def choose(design: Sequence[Mapping[str, Any]], model: Mapping[str, Any], cols: Sequence[int]) -> dict[str, Any]:
+    best: tuple[float, float, int] | None = None
+    grid = []
+    for enter in ENTER_GRID:
+        for hold in HOLD_GRID:
+            days = []
+            for s in design:
+                p = predict(model, s["x"][:, cols])
+                days.append((window(s["y"]), window(label_path(p, enter, hold)), window(s["c"])))
+            sc = score(days)
+            keep = ("macro_f1", "delay_median_min", "wrong_direction_share", "label_changes_per_day")
+            grid.append({"enter": enter, "hold": hold, **{k: sc[k] for k in keep}})
+            key = (sc["macro_f1"] - 0.002 * float(sc["delay_median_min"] or 60)
+                   - 0.01 * max(0.0, float(sc["label_changes_per_day"] or 0) - MAX_CHANGES))  # fmt: skip
+            if best is None or key > best[0]:
+                best = (key, enter, hold)
+    assert best is not None
+    return {"enter": best[1], "hold": best[2], "grid": grid}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--write", action="store_true")
@@ -330,33 +446,21 @@ def main() -> int:
     dsn = os.environ["ENGINE_DSN"]
     d0, d1 = PERIODS["DESIGN"]
     design = load(dsn, d0, d1, with_backbone=False)
-    xs = np.vstack([s["x"][START_MIN:END_MIN] for s in design])
     ys = np.concatenate([[1 - v for v in window(s["y"])] for s in design])  # UP 0, BALANCE 1, DOWN 2
-    model = fit_logit(xs, ys)
-    choose = []
-    best = None
-    for enter in ENTER_GRID:
-        for hold in HOLD_GRID:
-            days = []
-            for s in design:
-                p = predict(model, s["x"])
-                days.append((window(s["y"]), window(label_path(p, enter, hold)), window(s["c"])))
-            sc = score(days)
-            keep = ("macro_f1", "delay_median_min", "wrong_direction_share", "label_changes_per_day")
-            choose.append({"enter": enter, "hold": hold, **{k: sc[k] for k in keep}})
-            key = sc["macro_f1"] - 0.002 * float(sc["delay_median_min"] or 60)
-            if best is None or key > best[0]:
-                best = (key, enter, hold)
-    assert best is not None
-    _, enter, hold = best
-    wa = np.array(model["w"])[:-1]
-    lean = dict(zip(FEATURES, np.round(wa[:, 0] - wa[:, 2], 3).tolist(), strict=True))  # UP minus DOWN weight
+    models: dict[str, dict[str, Any]] = {}
+    for name, cols in (("model_base", list(range(BASE_N))), ("model_all", list(range(len(FEATURES))))):
+        xs = np.vstack([s["x"][START_MIN:END_MIN][:, cols] for s in design])
+        mdl = fit_logit(xs, ys)
+        ch = choose(design, mdl, cols)
+        wa = np.array(mdl["w"])[:-1]
+        names = [FEATURES[c] for c in cols]
+        models[name] = {"model": mdl, "cols": cols, "enter": ch["enter"], "hold": ch["hold"], "grid": ch["grid"],
+                        "lean": dict(sorted(zip(names, np.round(wa[:, 0] - wa[:, 2], 3).tolist(), strict=True),
+                                            key=lambda kv: -abs(kv[1]))[:12])}  # fmt: skip
     out: dict[str, Any] = {
         "design_sessions": len(design),
         "design_label_mix": [round(float((ys == k).mean()), 3) for k in range(3)],
-        "chosen": {"enter": enter, "hold": hold},
-        "design_grid": choose,
-        "weights_up_minus_down": lean,
+        "models": {k: {kk: v[kk] for kk in ("enter", "hold", "lean")} for k, v in models.items()},
         "test": {},
     }
     ok = True
@@ -364,22 +468,26 @@ def main() -> int:
         p0, p1 = PERIODS[name]
         data = load(dsn, p0, min(p1, now.date().isoformat()), with_backbone=True)
         res: dict[str, Any] = {}
-        for arm in ("model", "backbone", "rule"):
+        for arm in (*models, "backbone", "rule", *DETECTORS):
             days = []
             for s in data:
-                if arm == "model":
-                    path = label_path(predict(model, s["x"]), enter, hold)
+                if arm in models:
+                    mm = models[arm]
+                    path = label_path(predict(mm["model"], s["x"][:, mm["cols"]]), mm["enter"], mm["hold"])
                 elif arm == "backbone":
                     path = s["bb"]
-                else:
+                elif arm == "rule":
                     path = rule_path(s["x"])
+                else:
+                    path = detector(arm, s["x"])
                 days.append((window(s["y"]), window(path), window(s["c"])))
             res[arm] = score(days)
-        m, b = res["model"], res["backbone"]
+        m, b = res["model_all"], res["backbone"]
         verdict = {
             "earlier": (m["delay_median_min"] or 1e9) <= (b["delay_median_min"] or 0) - 10,
             "more_accurate": m["macro_f1"] >= b["macro_f1"] + 0.03,
             "not_more_wrong": m["wrong_direction_share"] <= b["wrong_direction_share"],
+            "usable_changes": (m["label_changes_per_day"] or 99) <= 2 * MAX_CHANGES,
         }
         res["verdict"] = verdict
         res["sessions"] = len(data)
@@ -391,9 +499,11 @@ def main() -> int:
 
         from engine.plumbing.paths import state_dir  # noqa: PLC0415
 
+        mm = models["model_all"]
         dest = Path(state_dir()) / "learned" / "trend_nowcast.json"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps({"model": model, "enter": enter, "hold": hold, "fitted": now.isoformat()}))
+        dest.write_text(json.dumps({"model": mm["model"], "cols": mm["cols"], "enter": mm["enter"],
+                                    "hold": mm["hold"], "fitted": now.isoformat()}))  # fmt: skip
         out["written"] = str(dest)
     json.dump(out, sys.stdout, default=str)
     print()
