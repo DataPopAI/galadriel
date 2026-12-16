@@ -1,35 +1,59 @@
-/** MRTIE early trend-transition layers (agents/mrtie_early.py, owner 2026-12-16 08:34): A early warning and
- * B developing beside the confirmed direction (C). Advisory only — they never authorise a trade. */
+/** MRTIE early trend-transition layers v3 (agents/mrtie_early.py, owner 2026-12-16): A early warning and B
+ * developing beside the confirmed direction (C). Live path every cycle, closed-bar path every minute. Advisory only
+ * — they never authorise a trade. */
 export interface EarlyTransitionView {
   state?: string;
   why?: string;
   layer?: string;
   direction?: string;
-  since_bars?: number;
   trigger_price?: number | null;
+  confidence?: number;
+  relation_to_day?: string;
   lifecycle_hint?: string | null;
-  provisional?: {
-    state?: string;
+  live?: {
     price?: number;
     transition_score?: number;
+    confidence?: number;
+    z5?: number | null;
+    z15?: number | null;
+    flow?: number | null;
+    advanced?: boolean;
   } | null;
   measures?: {
+    z5?: number | null;
+    z15?: number | null;
+    z30?: number | null;
     cusum_up?: number;
     cusum_down?: number;
-    er?: number | null;
-    displacement_atr?: number | null;
+    er15?: number | null;
     acceleration?: number | null;
+    sigma_local?: number | null;
+    flow?: number | null;
     ofi?: number | null;
     vdi?: number | null;
+    price_up?: number;
+    price_down?: number;
     bullish_score?: number;
     bearish_score?: number;
     transition_score?: number;
+    swing_low?: number | null;
+    swing_high?: number | null;
+    families?: string[];
   };
   confirmed?: { direction?: string; strength?: string; confirmed?: boolean };
   params_source?: string;
   passed_history_test?: boolean | null;
   latency?: { compute_ms?: number; bar_close_to_update_sec?: number | null };
-  events?: { event_id: string; bar_ts: string; state: string; price: number }[];
+  events?: {
+    event_id: string;
+    bar_ts: string;
+    state: string;
+    price: number;
+    live?: boolean;
+    relation_to_day?: string;
+    liquidity_sweep?: boolean;
+    structure_broken?: boolean;
+  }[];
 }
 
 const n = (x?: number | null, d = 2) =>
@@ -61,19 +85,27 @@ export function EarlyTransitionBlock({ et }: { et: EarlyTransitionView }) {
       <b className={tone}>{s.replaceAll("_", " ")}</b>
       <span className="muted">
         {" "}
-        · layer {et.layer ?? "—"}
-        {et.trigger_price ? ` · trigger ${n(et.trigger_price, 1)}` : ""}
-        {et.provisional?.state && et.provisional.state !== s
-          ? ` · forming bar: ${et.provisional.state.replaceAll("_", " ")}`
+        · layer {et.layer ?? "—"} · confidence {n(et.confidence)}
+        {et.relation_to_day && et.relation_to_day !== "NO_DAY_TREND"
+          ? ` · ${et.relation_to_day.replaceAll("_", " ").toLowerCase()}`
           : ""}
+        {et.trigger_price ? ` · flagged at ${n(et.trigger_price, 1)}` : ""}
       </span>
       <div className="muted">
         T {n(m.transition_score)} (B {n(m.bullish_score)} / R{" "}
-        {n(m.bearish_score)}) · CUSUM +{n(m.cusum_up, 1)} / −
-        {n(m.cusum_down, 1)} · ER {n(m.er)} · displacement{" "}
-        {n(m.displacement_atr)} ATR₁ · accel {n(m.acceleration)} · OFI{" "}
-        {n(m.ofi)} · VDI {n(m.vdi)}
+        {n(m.bearish_score)}; families {(m.families ?? []).join(" + ") || "—"})
+        · z 5/15/30 m {n(m.z5, 1)} / {n(m.z15, 1)} / {n(m.z30, 1)} · CUSUM +
+        {n(m.cusum_up, 1)} / −{n(m.cusum_down, 1)} · ER₁₅ {n(m.er15)} · σ local{" "}
+        {n(m.sigma_local, 1)} · flow {n(m.flow)} (OFI {n(m.ofi)}, VDI {n(m.vdi)}
+        )
       </div>
+      {et.live ? (
+        <div className="muted">
+          Live {n(et.live.price, 1)}: T {n(et.live.transition_score)}, z₁₅{" "}
+          {n(et.live.z15, 1)}, flow {n(et.live.flow)}
+          {et.live.advanced ? " — advanced before the 1-min close" : ""}
+        </div>
+      ) : null}
       <div className="muted">
         Confirmed (layer C, trades only here): {c.direction ?? "—"}{" "}
         {c.strength ?? ""}
@@ -94,7 +126,7 @@ export function EarlyTransitionBlock({ et }: { et: EarlyTransitionView }) {
           {last
             .map(
               (e) =>
-                `${e.bar_ts.slice(11, 16)} ${e.state.replaceAll("_", " ").toLowerCase()}`,
+                `${e.bar_ts.slice(11, 16)} ${e.state.replaceAll("_", " ").toLowerCase()}${e.live ? " (live)" : ""}${e.liquidity_sweep ? " · sweep" : ""}`,
             )
             .join(" → ")}
         </div>
