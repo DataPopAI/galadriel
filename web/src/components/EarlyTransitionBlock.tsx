@@ -44,6 +44,27 @@ export interface EarlyTransitionView {
   params_source?: string;
   passed_history_test?: boolean | null;
   latency?: { compute_ms?: number; bar_close_to_update_sec?: number | null };
+  preparation?: {
+    status?: string;
+    side?: string;
+    flag_since?: string;
+    ready?: string[];
+    strategies_asked_for_flag?: boolean;
+    woken_on_confirmation?: boolean;
+    candidates?: {
+      strategy?: string;
+      strike?: number | null;
+      entry_premium?: number | null;
+      stop_premium?: number | null;
+      target_premium?: number | null;
+      reward_risk?: number | null;
+      at_level?: string | null;
+      level_price?: number | null;
+      blocked?: string | null;
+      lots?: number | null;
+      sizing?: string | null;
+    }[];
+  };
   events?: {
     event_id: string;
     bar_ts: string;
@@ -121,6 +142,24 @@ export function EarlyTransitionBlock({ et }: { et: EarlyTransitionView }) {
           ? ` · ${n(et.latency.bar_close_to_update_sec, 1)} s after the 1-min close`
           : ""}
       </div>
+      {et.preparation?.status === "PREPARED" ? (
+        <div className="muted">
+          Prepared {et.preparation.side} entries (wait for layer C)
+          {et.preparation.strategies_asked_for_flag
+            ? " · strategies agent asked"
+            : ""}
+          {et.preparation.woken_on_confirmation
+            ? " · confirmed: re-reviewed this cycle"
+            : ""}
+          :{" "}
+          {(et.preparation.candidates ?? [])
+            .map(
+              (c) =>
+                `${c.strategy ?? "?"} ${n(c.strike, 0)} @ ${n(c.entry_premium, 1)} (stop ${n(c.stop_premium, 1)}, target ${n(c.target_premium, 1)}, ${c.lots ? `${String(c.lots)} lots` : (c.sizing ?? "no size")}${c.level_price ? `, level ${n(c.level_price, 0)}` : ""}${c.blocked ? `, waiting: ${c.blocked}` : ""})`,
+            )
+            .join(" · ") || "—"}
+        </div>
+      ) : null}
       {last.length ? (
         <div className="muted">
           {last

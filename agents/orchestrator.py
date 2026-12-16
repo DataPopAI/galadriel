@@ -65,6 +65,7 @@ from agents.orb import STRATEGY_ID as ORB_ID
 from agents.orb import orb_plan
 from agents.orb_review import evaluate as orb_evaluate
 from agents.plans import trade_plans
+from agents.prepare import ASK_MIN_GAP_SEC, REFRESH_MARGIN_SEC, EntryPreparer
 from agents.protocol import make_snapshot, usable
 from agents.quality import QualityConfig, QualityModel, calibration, outcome_from_signal, session_phase, voc
 from agents.regime import RegimeClassifier
@@ -180,6 +181,9 @@ class Orchestrator:
         self.gate: dict[str, Any] = {}
         self.trend: dict[str, Any] = {}
         self.trend_entries: list[dt.datetime] = []
+        # entry preparation on MRTIE's early / developing flags (owner 2026-12-16 09:54; agents/prepare.py)
+        self.prep = EntryPreparer()
+        self.prep_traced: str | None = None
         # day-type router + 5-minute direction (agents/daytype.py) and the confirmed ORB (agents/orb.py)
         self.router: dict[str, Any] = {}
         self.orb_ctx: dict[str, Any] = {}
@@ -479,6 +483,10 @@ class Orchestrator:
             },
         )
         block = self.entry_block(now, t_open, t_close) if armed else "TRADING_STOPPED"
+        # early-transition preparation (owner 2026-12-16 09:54; agents/prepare.py): prepare the flagged side's plans,
+        # warm the desks and the Strategies agent, and re-review the prepared plans on the cycle the confirmed
+        # direction (the unchanged gate) turns to them instead of after FLAT_REVIEW_SEC
+        self._prepare(now, view, snap, mem_ctx, failed, plans, block, t_open, t_close, armed)
         # an opportunity is (strategy, side, level to 10 points): the same setup re-firing with a new signal time
         # is not new — it is re-reviewed every FLAT_REVIEW_SEC instead of starting a full model cycle every 45 s,
         # which used up the day's cycle cap by midday on 8 Dec (audit 2026-12-12, finding M5)
@@ -529,40 +537,7 @@ class Orchestrator:
         with tr.span("mrtie_sync", timing):
             self._market_state(view, now, plans)
             self._select(plans, view, snap, now, failed, t_open, t_close, armed)
-        payload = {
-            "reports": {a: {k: v for k, v in r.items() if k != "errors"} for a, r in self.reports.items()},
-            "memory": {
-                "curated": self.memory_agent.out,
-                "rules": [r["text"] for r in mem_ctx.get("rules") or []],
-                "strategy_record": mem_ctx.get("strategy_record"),
-                "today": mem_ctx.get("today"),
-            },
-            "trade_plans": [_slim_plan(p) for p in plans],
-            "sr_zones": view.get("sr_zones") or view.get("key_levels"),
-            "market_bias": self.bias.state,
-            # the deterministic selection engine's ranking (agents/selection.py): to explain, not to re-vote
-            "selection_engine": {
-                k: self.selection.get(k)
-                for k in (
-                    "result",
-                    "no_trade_reason",
-                    "regime",
-                    "regime_probabilities",
-                    "direction",
-                    "direction_score",
-                    "selected",
-                    "clusters",
-                )
-            }
-            if self.selection
-            else None,
-            # the day's trend (5-/15-minute structure) vs immediate 1-minute pressure: a pullback is not a reversal
-            "trend_lifecycle": self.lifecycle or None,
-            # the unified market state (all desks fused): the trend the strategies must reason from
-            "market_state": _ms_brief(self.market_state),
-            # India VIX expected range (VIX / 19 % of the open), the opening-range gate and the gamma regime
-            "day_context": self.day_ctx or None,
-        }
+        payload = self._strategies_payload(view, plans, mem_ctx)
         # the Strategies agent advises in the background (Opus, 8–14 s): its latest answer (≤ setup_ttl_sec) is what
         # this decision sees; a new one is asked for at most every strategies_min_gap_sec
         self._harvest_strategies(now)
@@ -620,15 +595,179 @@ class Orchestrator:
             self.status = "NO_TRADE"
             self._proposal(dec, setup, snap, None, None, None, now)
 
+    def _strategies_payload(
+        self, view: Mapping[str, Any], plans: Sequence[Mapping[str, Any]], mem_ctx: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """What the Strategies agent reasons from (one snapshot's desks, memory, plans, the market state)."""
+        return {
+            "reports": {a: {k: v for k, v in r.items() if k != "errors"} for a, r in self.reports.items()},
+            "memory": {
+                "curated": self.memory_agent.out,
+                "rules": [r["text"] for r in mem_ctx.get("rules") or []],
+                "strategy_record": mem_ctx.get("strategy_record"),
+                "today": mem_ctx.get("today"),
+            },
+            "trade_plans": [_slim_plan(p) for p in plans],
+            "sr_zones": view.get("sr_zones") or view.get("key_levels"),
+            "market_bias": self.bias.state,
+            # the deterministic selection engine's ranking (agents/selection.py): to explain, not to re-vote
+            "selection_engine": {
+                k: self.selection.get(k)
+                for k in (
+                    "result",
+                    "no_trade_reason",
+                    "regime",
+                    "regime_probabilities",
+                    "direction",
+                    "direction_score",
+                    "selected",
+                    "clusters",
+                )
+            }
+            if self.selection
+            else None,
+            # the day's trend (5-/15-minute structure) vs immediate 1-minute pressure: a pullback is not a reversal
+            "trend_lifecycle": self.lifecycle or None,
+            # the unified market state (all desks fused): the trend the strategies must reason from
+            "market_state": _ms_brief(self.market_state),
+            # India VIX expected range (VIX / 19 % of the open), the opening-range gate and the gamma regime
+            "day_context": self.day_ctx or None,
+        }
+
+    def _prepare(  # noqa: PLR0917
+        self,
+        now: dt.datetime,
+        view: Mapping[str, Any],
+        snap: Mapping[str, Any],
+        mem_ctx: Mapping[str, Any],
+        failed: set[str],
+        plans: Sequence[Mapping[str, Any]],
+        block: str | None,
+        t_open: dt.time,
+        t_close: dt.time,
+        armed: bool,
+    ) -> None:
+        """Entry preparation on an early / developing flag (agents/prepare.py). Authorises nothing: it prepares the
+        flagged side's plans (levels, strike, premiums, a dry-run of the Risk desk's sizing), refreshes expiring desk
+        reports in the background, asks the Strategies agent once per flag, and — when the unchanged gate direction
+        turns to the prepared side — makes those plans due for review on this cycle."""
+        early = self.market_state.get("early") if self.market_state else None
+        try:
+            st = self.prep.update(now, early, plans, lambda p: self._prep_quote(view, p, now),
+                                  lambda p, q: self._prep_size(view, p, now, t_open, t_close, armed))  # fmt: skip
+        except Exception:  # preparation never stops the cycle
+            log.exception("entry preparation")
+            return
+        if isinstance(early, dict):
+            early["preparation"] = {
+                k: st.get(k)
+                for k in (
+                    "status",
+                    "side",
+                    "flag_state",
+                    "flag_since",
+                    "ready",
+                    "strategies_asked_for_flag",
+                    "woken_on_confirmation",
+                )
+            }
+            early["preparation"]["candidates"] = [
+                {k: c.get(k) for k in ("strategy", "strike", "entry_premium", "stop_premium", "target_premium",
+                                       "reward_risk", "at_level", "level_price", "blocked")}
+                | {"lots": (c.get("sizing") or {}).get("lots"), "sizing": (c.get("sizing") or {}).get("reason")}
+                for c in st.get("candidates") or []
+            ][:6]  # fmt: skip
+        if st.get("status") != "PREPARED":
+            return
+        tr = self.tracer
+        if st.get("flag_key") != self.prep_traced:
+            self.prep_traced = st.get("flag_key")
+            tr.count("entries_prepared")
+            tr.event(now, "PREPARED", snap.get("id"), flag=st.get("flag_key"), state=st.get("flag_state"),
+                     side=st.get("side"), candidates=[c.get("strategy") for c in st.get("candidates") or []],
+                     ready=st.get("ready"))  # fmt: skip
+        if block is not None:
+            return  # no entry possible now: nothing is warmed or woken (the preparation is still shown)
+        later = now + dt.timedelta(seconds=REFRESH_MARGIN_SEC)
+        soon = {a for a in SPECIALISTS if usable(self.reports.get(a), None, later) is not None} - failed
+        if soon:
+            self._specialists(now, view, snap, mem_ctx, failed, force=True, only=soon, wait=False)
+        if self.prep.ask_due(now):
+            flag = {k: (early or {}).get(k) for k in ("state", "direction", "confidence", "relation_to_day",
+                                                      "trigger_price")}  # fmt: skip
+            payload = {**self._strategies_payload(view, plans, mem_ctx), "early_transition": flag,
+                       "prepared_entries": (early or {}).get("preparation")}  # fmt: skip
+            if self._ask_strategies(now, snap, payload, plans, any_live=True, early=True):
+                self.prep.asked(now)
+        md = overall_direction(self.market_state, self.bias.state, now)
+        woken = self.prep.confirmed_wake(md)
+        for c in woken:
+            key = _opportunity_key(c)
+            self.seen_plans.discard(key)
+            self.confirm_tries.pop(key, None)
+        if woken:
+            tr.count("prepared_woken_on_confirmation")
+            tr.event(now, "PREPARED_WAKE", snap.get("id"), flag=st.get("flag_key"), side=st.get("side"),
+                     direction=md.get("direction"), plans=[c.get("strategy") for c in woken])  # fmt: skip
+
+    def _prep_quote(self, view: Mapping[str, Any], p: Mapping[str, Any], now: dt.datetime) -> dict[str, Any] | None:
+        if p.get("strike") is None or p.get("side") not in ("CE", "PE"):
+            return None
+        q = quote_for(view, str(p["side"]), float(p["strike"]), now)
+        if q is None:
+            return None
+        return {"symbol": q.symbol, "bid": q.bid, "ask": q.ask, "ltp": q.ltp, "age_sec": q.age_sec, "source": q.source}
+
+    def _prep_size(  # noqa: PLR0917
+        self,
+        view: Mapping[str, Any],
+        p: Mapping[str, Any],
+        now: dt.datetime,
+        t_open: dt.time,
+        t_close: dt.time,
+        armed: bool,
+    ) -> dict[str, Any]:
+        """A read-only dry run of the Risk desk's own entry check at the multipliers known now (regime × selection
+        allocation × day context; the trade-quality verdict, known at the decision, may still halve it). Confidence
+        is checked at the decision, so the dry run uses the minimum. Nothing is approved or recorded."""
+        if None in (p.get("strike"), p.get("stop_premium"), p.get("target_premium")) or p.get("side") not in (
+            "CE",
+            "PE",
+        ):
+            return {"ok": False, "reason": "INCOMPLETE_PLAN"}
+        q = quote_for(view, str(p["side"]), float(p["strike"]), now)
+        ctx = 1.0
+        if self.day_ctx:
+            ctx = float(context_size_factor(p, self.day_ctx, _price(view), self._learned()).get("factor") or 1.0)
+        mult = regime_size_mult(view) * self._allocation({"strategy": p.get("strategy")}) * ctx
+        req = {"strategy": p.get("strategy"), "side": p.get("side"), "strike": p.get("strike"),
+               "stop_premium": p.get("stop_premium"), "target_premium": p.get("target_premium"),
+               "confidence": float(self.guard.s.min_confidence), "lots": None}  # fmt: skip
+        v = self.guard.check_entry(req, q, self.book, now, t_open, t_close, armed and not self.supervisor.error, p,
+                                   mult)  # fmt: skip
+        return {"ok": bool(v.ok), "reason": v.reason, "lots": v.lots if v.ok else 0, "entry": v.entry,
+                "stop": v.stop, "target": v.target, "size_mult": round(mult, 3)}  # fmt: skip
+
     # == trade-quality evaluator (owner 2026-12-12 21:05) =======================================================
-    def _ask_strategies(self, now: dt.datetime, snap: Mapping[str, Any], payload: Mapping[str, Any],
-                        plans: Sequence[Mapping[str, Any]], any_live: bool) -> None:  # fmt: skip
+    def _ask_strategies(
+        self,
+        now: dt.datetime,
+        snap: Mapping[str, Any],
+        payload: Mapping[str, Any],
+        plans: Sequence[Mapping[str, Any]],
+        any_live: bool,
+        *,
+        early: bool = False,
+    ) -> bool:
+        """True when a request was submitted. ``early``: a new early / developing flag (agents/prepare.py) — asked
+        once per flag at most every ASK_MIN_GAP_SEC instead of strategies_min_gap_sec (the daily cap still applies)."""
         if self.strat_job is not None or not any_live:
-            return
-        if self.strat_last is not None and (now - self.strat_last).total_seconds() < self.s.strategies_min_gap_sec:
-            return
+            return False
+        gap = ASK_MIN_GAP_SEC if early else self.s.strategies_min_gap_sec
+        if self.strat_last is not None and (now - self.strat_last).total_seconds() < gap:
+            return False
         if self.s.exec_max_calls_day and self.strategies.calls_day >= self.s.exec_max_calls_day:
-            return  # the day's Opus cost cap: the decision goes on without a fresh opinion
+            return False  # the day's Opus cost cap: the decision goes on without a fresh opinion
         self.strat_last = now
         self.strat_job = (self.strat_pool.submit(self.strategies.run, now, snap, dict(payload), list(plans)),
                           dict(snap))  # fmt: skip
@@ -636,6 +775,7 @@ class Orchestrator:
             with contextlib.suppress(Exception):
                 self.strat_job[0].result()
             self._harvest_strategies(now)
+        return True
 
     def _harvest_strategies(self, now: dt.datetime) -> None:
         if self.strat_job is None or not self.strat_job[0].done():
@@ -1102,6 +1242,9 @@ class Orchestrator:
             p = dec.get("plan") or {}
             tr.count("decisions_repriced")
             tr.event(now, "REPRICED", snap.get("id"), decision_id=dec.get("decision_id"), **repriced)
+        prepared = self.prep.match(p, now)
+        if prepared is not None:  # the trace shows the lead the preparation gave (its values are never used)
+            tr.event(now, "PREPARED_MATCH", snap.get("id"), decision_id=dec.get("decision_id"), **prepared)
         if self._gate_at_approval(dec, setup, snap, plan_now, now):
             return
         q = quote_for(view, str(p.get("side")), float(p.get("strike") or 0), now)
