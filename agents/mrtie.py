@@ -64,6 +64,7 @@ __all__ = ["FAMILIES", "MRTIE", "fuse"]
 from agents.daytype import _ts
 from agents.mrtie_early import EarlyTransition, load_early
 from agents.mrtie_lifecycle import LifecycleTracker
+from agents.noise_area import NoiseArea, load_entry_rules
 from agents.trend_evidence import KAPPA_START, chain_score, flow_score
 from agents.trend_nowcast import TrendNowcast, load_nowcast
 from agents.trend_read import TrendRead
@@ -173,6 +174,9 @@ class MRTIE:
         # early trend-transition intelligence (owner 2026-12-16 08:34; agents/mrtie_early.py): layers A (early) and
         # B (developing) beside the confirmed direction (layer C); advisory — it authorises no trade
         self.early = EarlyTransition(load_early(state_dir()))
+        # the time-of-day noise area (owner 2026-12-16 11:08; agents/noise_area.py): the overall direction in
+        # trend-gate mode RULES once the lab's rule set passed its history test
+        self.noise = NoiseArea(load_entry_rules(state_dir()))
         # the live evidence streams' earned weights (agents/trend_evidence.py), set by the orchestrator at session
         # start from the scored minutes; KAPPA_START until enough sessions are scored
         self.evidence_kappa: dict[str, dict[str, Any]] = {}
@@ -473,6 +477,10 @@ class MRTIE:
         self.report["trend_read"] = self._trend_read(now, view, ctx)
         self.report["trend_nowcast"] = self._nowcast(now, view, ctx)
         self.report["early"] = self._early(now, view, ctx, imm)
+        try:
+            self.report["noise_area"] = self.noise.update(now, self._bars_today(now, view), ctx, self.report["early"])
+        except Exception as e:  # the noise area never stops MRTIE
+            self.report["noise_area"] = {"status": "ERROR", "why": f"{type(e).__name__}: {e}"[:200]}
         self.report["trend_gate"] = self.trend_gate
         return self.report
 
@@ -490,6 +498,19 @@ class MRTIE:
             return self.nowcast.update(ctx, b1)
         except Exception as e:  # the nowcast never stops MRTIE
             return {"status": "ERROR", "why": f"{type(e).__name__}: {e}"[:200]}
+
+    @staticmethod
+    def _bars_today(now: dt.datetime, view: Mapping[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for b in view.get("bars") or []:
+            t = _ts(b.get("t"))
+            vals = [_f(b.get(k)) for k in ("o", "h", "l", "c")]
+            if t is None or t.date() != now.date() or None in vals:
+                continue
+            o, h, lo, c = (float(x) for x in vals)  # type: ignore[arg-type]
+            out.append({"t": t, "o": o, "h": h, "l": lo, "c": c, "v": _f(b.get("v")) or 0.0,
+                        "forming": bool(b.get("forming"))})  # fmt: skip
+        return out
 
     def _early(self, now: dt.datetime, view: Mapping[str, Any], ctx: Mapping[str, Any] | None,
                imm: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip

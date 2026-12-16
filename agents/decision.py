@@ -203,6 +203,17 @@ def overall_direction(market: Mapping[str, Any] | None, bias: str, now: dt.datet
 
     if gate == "ACTIVE":
         return _trend_read_direction(out, {**tr, "source": "trend read"}, age, bias, no)
+    if gate == "RULES":
+        # owner 2026-12-16 11:08: the entry rules the lab chose (tools/entry_rules_lab.py; agents/noise_area.py) —
+        # the time-of-day noise area (or the early layer's developing flag) with the late-entry guard; only while that
+        # rule set passed its history test, otherwise the RECORD rules below apply unchanged
+        nz = (market or {}).get("noise_area") or {}
+        out["noise_area"] = {k: nz.get(k) for k in ("status", "entry", "direction", "since", "late", "upper", "lower",
+                                                    "move", "passed_history_test")}  # fmt: skip
+        if nz.get("passed_history_test") and nz.get("status") == "OK":
+            out["trend_gate_effective"] = "ACTIVE"
+            return _trend_read_direction(out, {**nz, "source": "noise area"}, age, bias, no)
+        out["trend_gate_effective"] = "RECORD"
     if gate == "NOWCAST":
         # owner 2026-12-15 23:43: the gate follows the anti-flicker trend nowcast (agents/trend_nowcast.py) — but
         # only while its fitted model passed the history test; otherwise the RECORD rules below apply unchanged
@@ -310,7 +321,11 @@ def entry_gate(plan: Mapping[str, Any] | None, md: Mapping[str, Any], now: dt.da
                 lc_code = None
             want = "BULLISH" if plan["side"] == "CE" else "BEARISH"
             if md.get("status") == "OK" and md.get("direction") != want:
-                codes.append("AGAINST_TREND_NOWCAST" if md.get("trend_gate") == "NOWCAST" else "AGAINST_TREND_READ")
+                codes.append(
+                    {"NOWCAST": "AGAINST_TREND_NOWCAST", "RULES": "AGAINST_NOISE_AREA"}.get(
+                        str(md.get("trend_gate")), "AGAINST_TREND_READ"
+                    )
+                )
         if lc_code:
             codes.append(lc_code)
     if reports is not None and plan.get("side") in ("CE", "PE") and not orb:

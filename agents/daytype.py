@@ -43,7 +43,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["ROUTER_RULES", "bars5", "context_from_db", "day_type", "direction_5m", "ema", "route"]
+__all__ = ["ROUTER_RULES", "bars5", "context_from_db", "day_type", "direction_5m", "ema", "noise_profile", "route"]
 
 ER_TREND = 0.35
 ER_RANGE = 0.20
@@ -297,7 +297,29 @@ def context_from_days(days: Sequence[Sequence[Mapping[str, Any]]], n: int = 14) 
             "prev_poc": prof.get("poc"), "prev_vah": prof.get("vah"), "prev_val": prof.get("val"),
             "prev2_poc": prof2.get("poc"),
             "week_high": max(float(b["h"]) for d in wk for b in d),
-            "week_low": min(float(b["l"]) for d in wk for b in d)}  # fmt: skip
+            "week_low": min(float(b["l"]) for d in wk for b in d),
+            "noise_sigma": noise_profile(recent)}  # fmt: skip
+
+
+def noise_profile(days: Sequence[Sequence[Mapping[str, Any]]]) -> dict[str, float]:
+    """The time-of-day noise area (Zarattini, Aziz & Barbon 2024; agents/noise_area.py): for each clock minute
+    "HH:MM", the mean over the given sessions of |close at that minute / the session's open − 1|. Sessions that do not
+    start at 09:15 are left out (their "open" is not the open)."""
+    ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+
+    def hm(t: dt.datetime) -> str:  # the database returns aware (UTC) times, the backtests naive IST
+        return (t.astimezone(ist) if t.tzinfo is not None else t).strftime("%H:%M")
+
+    acc: dict[str, list[float]] = {}
+    for d in days:
+        if not d or hm(d[0]["t"]) != "09:15":
+            continue
+        o = float(d[0]["o"])
+        if o <= 0:
+            continue
+        for b in d:
+            acc.setdefault(hm(b["t"]), []).append(abs(float(b["c"]) / o - 1))
+    return {k: round(sum(v) / len(v), 7) for k, v in acc.items() if v}
 
 
 def value_area(bars: Sequence[Mapping[str, Any]], step: float = 5.0, share: float = 0.70) -> dict[str, float]:
