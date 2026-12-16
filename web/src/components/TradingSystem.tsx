@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import { TrendNowcastBlock, type TrendNowcastView } from "./TrendNowcastBlock";
+import {
+  EarlyTransitionBlock,
+  type EarlyTransitionView,
+} from "./EarlyTransitionBlock";
 import type { Eod, KeyLevel } from "../eod/useEod";
 import type { DataStatus } from "../types";
 import { ModeSwitch } from "./ModeSwitch";
@@ -1655,6 +1659,11 @@ function TrendDimensions({ t }: { t: Obj }) {
       {(t as { trend_nowcast?: TrendNowcastView }).trend_nowcast ? (
         <TrendNowcastBlock
           nc={(t as { trend_nowcast: TrendNowcastView }).trend_nowcast}
+        />
+      ) : null}
+      {(t as { early?: EarlyTransitionView }).early ? (
+        <EarlyTransitionBlock
+          et={(t as { early: EarlyTransitionView }).early}
         />
       ) : null}
       {(t as { lifecycle?: Lifecycle }).lifecycle ? (

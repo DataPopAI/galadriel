@@ -62,6 +62,7 @@ from typing import Any
 __all__ = ["FAMILIES", "MRTIE", "fuse"]
 
 from agents.daytype import _ts
+from agents.mrtie_early import EarlyTransition, load_early
 from agents.mrtie_lifecycle import LifecycleTracker
 from agents.trend_evidence import KAPPA_START, chain_score, flow_score
 from agents.trend_nowcast import TrendNowcast, load_nowcast
@@ -169,6 +170,9 @@ class MRTIE:
         self.trend_gate = trend_gate
         # the anti-flicker trend nowcast (owner 2026-12-15 23:17; agents/trend_nowcast.py): RECORD — shown and logged
         self.nowcast = TrendNowcast(load_nowcast(state_dir()))
+        # early trend-transition intelligence (owner 2026-12-16 08:34; agents/mrtie_early.py): layers A (early) and
+        # B (developing) beside the confirmed direction (layer C); advisory — it authorises no trade
+        self.early = EarlyTransition(load_early(state_dir()))
         # the live evidence streams' earned weights (agents/trend_evidence.py), set by the orchestrator at session
         # start from the scored minutes; KAPPA_START until enough sessions are scored
         self.evidence_kappa: dict[str, dict[str, Any]] = {}
@@ -468,6 +472,7 @@ class MRTIE:
         self.report["lifecycle"], self.report["lifecycle_events"] = self._lifecycle(now, view, fam, rel, lean_only, d)
         self.report["trend_read"] = self._trend_read(now, view, ctx)
         self.report["trend_nowcast"] = self._nowcast(now, view, ctx)
+        self.report["early"] = self._early(now, view, ctx, imm)
         self.report["trend_gate"] = self.trend_gate
         return self.report
 
@@ -485,6 +490,38 @@ class MRTIE:
             return self.nowcast.update(ctx, b1)
         except Exception as e:  # the nowcast never stops MRTIE
             return {"status": "ERROR", "why": f"{type(e).__name__}: {e}"[:200]}
+
+    def _early(self, now: dt.datetime, view: Mapping[str, Any], ctx: Mapping[str, Any] | None,
+               imm: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip
+        """Early (A) and developing (B) transition layers on today's 1-minute bars (closed once each, forming bar as a
+        provisional read); OFI = MRTIE's immediate part, VDI from the last 5 closed bars' exchange delta."""
+        b1: list[dict[str, Any]] = []
+        for b in view.get("bars") or []:
+            t = _ts(b.get("t"))
+            vals = [_f(b.get(k)) for k in ("o", "h", "l", "c")]
+            if t is None or t.date() != now.date() or None in vals:
+                continue
+            o, h, lo, c = (float(x) for x in vals)  # type: ignore[arg-type]
+            b1.append({"t": t.isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": _f(b.get("v")) or 0.0,
+                       "delta": _f(b.get("delta")), "forming": bool(b.get("forming"))})  # fmt: skip
+        last = [b for b in b1 if not b["forming"]][-5:]
+        vdi = None
+        if last and all(b["delta"] is not None for b in last):
+            vol = sum(float(b["v"] or 0.0) for b in last)
+            vdi = sum(float(b["delta"] or 0.0) for b in last) / (vol + 1e-9) if vol > 0 else None
+        flow = {"ofi": _f((imm.get("parts") or {}).get("ofi")), "vdi": vdi}
+        t0 = dt.datetime.now(dt.UTC)
+        try:
+            out = self.early.update(now, b1, ctx, flow, self.report.get("day"))
+        except Exception as e:  # the early layer never stops MRTIE
+            return {"state": "ERROR", "why": f"{type(e).__name__}: {e}"[:200], "authorises_trades": False}
+        last_t = _ts(out.get("last_bar"))
+        if last_t is not None and (last_t.tzinfo is None) != (now.tzinfo is None):
+            last_t = None
+        out["latency"] = {"compute_ms": round((dt.datetime.now(dt.UTC) - t0).total_seconds() * 1000, 2),
+                          "bar_close_to_update_sec": None if last_t is None else round(
+                              (now - last_t).total_seconds() - 60, 1)}  # fmt: skip
+        return out
 
     def _trend_read(self, now: dt.datetime, view: Mapping[str, Any], ctx: Mapping[str, Any] | None) -> dict[str, Any]:
         """The trend read on the session's closed 1-minute bars (naive IST times), without its per-bar history."""
