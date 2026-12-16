@@ -45,8 +45,9 @@ from tools.trend_read_fit import PERIODS, sessions
 FA_MAX = 0.15  # false trend minutes on BALANCE (the backbone runs at 0.34–0.36)
 WRONG_MAX = 0.02  # minutes flagged against the truth (the backbone runs at ~0.03)
 COST_PTS = 3.0  # futures-point proxy for spread + slippage + fees of one option round trip (research default)
-GRID = {"k": (0.25, 0.5, 0.75), "h": (3.0, 4.0, 5.0, 6.0), "t_enter": (0.25, 0.35, 0.5), "dev_bars": (1, 2),
-        "er_min": (0.4, 0.55)}  # fmt: skip
+GRID = {"n_er": (20, 30, 45), "h": (6.0, 8.0, 10.0), "k": (0.25, 0.5), "t_enter": (0.35, 0.5),
+        "disp_min": (0.10, 0.12, 0.15)}  # fmt: skip
+# n_disp follows n_er (one look-back for the day scale)
 
 
 def win(seq: Sequence[Any]) -> list[Any]:
@@ -121,7 +122,7 @@ def extra(days: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
 
 def run(data: Sequence[dict[str, Any]], prm: Mapping[str, float]) -> None:
     for s in data:
-        st = early_states(s["bars"], s["ctx"], prm)
+        st = early_states(s["bars"], s["ctx"], prm, s.get("bb"))
         s["early"], s["dev"] = path_of(st, "EARLY"), path_of(st, "DEVELOPING")
         s["early_cons"] = [x == "POTENTIAL_CONSOLIDATION" for x, _ in st]
 
@@ -135,6 +136,7 @@ def choose(design: list[dict[str, Any]]) -> dict[str, Any]:
     keys = list(GRID)
     for combo in itertools.product(*(GRID[k] for k in keys)):
         prm = {**DEFAULTS, **dict(zip(keys, combo, strict=True))}
+        prm["n_disp"] = prm["n_er"]
         run(design, prm)
         sc = scored(design, "early")
         rows.append({"params": {k: prm[k] for k in keys}, **{k: sc[k] for k in (
@@ -155,9 +157,10 @@ def main() -> int:
         return 2
     dsn = os.environ["ENGINE_DSN"]
     d0, d1 = PERIODS["DESIGN"]
-    design = load(dsn, d0, d1, with_backbone=False)
+    design = load(dsn, d0, d1, with_backbone=True)  # the confirmed day direction is the with / against context
     ch = choose(design)
     prm = {**DEFAULTS, **ch["best"]["params"]}
+    prm["n_disp"] = prm["n_er"]
     out: dict[str, Any] = {"design_sessions": len(design), "chosen": ch["best"], "feasible": ch["feasible"],
                            "grid_top": ch["grid"][:15], "params": prm, "test": {}}  # fmt: skip
     ok = True

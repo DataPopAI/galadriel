@@ -27,27 +27,44 @@ def _flat(n: int, base: float = 26000.0) -> list[float]:
     return [base + (0.8 if i % 2 else -0.8) for i in range(n)]
 
 
-def test_flat_market_is_consolidation_then_rally_is_seen_early() -> None:
-    closes = _flat(30) + [26000.0 + 3.0 * k for k in range(1, 16)]
+def _run(closes: list[float], confirmed: dict[str, Any] | None = None) -> list[str]:
     et = EarlyTransition()
-    seen: dict[str, int] = {}
+    out = []
     for n in range(2, len(closes) + 1):
-        out = et.update(T0 + dt.timedelta(minutes=n), _bars(closes[:n]), CTX)
-        seen.setdefault(out["state"], n)
-        assert out["authorises_trades"] is False
-    assert seen.get("POTENTIAL_CONSOLIDATION", 99) < 30
-    first_bull = seen.get("POTENTIAL_BULLISH_TRANSITION")
-    assert first_bull is not None
-    assert 30 < first_bull <= 36
-    assert seen.get("BULLISH_DEVELOPING", 99) > first_bull
+        r = et.update(T0 + dt.timedelta(minutes=n), _bars(closes[:n]), CTX, None, confirmed)
+        assert r["authorises_trades"] is False
+        out.append(r["state"])
+    return out
+
+
+def test_flat_market_is_consolidation_then_a_day_scale_rally_is_seen() -> None:
+    closes = _flat(45) + [26000.0 + 3.0 * k for k in range(1, 21)]
+    st = _run(closes)
+    assert "POTENTIAL_CONSOLIDATION" in st[:44]
+    first = st.index("POTENTIAL_BULLISH_TRANSITION") + 2  # bars seen at that state
+    assert 45 < first <= 55  # ≥ 0.12·ATR_d (24 pts) of a sustained drift, within ~10 minutes of the start
+    assert st.index("BULLISH_DEVELOPING") + 2 > first
+
+
+def test_micro_swings_inside_a_range_are_not_transitions() -> None:
+    # 5-minute bursts of 15 points up and back down (0.075·ATR_d): short-term noise, not a day-trend transition
+    burst = [26000.0 + 3.0 * k for k in range(1, 6)] + [26015.0 - 3.0 * k for k in range(1, 6)]
+    closes = _flat(40) + burst * 4
+    st = _run(closes)
+    assert not any(s.startswith(("POTENTIAL_BULL", "POTENTIAL_BEAR", "BULLISH", "BEARISH")) for s in st)
+
+
+def test_a_pullback_against_the_day_trend_needs_more_evidence() -> None:
+    closes = _flat(40) + [26000.0 - 2.0 * k for k in range(1, 16)]  # a 30-point dip (0.15·ATR_d)
+    neutral = _run(closes)
+    held = _run(closes, {"direction": "BULLISH", "strength": "MODERATE", "confirmed": True})
+    assert "POTENTIAL_BEARISH_TRANSITION" in neutral
+    assert "POTENTIAL_BEARISH_TRANSITION" not in held
 
 
 def test_failed_breakout_is_rejected() -> None:
-    closes = _flat(30) + [26000.0 + 3.0 * k for k in range(1, 7)] + [26018.0 - 4.0 * k for k in range(1, 8)]
-    states = []
-    et = EarlyTransition()
-    for n in range(2, len(closes) + 1):
-        states.append(et.update(T0 + dt.timedelta(minutes=n), _bars(closes[:n]), CTX)["state"])
+    closes = _flat(40) + [26000.0 + 3.0 * k for k in range(1, 13)] + [26036.0 - 6.0 * k for k in range(1, 10)]
+    states = _run(closes)
     assert "POTENTIAL_BULLISH_TRANSITION" in states
     i = states.index("POTENTIAL_BULLISH_TRANSITION")
     assert "TRANSITION_REJECTED" in states[i:]
@@ -71,12 +88,12 @@ def test_updates_are_idempotent_and_the_forming_bar_is_provisional() -> None:
 
 
 def test_no_look_ahead_history_path_matches_prefixes() -> None:
-    closes = _flat(25) + [26000.0 - 3.0 * k for k in range(1, 12)] + _flat(15, 25967.0)
+    closes = _flat(40) + [26000.0 - 3.0 * k for k in range(1, 16)] + _flat(15, 25955.0)
     bars = _bars(closes)
     for b in bars:
         b["t"] = dt.datetime.fromisoformat(b["t"])
     full = early_path(bars, CTX)
-    for n in (10, 30, 40, 51):
+    for n in (10, 40, 50, 60, 70):
         assert early_path(bars[:n], CTX) == full[:n]
     assert -1 in full
     assert 1 not in full

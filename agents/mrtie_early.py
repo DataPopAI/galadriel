@@ -15,8 +15,13 @@ Methods (all causal; σ and ATR seeds come from the PREVIOUS sessions, never fro
   divided by the price; else a causal EWMA of |r|):  S⁺ = max(0, S⁺ + z − k),  S⁻ = max(0, S⁻ − z − k);
   alarm at S ≥ h. Part value = min(1, S / h).
 * Kaufman efficiency ER_n = |c_t − c_{t−n}| / Σ|Δc| over the last n closes, signed by the net move.
-* Displacement D = (P − P_{t−n}) / ATR₁ (ATR₁ = EWMA of the 1-minute true range, α = 2 / 15), acceleration
-  A = D_t − D_{t−1}; part value = clip(D / disp_full, 0, 1) per side.
+* Displacement D = (P − P_{t−n}) / ATR_d (the previous sessions' daily ATR: the DAY scale, so a 5-minute wiggle is
+  not a transition; owner 2026-12-16 08:57), n = 30 one-minute bars; acceleration A = D_t − D_{t−1}; part value =
+  clip(D / disp_full, 0, 1) per side. ATR₁ (EWMA of the 1-minute true range, α = 2 / 15) is reported only.
+* Scale (owner 2026-12-16 08:57: "we need a broader trend update for the day and not micro trend updates"): the layer
+  UPDATES every closed minute but MEASURES 20–45-minute moves of ≥ 0.12·ATR_d — the size the history test counts as a
+  trend leg. A move against MRTIE's confirmed day direction is a pullback unless it brings ``against_mult`` × the
+  evidence (relation_to_day WITH_DAY_TREND / AGAINST_DAY_TREND / NO_DAY_TREND).
 * Order flow (live only — no history before 2026-12-02): OFI (Cont, Kukanov & Stoikov 2014) as MRTIE's immediate
   ``ofi`` part (tanh(OFI / session median |OFI|)), and VDI = Σ(Vbuy − Vsell) / (Σ(Vbuy + Vsell) + ε) over the last
   5 one-minute bars from the exchange delta (Vbuy − Vsell = bar delta, Vbuy + Vsell = bar volume), scaled / 0.15.
@@ -59,16 +64,17 @@ EARLY_STATES = ("POTENTIAL_BULLISH_TRANSITION", "POTENTIAL_BEARISH_TRANSITION", 
 DEV_STATES = ("BULLISH_DEVELOPING", "BEARISH_DEVELOPING", "TRANSITION_UNCONFIRMED", "TRANSITION_REJECTED")
 # research defaults; tools/early_transition_lab.py chooses them on 2019–2022 and tests on 2023–24 / 2025–26
 DEFAULTS: dict[str, float] = {
-    "k": 0.5, "h": 4.0,  # CUSUM drift and alarm threshold, σ units
-    "n_er": 10, "n_disp": 10,  # 1-minute bars
-    "disp_full": 2.0,  # ATR₁ multiples at which the displacement part is full
+    "k": 0.5, "h": 8.0,  # CUSUM drift and alarm threshold, σ units (a sustained drift, not a few strong minutes)
+    "n_er": 30, "n_disp": 30,  # 1-minute bars: the day-trend scale (truth legs are 20–45 minutes)
+    "disp_full": 0.25,  # daily-ATR multiples at which the displacement part is full
     "t_enter": 0.35, "b_min": 0.40,  # potential transition: T and the side's own score
-    "er_min": 0.40, "disp_min": 1.0,  # the price alternative to a CUSUM alarm: ER and displacement
+    "er_min": 0.45, "disp_min": 0.12,  # the price alternative to a CUSUM alarm: ER, displacement in ATR_d (= truth's)
     "t_keep": 0.20,  # developing keeps T ≥ this; the other side at T ≤ −t_keep rejects
     "dev_bars": 2,  # closed bars a potential must hold beyond its trigger to become developing
     "max_pot": 10,  # a potential not developing after this many bars is UNCONFIRMED
-    "reject_atr": 0.5,  # a close this many ATR₁ back through the trigger rejects
-    "er_cons": 0.25, "disp_cons": 0.5,  # consolidation
+    "reject_atr": 0.06,  # a close this many ATR_d back through the trigger rejects
+    "er_cons": 0.25, "disp_cons": 0.06,  # consolidation (displacement in ATR_d)
+    "against_mult": 2.0,  # a move against a held day direction needs this × the CUSUM / displacement evidence
     "w_cusum": 0.30, "w_er": 0.20, "w_disp": 0.30, "w_accel": 0.0, "w_ofi": 0.10, "w_vdi": 0.10,
 }  # fmt: skip
 ATR_ALPHA = 2.0 / 15.0
@@ -117,6 +123,8 @@ class EarlyTransition:
         self.disp_prev: float | None = None
         self.sp = self.sn = 0.0
         self.atr: float | None = None
+        self.unit: float | None = None  # the day scale: ATR_d from the previous sessions
+        self.day_u = 0  # MRTIE's confirmed day direction (layer C), for the with / against relation
         self.absr: float | None = None
         self.prev_c: float | None = None
         self.state = "NO_SIGNIFICANT_CHANGE"
@@ -147,8 +155,8 @@ class EarlyTransition:
             path = sum(abs(seg[i] - seg[i - 1]) for i in range(1, len(seg)))
             er = abs(net) / path if path > 0 else 0.0
         disp = None
-        if self.atr and len(cl) > n_d:
-            disp = (cl[-1] - cl[-n_d - 1]) / self.atr
+        if self.unit and len(cl) > n_d:
+            disp = (cl[-1] - cl[-n_d - 1]) / self.unit
         accel = None if disp is None or self.disp_prev is None else disp - self.disp_prev
         h = p["h"]
         up: dict[str, float] = {"cusum": min(1.0, self.sp / h)}
@@ -158,7 +166,7 @@ class EarlyTransition:
         if disp is not None:
             up["disp"], dn["disp"] = _clip(disp / p["disp_full"], 0, 1), _clip(-disp / p["disp_full"], 0, 1)
         if accel is not None:
-            up["accel"], dn["accel"] = _clip(accel, 0, 1), _clip(-accel, 0, 1)
+            up["accel"], dn["accel"] = _clip(accel / 0.02, 0, 1), _clip(-accel / 0.02, 0, 1)
         fl = flow or {}
         ofi, vdi = _f(fl.get("ofi")), _f(fl.get("vdi"))
         if ofi is not None:
@@ -178,7 +186,7 @@ class EarlyTransition:
         return {"cusum_up": round(self.sp, 3), "cusum_down": round(self.sn, 3), "er": rd(er), "net": rd(net, 2),
                 "displacement_atr": rd(disp), "acceleration": rd(accel), "ofi": ofi, "vdi": vdi,
                 "bullish_score": round(b, 3), "bearish_score": round(r, 3), "transition_score": round(t, 3),
-                "used": sorted(ws), "atr_1m": rd(self.atr, 2)}  # fmt: skip
+                "used": sorted(ws), "atr_1m": rd(self.atr, 2), "atr_d": rd(self.unit, 1)}  # fmt: skip
 
     # -- state machine -----------------------------------------------------------------------------------------------
     def _classify(self, m: Mapping[str, Any], price: float, commit: bool) -> str:
@@ -189,13 +197,15 @@ class EarlyTransition:
 
         def potential(s: int) -> bool:
             side, cus = (b, self.sp) if s > 0 else (r, self.sn)
-            price_alt = disp is not None and er is not None and disp * s >= p["disp_min"] and er >= p["er_min"] and \
+            mult = p["against_mult"] if self.day_u and s == -self.day_u else 1.0  # a pullback in a held day trend
+            dmin = mult * p["disp_min"]
+            price_alt = disp is not None and er is not None and disp * s >= dmin and er >= p["er_min"] and \
                 (m["net"] or 0) * s > 0  # fmt: skip
-            return t * s >= p["t_enter"] and side >= p["b_min"] and (cus >= p["h"] or price_alt)
+            return t * s >= p["t_enter"] and side >= p["b_min"] and (cus >= mult * p["h"] or price_alt)
 
         cons = (er is not None and er < p["er_cons"] and disp is not None and abs(disp) < p["disp_cons"]
                 and max(self.sp, self.sn) < p["h"] / 2)  # fmt: skip
-        atr = self.atr or 0.0
+        atr = self.unit or 0.0
         new: str
         if u and state.endswith(("_TRANSITION", "_DEVELOPING")):
             back = trig is not None and (price - trig) * u < -p["reject_atr"] * atr
@@ -235,6 +245,9 @@ class EarlyTransition:
     def _step(self, bar: Mapping[str, Any], ctx: Mapping[str, Any] | None, flow: Mapping[str, Any] | None,
               now: dt.datetime) -> None:  # fmt: skip
         c, h, lo = float(bar["c"]), float(bar["h"]), float(bar["l"])
+        if self.unit is None:
+            ad = _f((ctx or {}).get("atr_d"))
+            self.unit = ad if ad and ad > 0 else None
         pc = self.prev_c
         tr = h - lo if pc is None else max(h - lo, abs(h - pc), abs(lo - pc))
         if self.atr is None:
@@ -242,6 +255,8 @@ class EarlyTransition:
             self.atr = max(tr, 1.5 * sg) if sg else tr  # seed: a 1-minute range ≈ 1.5 σ₁ (previous sessions)
         else:
             self.atr += ATR_ALPHA * (tr - self.atr)
+        if self.unit is None:  # no ATR_d in the context: ≈ 18 one-minute ranges (rough; reported as atr_d)
+            self.unit = 18.0 * self.atr
         if pc is not None and pc > 0 and c > 0:
             r = math.log(c / pc)
             self.absr = abs(r) if self.absr is None else self.absr + ATR_ALPHA * (abs(r) - self.absr)
@@ -280,6 +295,8 @@ class EarlyTransition:
         if self.day != now.date():
             self.reset(now.date())
         self.new_events = []
+        cd = str((confirmed or {}).get("direction") or "")
+        self.day_u = 1 if cd == "BULLISH" else -1 if cd == "BEARISH" else 0
         closed = [b for b in bars if not b.get("forming")]
         last_t = self.last_t
         todo = [b for b in closed if last_t is None or str(b.get("t")) > last_t]
@@ -311,22 +328,26 @@ class EarlyTransition:
             "since_bars": self.since, "trigger_price": self.trigger, "measures": self.parts,
             "provisional": prov, "lifecycle_hint": hint, "last_bar": self.last_t,
             "confirmed": {k: conf.get(k) for k in ("direction", "strength", "confirmed")},
+            "relation_to_day": "NO_DAY_TREND" if not self.day_u or not self.u else "WITH_DAY_TREND"
+            if self.u == self.day_u else "AGAINST_DAY_TREND",
             "authorises_trades": False, "params_source": self.meta.get("source"),
             "passed_history_test": self.meta.get("passes"), "events": self.events[-12:],
         }  # fmt: skip
 
 
 def early_states(bars: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any] | None,
-                 params: Mapping[str, float] | None = None) -> list[tuple[str, int]]:  # fmt: skip
+                 params: Mapping[str, float] | None = None,
+                 day: Sequence[int] | None = None) -> list[tuple[str, int]]:  # fmt: skip
     """(state, direction) after each bar closed — the live class stepped bar by bar (no look-ahead)."""
     et = EarlyTransition({"params": dict(params or {})})
     t0 = bars[0]["t"] if bars else None
     now = t0 if isinstance(t0, dt.datetime) else dt.datetime(2000, 1, 1)
     et.reset(now.date())
     out = []
-    for b in bars:
+    for i, b in enumerate(bars):
         if et.state in ("TRANSITION_REJECTED", "TRANSITION_UNCONFIRMED"):
             et.state = "NO_SIGNIFICANT_CHANGE"
+        et.day_u = day[i - 1] if day is not None and i else 0  # the confirmed direction known before this close
         et._step(b, ctx, None, now)
         out.append((et.state, et.u))
     return out
