@@ -430,10 +430,12 @@ class TouchAnalyzer:
         self, now: dt.datetime, bars: Sequence[Mapping[str, Any]], zones: Sequence[Mapping[str, Any]],
                options: Mapping[str, Any] | None, ob: Mapping[str, Any] | None, profile: Mapping[str, Any] | None,
                fut_oi: tuple[float, float] | None = None,
-               open_chain: tuple[int, Mapping[str, tuple[float, float]]] | None = None) -> dict[str, Any]:  # fmt: skip
+               open_chain: tuple[int, Mapping[str, tuple[float, float]]] | None = None,
+               drawn_ids: set[str] | None = None) -> dict[str, Any]:  # fmt: skip
         """bars: today's 1-minute bars as the chart draws them (forming last); zones: the level map's drawn levels;
         fut_oi: (futures last price, futures OI) now; open_chain: (ns, {symbol: (ltp, oi)}) of the first trade-expiry
-        chain recorded at or after 09:15 IST (the writers' baseline)."""
+        chain recorded at or after 09:15 IST (the writers' baseline); drawn_ids: the levels the chart draws (default:
+        all of ``zones``) — zones may also hold the map's other active levels, analysed too (owner 2026-12-17 23:46)."""
         if self.day != now.date():
             self.__init__()  # type: ignore[misc]
             self.day = now.date()
@@ -442,7 +444,7 @@ class TouchAnalyzer:
             self.open_chain, self.open_at = dict(open_chain[1]), t0.strftime("%H:%M")
             nowi = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
             self.open_frac = max(0.0, min(1.0, (nowi - t0).total_seconds() / 60.0 / 375.0))
-        drawn = {str(z["id"]) for z in zones if z.get("id") is not None}
+        drawn = {str(z["id"]) for z in zones if z.get("id") is not None} if drawn_ids is None else set(drawn_ids)
         b5 = bars_5m(bars)
         for z in zones:
             if z.get("id") is not None:

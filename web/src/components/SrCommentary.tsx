@@ -36,6 +36,7 @@ export function SrCommentary({
   const cur = new Set(rows.filter((r) => r.current).map((r) => r.id));
   const byId = new Map(rows.map((r) => [r.id, r]));
   const rec = eod?.touches?.strength_record;
+  const bl = new Map((eod?.battle?.levels ?? []).map((l) => [l.id, l]));
   return (
     <div className="card position sys-card sr-comm">
       <h3>S/R levels commentary</h3>
@@ -56,6 +57,7 @@ export function SrCommentary({
             const dist = px === null ? null : z.price - px;
             const st =
               z.id !== undefined ? byId.get(z.id)?.strength : undefined;
+            const bv = z.id !== undefined ? bl.get(z.id) : undefined;
             return (
               <li
                 key={z.id ?? String(z.price)}
@@ -69,6 +71,39 @@ export function SrCommentary({
                   ? ""
                   : ` (${dist > 0 ? "+" : ""}${dist.toFixed(0)} from price)`}{" "}
                 — {srHoverText(z)}
+                {bv ? (
+                  <div className="sr-bat">
+                    Control:{" "}
+                    <b
+                      className={
+                        bv.dominance.side === "BUYERS"
+                          ? "up"
+                          : bv.dominance.side === "SELLERS"
+                            ? "down"
+                            : ""
+                      }
+                    >
+                      {bv.dominance.side === "MIXED"
+                        ? "mixed"
+                        : bv.dominance.side.toLowerCase()}
+                    </b>{" "}
+                    over {String(bv.dominance.touches)} touches
+                    {bv.dominance.buyer === null
+                      ? ""
+                      : ` (buyer ${bv.dominance.buyer.toFixed(0)} / seller ${(bv.dominance.seller ?? 0).toFixed(0)})`}
+                    {bv.dominance.shift ? ` · ⚠ ${bv.dominance.shift}` : ""}
+                    {bv.last_touch
+                      ? ` · last touch ${bv.last_touch.verdict.toLowerCase()}`
+                      : ""}
+                    {bv.break_state
+                      ? ` · ${bv.break_state.replaceAll("_", " ").toLowerCase()}`
+                      : ""}
+                    {bv.fakeout_last
+                      ? ` · ${bv.fakeout_last.replaceAll("_", " ").toLowerCase()}`
+                      : ""}
+                    {bv.signal !== "NONE" ? ` · signal: ${bv.signal}` : ""}
+                  </div>
+                ) : null}
                 {st ? (
                   <div className={`sr-str ${st.label.toLowerCase()}`}>
                     <b>

@@ -3,8 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TouchGroupCard,
   groupTouches,
+  type BattleCtx,
   type TouchGroup,
 } from "../components/LevelTouch";
+import {
+  BattleSignalCard,
+  touchKey,
+  type BattleSignal,
+} from "../components/Battle";
 import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
@@ -502,9 +508,27 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [picked, setPicked] = useState<Signal | null>(null);
   // the touch bubble whose popover is open (owner 2026-12-17: any click on the chart closes it)
   const [touchPicked, setTouchPicked] = useState<TouchGroup | null>(null);
+  // the battle engine's verdicts colour the bubbles (green buyers, red sellers, amber inconclusive)
+  const battleCtx = useMemo<BattleCtx | undefined>(() => {
+    const b = eod.battle;
+    if (!b) return undefined;
+    return {
+      touches: new Map(
+        b.touches.map((t) => [touchKey(t.level_id, t.start), t]),
+      ),
+      levels: new Map(b.levels.map((l) => [l.id, l])),
+      names: b.group_names,
+    };
+  }, [eod.battle]);
+  const [sigPicked, setSigPicked] = useState<BattleSignal | null>(null);
   const touchGroups = useMemo(
-    () => groupTouches(eod.touches?.touches ?? []),
-    [eod.touches],
+    () =>
+      groupTouches(
+        eod.touches?.touches ?? [],
+        (t) =>
+          battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict.side,
+      ),
+    [eod.touches, battleCtx],
   );
   const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
@@ -740,6 +764,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
 
   const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
     setTouchPicked(null);
+    setSigPicked(null);
     if (e.button !== 0) return;
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
@@ -1596,9 +1621,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       .sort((a, b) => a.i - b.i);
                     return items.map(({ g, t, i }) => {
                       const buy = g.winner === "BUYERS";
+                      const mixed = g.winner === "INCONCLUSIVE";
                       const below = t.approach === "FROM_ABOVE";
                       const n = g.touches.length;
-                      const label = `♛ ${buy ? "Buyers" : "Sellers"}${n > 1 ? ` ×${String(n)}` : ""}`;
+                      const label = `${mixed ? "Mixed" : `♛ ${buy ? "Buyers" : "Sellers"}`}${n > 1 ? ` ×${String(n)}` : ""}`;
                       const wB = 12 + label.length * 6.4;
                       const lowest = Math.min(
                         ...g.touches.map((u) => u.candle.l),
@@ -1624,7 +1650,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       return (
                         <g
                           key={`tb${g.key}`}
-                          className={`touch-bub ${buy ? "buy" : "sell"}`}
+                          className={`touch-bub ${mixed ? "mixed" : buy ? "buy" : "sell"}`}
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             setTouchPicked(g);
@@ -1645,6 +1671,54 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       );
                     });
                   })()
+                : null}
+              {/* BUY / SELL setups that passed every gate (engine/ind/sr_battle.py): a pointed tag at the signal
+                  candle, distinct from the touch bubbles; display only */}
+              {tf === 5
+                ? (eod.battle?.signals ?? []).map((sg) => {
+                    const i = barAt(sg.t);
+                    if (i === undefined || i < i0 || i >= i1) return null;
+                    const buy = sg.direction === "BUY";
+                    const bar = bars[i];
+                    const yy = buy
+                      ? y(Math.min(bar?.l ?? sg.entry, sg.entry)) + 30
+                      : y(Math.max(bar?.h ?? sg.entry, sg.entry)) - 30;
+                    const xc = x(i);
+                    const off = sg.state.endsWith("CONFIRMED") ? "" : " done";
+                    return (
+                      <g
+                        key={`bs${sg.id}`}
+                        className={`sr-sig ${buy ? "buy" : "sell"}${off}`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setSigPicked(sg);
+                        }}
+                      >
+                        <path
+                          d={
+                            buy
+                              ? `M${String(xc)} ${String(yy - 9)} l7 9 h-4 v12 h-6 v-12 h-4 z`
+                              : `M${String(xc)} ${String(yy + 9)} l7 -9 h-4 v-12 h-6 v12 h-4 z`
+                          }
+                        />
+                        <rect
+                          x={xc - 19}
+                          y={buy ? yy + 13 : yy - 29}
+                          width={38}
+                          height={16}
+                          rx={2}
+                        />
+                        <text
+                          x={xc}
+                          y={buy ? yy + 25 : yy - 17}
+                          textAnchor="middle"
+                        >
+                          {buy ? "BUY" : "SELL"}
+                        </text>
+                        <title>{`${buy ? "BUY" : "SELL"} · ${sg.family.replaceAll("_", " ").toLowerCase()} · level ${sg.level.toFixed(0)} · score ${sg.score.toFixed(0)} · entry ${sg.entry.toFixed(1)} · invalidation ${sg.invalidation.toFixed(1)} · target ${sg.target === null ? "—" : sg.target.toFixed(1)} · ${sg.state.replaceAll("_", " ").toLowerCase()} — display only`}</title>
+                      </g>
+                    );
+                  })
                 : null}
               {seps.map((sp) => (
                 <g key={`sep${sp.day}`} className="sess-sep">
@@ -2254,8 +2328,18 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             <TouchGroupCard
               key={touchPicked.key}
               g={touchPicked}
+              battle={battleCtx}
               onClose={() => {
                 setTouchPicked(null);
+              }}
+            />
+          ) : null}
+          {sigPicked ? (
+            <BattleSignalCard
+              key={sigPicked.id}
+              s={sigPicked}
+              onClose={() => {
+                setSigPicked(null);
               }}
             />
           ) : null}

@@ -1,0 +1,627 @@
+import type { LevelRow, Touches } from "./LevelTouch";
+
+/** The S/R battle engine's output (engine/ind/sr_battle.py, owner 2026-12-17 23:46). Display only: a signal here is
+ * never sent to the Risk Desk or Execution. Touch verdict, level dominance and signal are three separate things. */
+
+export interface BattleGroup {
+  readonly e: number;
+  readonly r: number;
+  readonly buyer: number;
+  readonly seller: number;
+  readonly detail: Readonly<Record<string, unknown>>;
+}
+export interface Gate {
+  readonly n: number;
+  readonly gate: string;
+  readonly pass: boolean;
+  readonly why: string;
+}
+export interface Decision {
+  readonly status: string;
+  readonly family: string | null;
+  readonly direction: "BUY" | "SELL" | null;
+  readonly gates: readonly Gate[];
+  readonly role?: string;
+  readonly why?: readonly string[];
+  readonly setup_score?: number;
+  readonly entry?: number;
+  readonly invalidation?: number;
+  readonly target?: number | null;
+  readonly rr?: number | null;
+  readonly countertrend?: boolean;
+  readonly signal_id?: string;
+  readonly economics?: {
+    symbol?: string;
+    gain_per_lot: number;
+    cost_per_lot: number;
+    edge_ok: boolean;
+  } | null;
+}
+export interface Dominance {
+  readonly side: "BUYERS" | "SELLERS" | "MIXED";
+  readonly buyer: number | null;
+  readonly seller: number | null;
+  readonly touches: number;
+  readonly buyer_wins?: number;
+  readonly seller_wins?: number;
+  readonly inconclusive?: number;
+  readonly shift: string | null;
+}
+export interface BattleTouch {
+  readonly level_id: string;
+  readonly level: number;
+  readonly t: string;
+  readonly start: number;
+  readonly approach: string | null;
+  readonly outcome: string | null;
+  readonly groups: Readonly<Record<string, BattleGroup>>;
+  readonly buyer: number;
+  readonly seller: number;
+  readonly D: number;
+  readonly coverage: number;
+  readonly missing: readonly string[];
+  readonly verdict: {
+    side: "BUYERS" | "SELLERS" | "INCONCLUSIVE";
+    why: readonly string[];
+    lean?: string;
+  };
+  readonly decision?: Decision;
+  readonly decided_live?: boolean;
+  readonly restored?: boolean;
+  readonly battle_role?: string;
+}
+export interface BattleEvent {
+  readonly kind: string;
+  readonly t: string;
+  readonly bias?: string;
+  readonly displacement_atr?: number;
+  readonly flow?: string | null;
+  readonly to?: string;
+}
+export interface BattleLevel {
+  readonly id: string;
+  readonly price: number;
+  readonly low: number;
+  readonly high: number;
+  readonly role: string;
+  readonly flipped: boolean;
+  readonly map_state?: string;
+  readonly quality?: {
+    score: number;
+    parts: Readonly<Record<string, unknown>>;
+  };
+  readonly dominance: Dominance;
+  readonly last_touch: {
+    t: string;
+    verdict: string;
+    D: number;
+    outcome: string | null;
+  } | null;
+  readonly rejection: number | null;
+  readonly fakeouts: number;
+  readonly fakeout_last: string | null;
+  readonly break_state: string | null;
+  readonly events: readonly BattleEvent[];
+  readonly live: { verdict: string; D: number; status: string } | null;
+  readonly signal: string;
+  readonly last_decision?: string | null;
+  readonly current: boolean;
+  readonly dist: number | null;
+}
+export interface BattleSignal {
+  readonly id: string;
+  readonly family: string;
+  readonly direction: "BUY" | "SELL";
+  readonly level_id: string;
+  readonly level: number;
+  readonly t: string;
+  readonly entry: number;
+  readonly invalidation: number;
+  readonly target: number | null;
+  readonly rr: number | null;
+  readonly score: number;
+  readonly D: number;
+  readonly state: string;
+  readonly result?: string;
+  readonly confidence: string;
+  readonly history: readonly { t: string; state: string; why: string }[];
+}
+export interface FavRow2 {
+  readonly type: "CE" | "PE";
+  readonly symbol?: string;
+  readonly strike: number;
+  readonly ltp: number | null;
+  readonly bid: number;
+  readonly ask: number;
+  readonly spread: number;
+  readonly spread_pct: number | null;
+  readonly delta: number | null;
+  readonly gamma: number | null;
+  readonly theta: number | null;
+  readonly vega: number | null;
+  readonly iv: number | null;
+  readonly oi: number | null;
+  readonly oi_change: number | null;
+  readonly volume: number | null;
+  readonly positioning_today: string | null;
+  readonly liquidity: string;
+  readonly suits: boolean;
+  readonly reason: string;
+}
+export interface Battle {
+  readonly atr5: number | null;
+  readonly threshold: number;
+  readonly weights: Readonly<Record<string, number>>;
+  readonly group_names: Readonly<Record<string, string>>;
+  readonly touches: readonly BattleTouch[];
+  readonly live: readonly BattleTouch[];
+  readonly levels: readonly BattleLevel[];
+  readonly signals: readonly BattleSignal[];
+  readonly active_signals: readonly BattleSignal[];
+  readonly favourable: {
+    rows: readonly FavRow2[];
+    for: string | null;
+    why: string;
+  };
+  readonly display_only: string;
+}
+
+const FAMILY: Record<string, string> = {
+  A_SUPPORT_REJECTION_BUY: "Support rejection BUY",
+  B_RESISTANCE_REJECTION_SELL: "Resistance rejection SELL",
+  C_BREAKOUT_RETEST_BUY: "Breakout-retest BUY",
+  D_BREAKDOWN_RETEST_SELL: "Breakdown-retest SELL",
+};
+export const familyName = (f: string | null | undefined): string =>
+  f ? (FAMILY[f] ?? f) : "—";
+const words = (s: string | null | undefined): string =>
+  s ? s.replaceAll("_", " ").toLowerCase() : "—";
+const n0 = (x: number | null | undefined): string =>
+  x === null || x === undefined ? "—" : x.toFixed(0);
+const big = (x: number | null | undefined): string => {
+  if (x === null || x === undefined) return "—";
+  const a = Math.abs(x);
+  return a >= 1e5 ? `${(x / 1e5).toFixed(1)}L` : x.toFixed(0);
+};
+const sideCls = (s: string | null | undefined): string =>
+  s === "BUYERS" || s === "BUY"
+    ? "up"
+    : s === "SELLERS" || s === "SELL"
+      ? "down"
+      : "amb";
+const sideWord = (s: string | null | undefined): string =>
+  s === "BUYERS"
+    ? "Buyers"
+    : s === "SELLERS"
+      ? "Sellers"
+      : s === "INCONCLUSIVE"
+        ? "Inconclusive"
+        : s === "MIXED"
+          ? "Mixed"
+          : (s ?? "—");
+
+/** The touch key shared by the touch analysis and the battle engine. */
+export const touchKey = (levelId: string, start: number): string =>
+  `${levelId}@${String(start)}`;
+
+/** Card 1: the battlefield — every level, its touches, cumulative dominance and the signal state. */
+export function BattleLevelsCard({
+  b,
+  tc,
+}: {
+  b: Battle | null | undefined;
+  tc: Touches | null | undefined;
+}): React.JSX.Element {
+  const rows = b?.levels ?? [];
+  const old = new Map<string, LevelRow>(
+    (tc?.levels ?? []).map((r) => [r.id, r]),
+  );
+  return (
+    <div className="card lt-card">
+      <b>
+        Support / resistance battlefield (5-minute) · verdict threshold D ≥{" "}
+        {b ? b.threshold.toFixed(0) : "—"}
+      </b>
+      <div className="lt-scroll lt-wide">
+        {rows.length === 0 ? (
+          <div className="muted">
+            No levels yet — the level map builds at the first bar.
+          </div>
+        ) : (
+          <table className="lt-table">
+            <thead>
+              <tr>
+                <th>Level</th>
+                <th>Role</th>
+                <th>Touches</th>
+                <th title="Touches won by buyers / sellers (inconclusive not counted)">
+                  B / S won
+                </th>
+                <th title="Recency-weighted over every touch of the level">
+                  Dominant
+                </th>
+                <th title="Cumulative buyer score / seller score (0–100, recency-weighted)">
+                  Buyer / Seller
+                </th>
+                <th>Last touch</th>
+                <th>Δ since 1st touch</th>
+                <th>Rejection</th>
+                <th>Fakeout</th>
+                <th>Level state</th>
+                <th>Hold p</th>
+                <th>Signal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const o = old.get(r.id);
+                const d = r.dominance;
+                return (
+                  <tr
+                    key={r.id}
+                    className={`${r.current ? "cur" : ""} ${r.flipped ? "flip" : r.role === "SUPPORT" ? "sup" : "res"}`}
+                    title={`${r.id} · ${r.low.toFixed(1)}–${r.high.toFixed(1)} · quality ${n0(r.quality?.score)}${d.shift ? ` · ${d.shift}` : ""}`}
+                  >
+                    <td>
+                      {o?.label ?? ""} {r.price.toFixed(0)}
+                    </td>
+                    <td>
+                      {r.role === "SUPPORT" ? "S" : "R"}
+                      {r.flipped ? " (flipped)" : ""}
+                    </td>
+                    <td>{String(d.touches)}</td>
+                    <td>
+                      {String(d.buyer_wins ?? 0)} / {String(d.seller_wins ?? 0)}
+                    </td>
+                    <td className={sideCls(d.side)}>
+                      {d.side === "MIXED" ? "Mixed" : `♛ ${sideWord(d.side)}`}
+                      {d.shift ? " ⚠" : ""}
+                    </td>
+                    <td>
+                      {d.buyer === null
+                        ? "—"
+                        : `${n0(d.buyer)} / ${n0(d.seller)}`}
+                    </td>
+                    <td className={sideCls(r.last_touch?.verdict)}>
+                      {r.live
+                        ? `live: ${sideWord(r.live.verdict)} ${r.live.D > 0 ? "+" : ""}${n0(r.live.D)}`
+                        : r.last_touch
+                          ? `${sideWord(r.last_touch.verdict)} ${r.last_touch.t.slice(11, 16)}`
+                          : "—"}
+                    </td>
+                    <td
+                      className={
+                        (o?.delta_since_first_touch ?? 0) > 0
+                          ? "up"
+                          : (o?.delta_since_first_touch ?? 0) < 0
+                            ? "down"
+                            : ""
+                      }
+                    >
+                      {o?.delta_since_first_touch === null ||
+                      o?.delta_since_first_touch === undefined
+                        ? "—"
+                        : `${o.delta_since_first_touch > 0 ? "+" : ""}${big(o.delta_since_first_touch)}`}
+                    </td>
+                    <td>
+                      {r.rejection === null
+                        ? "—"
+                        : `${String(Math.round(r.rejection * 100))}%`}
+                    </td>
+                    <td>
+                      {r.fakeouts > 0
+                        ? `${words(r.fakeout_last)}${r.fakeouts > 1 ? ` ×${String(r.fakeouts)}` : ""}`
+                        : "—"}
+                    </td>
+                    <td>
+                      {r.break_state
+                        ? words(r.break_state)
+                        : words(r.map_state ?? "")}
+                    </td>
+                    <td>
+                      {o
+                        ? `${String(Math.round(o.hold_probability * 100))}%`
+                        : "—"}
+                    </td>
+                    <td
+                      className={
+                        r.signal === "BUY"
+                          ? "up sig-cell"
+                          : r.signal === "SELL"
+                            ? "down sig-cell"
+                            : "muted"
+                      }
+                    >
+                      {r.signal === "NONE" ? "—" : r.signal}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Card 2: the CE and PE the system's strike rule would use now, for the active setup. Analysis only. */
+export function BattleFavourableCard({
+  b,
+}: {
+  b: Battle | null | undefined;
+}): React.JSX.Element {
+  const f = b?.favourable;
+  const rows = f?.rows ?? [];
+  return (
+    <div className="card lt-card">
+      <b>Favourable options for the active S/R setup</b>
+      <div className="lt-scroll lt-wide">
+        {rows.length === 0 ? (
+          <div className="muted">
+            No contract in the system&apos;s delta band yet (the chain is not
+            in, or no quote).
+          </div>
+        ) : (
+          <>
+            <div
+              className={
+                f?.for === "CE" ? "up" : f?.for === "PE" ? "down" : "muted"
+              }
+            >
+              {f?.why} · analysis only, no order is placed
+            </div>
+            <table className="lt-table">
+              <thead>
+                <tr>
+                  <th>Contract</th>
+                  <th>LTP</th>
+                  <th>Bid / ask (spread)</th>
+                  <th>Δ</th>
+                  <th>Γ</th>
+                  <th>Θ</th>
+                  <th>Vega</th>
+                  <th>IV</th>
+                  <th>OI (ΔOI)</th>
+                  <th>Volume</th>
+                  <th>Positioning</th>
+                  <th>Liquidity</th>
+                  <th>Suits</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr
+                    key={r.type}
+                    className={r.suits ? "cur" : ""}
+                    title={`${r.symbol ?? ""} · ${r.reason}`}
+                  >
+                    <td className={r.type === "CE" ? "up" : "down"}>
+                      {r.strike.toFixed(0)} {r.type}
+                    </td>
+                    <td>{r.ltp === null ? "—" : r.ltp.toFixed(2)}</td>
+                    <td>
+                      {r.bid.toFixed(2)} / {r.ask.toFixed(2)} (
+                      {r.spread_pct === null
+                        ? "—"
+                        : `${r.spread_pct.toFixed(2)}%`}
+                      )
+                    </td>
+                    <td>{r.delta === null ? "—" : r.delta.toFixed(2)}</td>
+                    <td>{r.gamma === null ? "—" : r.gamma.toFixed(4)}</td>
+                    <td>{r.theta === null ? "—" : r.theta.toFixed(1)}</td>
+                    <td>{r.vega === null ? "—" : r.vega.toFixed(1)}</td>
+                    <td>
+                      {r.iv === null
+                        ? "—"
+                        : `${(r.iv > 1 ? r.iv : r.iv * 100).toFixed(1)}%`}
+                    </td>
+                    <td>
+                      {big(r.oi)} ({(r.oi_change ?? 0) > 0 ? "+" : ""}
+                      {big(r.oi_change)})
+                    </td>
+                    <td>{big(r.volume)}</td>
+                    <td>{words(r.positioning_today)}</td>
+                    <td>{words(r.liquidity)}</td>
+                    <td>{r.suits ? "✓ setup" : ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The battle engine's reading of one touch, shown at the top of the touch popover. */
+export function BattleSection({
+  bt,
+  lv,
+  names,
+}: {
+  bt: BattleTouch;
+  lv: BattleLevel | undefined;
+  names: Readonly<Record<string, string>>;
+}): React.JSX.Element {
+  const dec = bt.decision;
+  return (
+    <div className="battle-sec">
+      <div>
+        <b className={sideCls(bt.verdict.side)}>
+          Touch verdict: {sideWord(bt.verdict.side)}
+        </b>{" "}
+        · buyer {bt.buyer.toFixed(0)} / seller {bt.seller.toFixed(0)} · D{" "}
+        {bt.D > 0 ? "+" : ""}
+        {bt.D.toFixed(0)}
+        {bt.verdict.side === "INCONCLUSIVE" && bt.verdict.lean
+          ? ` (leans ${sideWord(bt.verdict.lean)})`
+          : ""}
+      </div>
+      <div className="muted">{bt.verdict.why.join(" · ")}</div>
+      {lv ? (
+        <div>
+          Level dominance (all touches):{" "}
+          <b className={sideCls(lv.dominance.side)}>
+            {sideWord(lv.dominance.side)}
+          </b>{" "}
+          · buyer {n0(lv.dominance.buyer)} / seller {n0(lv.dominance.seller)}
+          {lv.dominance.shift ? ` · ⚠ ${lv.dominance.shift}` : ""}
+        </div>
+      ) : null}
+      <table className="touch-factors">
+        <thead>
+          <tr>
+            <th>Evidence group</th>
+            <th>Reading</th>
+            <th>Buyer</th>
+            <th>Seller</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Object.entries(bt.groups).map(([k, g]) => (
+            <tr key={k} title={JSON.stringify(g.detail)}>
+              <td>{names[k] ?? k}</td>
+              <td className={g.e > 0 ? "up" : g.e < 0 ? "down" : ""}>
+                {g.e > 0 ? "+" : ""}
+                {g.e.toFixed(2)}
+                {g.r < 1 ? ` (reliability ${g.r.toFixed(2)})` : ""}
+                {typeof g.detail["result"] === "string" &&
+                g.detail["result"] !== "NONE"
+                  ? ` · ${words(g.detail["result"])}`
+                  : ""}
+                {typeof g.detail["reading"] === "string"
+                  ? ` · ${words(g.detail["reading"])}`
+                  : ""}
+              </td>
+              <td>{g.buyer.toFixed(1)}</td>
+              <td>{g.seller.toFixed(1)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {lv && lv.events.length > 0 ? (
+        <div className="muted">
+          Break / fakeout at this level:{" "}
+          {lv.events
+            .map((e) => `${e.t.slice(11, 16)} ${words(e.kind)}`)
+            .join(" · ")}
+        </div>
+      ) : null}
+      {dec ? (
+        <div className="battle-dec">
+          <b
+            className={
+              dec.status.startsWith("BUY")
+                ? "up"
+                : dec.status.startsWith("SELL")
+                  ? "down"
+                  : "amb"
+            }
+          >
+            Signal decision: {dec.status}
+          </b>
+          {dec.family ? ` · ${familyName(dec.family)}` : ""}
+          {dec.setup_score !== undefined
+            ? ` · setup score ${dec.setup_score.toFixed(0)}`
+            : ""}
+          {dec.entry !== undefined
+            ? ` · entry ${dec.entry.toFixed(1)} · invalidation ${n0(dec.invalidation)} · target ${n0(dec.target)} · R:R ${dec.rr === null || dec.rr === undefined ? "—" : dec.rr.toFixed(2)}`
+            : ""}
+          {dec.gates.length > 0 ? (
+            <ul className="gates">
+              {dec.gates.map((g) => (
+                <li key={g.n} className={g.pass ? "up" : "down"}>
+                  {g.pass ? "✓" : "✗"} {g.gate}: {g.why}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="muted">{(dec.why ?? []).join(" · ")}</div>
+          )}
+        </div>
+      ) : null}
+      <div className="muted">
+        Data coverage {String(Math.round(bt.coverage * 100))}%
+        {bt.missing.length > 0 ? ` · missing: ${bt.missing.join(", ")}` : ""}
+        {bt.restored ? " · restored after a restart" : ""}
+        {bt.decided_live === false ? " · decided in a catch-up" : ""}
+      </div>
+    </div>
+  );
+}
+
+/** The popover of a BUY / SELL marker. */
+export function BattleSignalCard({
+  s,
+  onClose,
+}: {
+  s: BattleSignal;
+  onClose: () => void;
+}): React.JSX.Element {
+  const buy = s.direction === "BUY";
+  return (
+    <div
+      className={`sig-card touch-card ${buy ? "ce" : "pe"}`}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+      }}
+    >
+      <button
+        type="button"
+        className="close"
+        onClick={onClose}
+        aria-label="Close"
+      >
+        ×
+      </button>
+      <b className={buy ? "up" : "down"}>
+        {buy ? "▲ BUY" : "▼ SELL"} · {familyName(s.family)}
+      </b>
+      <div className="muted">
+        {s.t.slice(11, 16)} IST 5-minute close · level {s.level.toFixed(0)} ·
+        setup score {s.score.toFixed(0)} ({s.confidence.toLowerCase()}) · D{" "}
+        {s.D > 0 ? "+" : ""}
+        {s.D.toFixed(0)}
+      </div>
+      <table>
+        <tbody>
+          <tr>
+            <td>Entry reference</td>
+            <td>
+              {s.entry.toFixed(1)} (futures, the signal candle&apos;s close)
+            </td>
+          </tr>
+          <tr>
+            <td>Invalidation</td>
+            <td>{s.invalidation.toFixed(1)} (a 5-minute close beyond it)</td>
+          </tr>
+          <tr>
+            <td>Target</td>
+            <td>
+              {s.target === null ? "—" : s.target.toFixed(1)} (the next opposing
+              level) · R:R {s.rr === null ? "—" : s.rr.toFixed(2)}
+            </td>
+          </tr>
+          <tr>
+            <td>State</td>
+            <td>
+              {words(s.state)}
+              {s.result ? ` (${words(s.result)})` : ""}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="muted">
+        {s.history
+          .map((h) => `${h.t.slice(11, 16)} ${words(h.state)}: ${h.why}`)
+          .join(" · ")}
+      </div>
+      <div className="muted">
+        Display only — not sent to the Risk Desk or Execution. Not a promise of
+        profit.
+      </div>
+    </div>
+  );
+}

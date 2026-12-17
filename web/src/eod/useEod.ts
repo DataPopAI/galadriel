@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { Battle } from "../components/Battle";
 import type { Touches } from "../components/LevelTouch";
 
 /** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
@@ -499,6 +500,8 @@ export interface Eod {
   readonly sr_zones?: readonly KeyLevel[];
   /** Who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only. */
   readonly touches?: Touches | null;
+  /** The S/R battle engine (engine/ind/sr_battle.py): verdicts, dominance, setups. Display only. */
+  readonly battle?: Battle | null;
   /** The level map's summary: live level count and the options walls (engine/ind/level_map.py). */
   readonly level_map?: {
     levels: number;

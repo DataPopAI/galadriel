@@ -2841,3 +2841,68 @@ table.health td {
 .sr-comm .sr-str.neutral b {
   color: #cbd5e1;
 }
+
+/* S/R battle engine (owner 2026-12-17 23:46): amber = inconclusive, BUY / SELL setup markers, popover sections */
+.touch-bub.mixed rect {
+  fill: #d97706;
+}
+.touch-bub.mixed text {
+  fill: #fff;
+}
+.sr-sig {
+  cursor: pointer;
+}
+.sr-sig path,
+.sr-sig rect {
+  stroke: #fff;
+  stroke-width: 1.2;
+}
+.sr-sig.buy path,
+.sr-sig.buy rect {
+  fill: #059669;
+}
+.sr-sig.sell path,
+.sr-sig.sell rect {
+  fill: #e11d48;
+}
+.sr-sig text {
+  fill: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.sr-sig.done {
+  opacity: 0.55;
+}
+.amb,
+.lt-table td.amb {
+  color: #f59e0b;
+}
+.lt-card > .lt-scroll.lt-wide {
+  overflow-x: auto;
+}
+.lt-table td.sig-cell {
+  font-weight: 700;
+}
+.battle-sec {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+.battle-sec .up {
+  color: #4ade80;
+}
+.battle-sec .down {
+  color: #f87171;
+}
+.battle-sec ul.gates {
+  margin: 2px 0;
+  padding-left: 14px;
+  font-size: 11px;
+}
+.battle-dec {
+  margin-top: 4px;
+}
+.sr-comm .sr-bat {
+  margin-top: 2px;
+}

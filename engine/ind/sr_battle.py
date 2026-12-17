@@ -1,0 +1,1025 @@
+"""The S/R battle engine: who controls each support / resistance level, and BUY / SELL setups there (owner 2026-12-17
+23:46, "Institutional-style support/resistance buy-sell signal engine").
+
+DISPLAY ONLY. It places no order, sizes nothing, never calls the Risk or Execution desks and changes no existing
+calculation: it READS the touch analysis (engine/ind/touch_analysis.py: the touches, their candles, footprint, options
+and futures readings), the level map, the 1-minute bars, the Orderbook Desk snapshot (imbalance I1–I50, OFI,
+absorption events, stacked imbalances), the option chain, today's profile, the session VWAP and market structure
+(engine/ind/smc.py), and derives new measurements beside them.
+
+Three outputs, kept apart (a buyer-won touch is not a BUY):
+
+1. TOUCH VERDICT — who won one completed 5-minute touching candle: BUYERS / SELLERS / INCONCLUSIVE.
+2. LEVEL DOMINANCE — who has controlled the level across all its touches (recency-weighted): BUYERS / SELLERS / MIXED.
+3. SIGNAL — a BUY / SELL setup that passed every gate, with entry, invalidation, target and quality; otherwise the
+   decision says why not (NO TRADE — INSUFFICIENT CONFIRMATION, LEVEL UNDER TEST — WAIT, BREAKOUT / BREAKDOWN
+   UNCONFIRMED, …).
+
+TOUCH SCORING. Eight evidence groups, each a signed reading e ∈ [−1, +1] (+ = buyers) with a reliability r ∈ [0, 1]
+(0 = its data was missing: missing data is never evidence) and a weight w:
+
+    price action & rejection 0.20 · delta & CVD 0.18 · executed flow & absorption 0.15 · volume & profile 0.08
+    footprint & clusters 0.12 · depth & liquidity 0.07 · options positioning 0.12 · market context 0.08
+
+Buyer score = 100 · Σ w·r·max(e, 0) / Σ w·r, seller score likewise with max(−e, 0); D = buyer − seller. The weights
+are priors (no outcome data exists yet to fit them); they are published with every result, and overlapping evidence
+is discounted by MEASURED correlation: CVD's share inside the delta group by (1 − |ρ(5m delta, 3-bar CVD)|), and the
+footprint group by (1 − ½·max(0, ρ(delta z, in-band aggression))) over today's candles / touches (ρ = 0.7 assumed,
+and said so, until 8 samples exist).
+
+Effort versus result is read explicitly (aggression is not victory): an aggressive delta (|z| ≥ 0.8) that moved price
+less than 0.1 ATR5 its way is ABSORPTION and scores for the other side; one that moved it ≥ 0.3 ATR5 is EFFECTIVE.
+Pending depth (imbalance, OFI) is the lowest-weighted group and can never decide a verdict on its own.
+
+Verdict: BUYERS when D ≥ the separation threshold AND at least two reliable groups (r ≥ 0.5) read ≥ +0.2 AND no single
+group supplies more than 60 % of the buyer score; SELLERS mirrored; else INCONCLUSIVE. The separation threshold is
+data-driven: the 60th percentile of |D| over today's touches (floor 15; 20 until 10 touches exist). Coverage
+Σw·r / Σw below 0.5 is INCONCLUSIVE (insufficient data).
+
+LEVEL DOMINANCE: recency-weighted means of the touches' buyer and seller scores (each older touch × 0.75), BUYERS /
+SELLERS when they differ by ≥ 10 with at least two decisive touches, else MIXED; ``shift`` says when the latest two
+decisive touches went against the cumulative side.
+
+BREAKOUT / FAKEOUT on closed 5-minute candles against the level's band [low, high]. ATR5 = the fund's Wilder ATR(14)
+on closed 5-minute candles (before 14 exist: their median true range, an early range scale, not called the ATR):
+* a close beyond the band = an ATTEMPT (BREAKOUT up / BREAKDOWN down); CONFIRMED when a second close beyond comes within
+  the next 3 candles with no close back on the other side of the level price; FAILED when a close returns to the other
+  side of the level price within 3 candles; UNCONFIRMED while neither has happened;
+* SWEEP: a wick ≥ 0.25 ATR5 beyond the band that closes back across the level price in the same candle with the close
+  in the reversing third (CLV ≥ 0.67 / ≤ 0.33) — a liquidity grab, and a reversal only with that response;
+* FLIP: a confirmed break makes the level's battle role the opposite one (its id and history are kept).
+
+SETUPS (four families only): A support-rejection BUY, B resistance-rejection SELL, C breakout-retest BUY (a retest from
+above of a level after a confirmed breakout, no failed breakout since), D breakdown-retest SELL. Each finalised touch
+is checked once; gates, all of which must pass:
+1 location (the touch is at the level, the right side for the family) · 2 valid level (not retired, quality ≥ 40) ·
+3 evidence (the verdict is the family's side, ≥ 2 groups and ≥ 1 EXECUTED group — delta, executed flow, footprint —
+agree, no single group dominant) · 4 consistency (against the cumulative dominance only with D ≥ threshold + 10) ·
+5 context (countertrend to 5-minute structure and VWAP needs D ≥ threshold + 10 and level quality ≥ 60) · 6 data
+(delta and ATR known; the touch decided live, not in a catch-up after a restart) · 7 risk / reward (entry = the close;
+invalidation 0.25 ATR5 beyond the band and the candle's extreme; target = the nearest opposing level ≥ 0.5 ATR5 away;
+reward / risk ≥ 1.5; the favourable option's modeled gain at target ≥ 2 × its round-trip cost, existing cost model)
+· 8 deduplication (one signal per setup; none while one is active at the level in the same direction) · 9 risk
+controls: a signal is display-only and is never routed to the Risk Desk or Execution (paper trading is stopped).
+Lifecycle: SETUP DETECTED / WAITING FOR CONFIRMATION (live candle) → BUY / SELL CONFIRMED (candle close) → SIGNAL
+INVALIDATED (a 5-minute close beyond the invalidation) or SETUP EXPIRED (target reached, or 6 candles).
+
+Finalised verdicts and signals are written per day to ``sr_battle_<date>.json`` beside live_view.json and reloaded on
+restart, so a restart reproduces them instead of recomputing them without the order book samples it no longer has.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import os
+import statistics
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from engine.ind.smc import smc_state
+from engine.ind.touch_analysis import IST, _clip, _f, _ist, bars_5m
+from engine.opt.atr import WilderAtr, true_range
+from engine.opt.economics import CostSchedule, per_lot
+
+__all__ = ["GROUP_W", "SrBattle"]
+
+GROUP_W = {"price_action": 0.20, "delta_cvd": 0.18, "executed_flow": 0.15, "volume_profile": 0.08,
+           "footprint": 0.12, "depth": 0.07, "options": 0.12, "context": 0.08}  # fmt: skip
+EXECUTED = ("delta_cvd", "executed_flow", "footprint")
+GROUP_NAMES = {"price_action": "Price action & rejection", "delta_cvd": "Delta & CVD",
+               "executed_flow": "Executed flow & absorption", "volume_profile": "Volume & profile",
+               "footprint": "Footprint & clusters", "depth": "Depth & liquidity (pending)",
+               "options": "Options positioning", "context": "Market context"}  # fmt: skip
+DOM_DECAY = 0.75
+RHO_ASSUMED = 0.7
+RR_MIN = 1.5
+COST_MULT = 2.0
+EXPIRE_CANDLES = 6
+QUALITY_MIN = 40.0
+SETUP_MIN = 55.0
+DELTA_BAND = (0.45, 0.65)
+
+
+def _sgn(x: float) -> int:
+    return 1 if x > 0 else -1 if x < 0 else 0
+
+
+def _corr(xs: Sequence[float], ys: Sequence[float]) -> float | None:
+    if len(xs) < 8 or len(set(xs)) < 2 or len(set(ys)) < 2:
+        return None
+    try:
+        return statistics.correlation(xs, ys)
+    except statistics.StatisticsError:
+        return None
+
+
+def _pctile(xs: Sequence[float], q: float) -> float:
+    s = sorted(xs)
+    return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
+
+
+def range5(b5: Sequence[Mapping[str, Any]], n: int = 14) -> float | None:
+    """The 5-minute volatility unit ("ATR5" in the docs): the fund's Wilder ATR (engine/opt/atr.py) over the closed
+    5-minute candles once ``n`` exist; before that (the first ~70 minutes) the median true range of at least three
+    candles, published as an early range scale, never as the ATR."""
+    w = WilderAtr(n)
+    trs: list[float] = []
+    prev: float | None = None
+    for b in b5:
+        h, lo, c = float(b["h"]), float(b["l"]), float(b["c"])
+        trs.append(true_range(h, lo, prev))
+        prev = c
+        w.update(h, lo, c)
+    if w.value is not None:
+        return w.value
+    return statistics.median(trs) if len(trs) >= 3 else None
+
+
+class SrBattle:
+    def __init__(self, path: Path | None = None, costs: CostSchedule | None = None, lot: int = 65) -> None:
+        self.path, self.costs, self.lot = path, costs, lot
+        self.day: dt.date | None = None
+        self.records: dict[str, dict[str, Any]] = {}  # "<level id>@<5m start>" → finalised battle touch
+        self.signals: dict[str, dict[str, Any]] = {}  # setup id → signal
+        self.samples: dict[int, dict[str, list[float]]] = {}  # 5m start → I1…I50 / OFI samples while it formed
+        self.absorb_seen: dict[int, list[dict[str, Any]]] = {}  # 5m start → absorption events during it
+        self.stacked_seen: dict[int, list[dict[str, Any]]] = {}  # 5m start → stacked imbalances during it
+        self.ofi_abs: list[float] = []
+        self.dirty = False
+
+    # -- persistence ------------------------------------------------------------------------------------------------
+    def _load(self) -> None:
+        if self.path is None or not self.path.exists():
+            return
+        try:
+            body = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return
+        if body.get("day") == (self.day.isoformat() if self.day else None):
+            self.records = dict(body.get("records") or {})
+            self.signals = dict(body.get("signals") or {})
+            for r in self.records.values():
+                r["restored"] = True
+
+    def _save(self) -> None:
+        if self.path is None or not self.dirty or self.day is None:
+            return
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps({"day": self.day.isoformat(), "records": self.records,
+                                       "signals": self.signals}, default=str))  # fmt: skip
+            os.replace(tmp, self.path)
+            self.dirty = False
+        except OSError:
+            pass
+
+    # -- per-publish sampling of the forming candle -----------------------------------------------------------------
+    def _observe(self, st: int, ob: Mapping[str, Any]) -> None:
+        imb = ob.get("imbalance") or {}
+        smp = self.samples.setdefault(st, {})
+        for k in ("I1", "I5", "I10", "I20", "I50", "ofi_depth3"):
+            v = _f(imb.get(k))
+            if v is not None:
+                smp.setdefault(k, []).append(v)
+                if k == "ofi_depth3":
+                    self.ofi_abs.append(abs(v))
+        seen = {(e.get("label"), e.get("ts")) for e in self.absorb_seen.get(st, [])}
+        for e in ob.get("absorption") or []:
+            if (e.get("label"), e.get("ts")) not in seen:
+                self.absorb_seen.setdefault(st, []).append(dict(e))
+        sseen = {(s.get("name"), tuple(s.get("price_range") or [])) for s in self.stacked_seen.get(st, [])}
+        for s in ob.get("signals") or []:
+            if str(s.get("name", "")).startswith("STACKED") and (s.get("name"), tuple(s.get("price_range") or [])) \
+                    not in sseen:  # fmt: skip
+                self.stacked_seen.setdefault(st, []).append(dict(s))
+
+    # -- the session ------------------------------------------------------------------------------------------------
+    def update(  # noqa: PLR0917
+        self, now: dt.datetime, finals: Sequence[Mapping[str, Any]], live: Sequence[Mapping[str, Any]],
+        bars: Sequence[Mapping[str, Any]], levels: Sequence[Mapping[str, Any]], ob: Mapping[str, Any] | None,
+        options: Mapping[str, Any] | None, profile: Mapping[str, Any] | None, vwap: float | None,
+        naked: Sequence[Any] | None, lag_sec: float | None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """finals / live: the touch analysis' finalised and forming touches; levels: every active level of the map
+        (drawn or not); lag_sec: how far the live view is behind the recording (a catch-up decides no signal)."""
+        if self.day != now.date():
+            self.__init__(self.path, self.costs, self.lot)  # type: ignore[misc]
+            self.day = now.date()
+            self._load()
+        b5 = bars_5m(bars)
+        forming = b5[-1] if b5 and (b5[-1]["forming"] or b5[-1]["minutes"] < 5) else None
+        closed = [b for b in b5 if b is not forming]
+        live_now = lag_sec is not None and lag_sec <= 30
+        if forming is not None and ob and live_now:
+            self._observe(int(forming["start"]), ob)
+        a = range5(closed)
+        lv_by = {str(z["id"]): dict(z) for z in levels if z.get("id") is not None}
+        for t in finals:  # a level the map no longer lists keeps its touches
+            lv_by.setdefault(str(t["level_id"]), {
+                "id": t["level_id"], "price": t["level"], "low": t["band"][0], "high": t["band"][1],
+                "role": t["role"], "state": "UNLISTED"})  # fmt: skip
+        opts = options or {}
+        rows = [r for r in opts.get("rows") or [] if r.get("expiry") in (None, opts.get("expiry"))]
+        ctx = self._context(closed, a, vwap, smc_state(closed, a) if len(closed) >= 3 else {"trend": None})
+        events = {lid: self._breaks(lv, closed) for lid, lv in lv_by.items()}
+        prof = profile or {}
+        quality = {lid: self._level_quality(lv, list(lv_by.values()), prof, naked or []) for lid, lv in lv_by.items()}
+        # finalise new touches in time order (verdict, dominance, setups)
+        fin = sorted(finals, key=lambda x: (int(x["start"]), float(x["level"])))
+        scale = self._delta_scale(closed)
+        rho = self._rhos(closed, fin, scale)
+        for t in fin:
+            key = f"{t['level_id']}@{t['start']}"
+            if key in self.records:
+                continue
+            # everything AS OF the touch's close: no later candle informs its verdict (a restart's catch-up included)
+            st = int(t["start"])
+            cl = [b for b in closed if int(b["start"]) <= st]
+            a_t = range5(cl)
+            sc_t = self._delta_scale(cl)
+            rho_t = self._rhos(cl, [x for x in fin if int(x["start"]) <= st], sc_t)
+            end = _ist(t["t"])
+            vw_t = None if end is None else _vwap_until(bars, end + dt.timedelta(minutes=5))
+            ctx_t = self._context(cl, a_t, vw_t, smc_state(cl, a_t) if len(cl) >= 3 else {"trend": None})
+            rec = self._evaluate(t, cl, a_t, sc_t, rho_t, ctx_t)
+            rec["context"], rec["atr5"], rec["correlations"] = ctx_t, a_t, rho_t
+            rec["decided_live"] = live_now
+            rec["verdict"] = self._verdict(rec, self._threshold())  # fixed at the close: never repainted
+            rec["threshold"] = round(self._threshold(), 1)
+            self.records[key] = rec
+            self.dirty = True
+        thr = self._threshold()
+        by_level: dict[str, list[dict[str, Any]]] = {}
+        for rec in sorted(self.records.values(), key=lambda r: int(r["start"])):
+            by_level.setdefault(str(rec["level_id"]), []).append(rec)
+        # setups, once per finalised touch, in time order
+        for rec in sorted(self.records.values(), key=lambda r: (int(r["start"]), float(r["level"]))):
+            if "decision" in rec:
+                continue
+            lid = str(rec["level_id"])
+            prior = [x for x in by_level.get(lid, []) if int(x["start"]) < int(rec["start"])]
+            rec["decision"] = self._decide(rec, lv_by.get(lid) or {}, prior, events.get(lid) or [], quality.get(lid),
+                                           closed, rec.get("atr5") or a, float(rec.get("threshold") or thr),
+                                           rec.get("context") or ctx, list(lv_by.values()), rows)  # fmt: skip
+            self.dirty = True
+        self._lifecycle(closed, bars)
+        # forming candle: the provisional reading and any setup waiting for the close
+        live_out = []
+        for t in live:
+            r = self._evaluate(t, closed, a, scale, rho, ctx, provisional=True)
+            r["context"], r["atr5"] = ctx, a
+            r["verdict"] = self._verdict(r, thr)
+            lid = str(r["level_id"])
+            dec = self._decide(r, lv_by.get(lid) or {}, by_level.get(lid, []), events.get(lid) or [],
+                               quality.get(lid), closed, a, thr, ctx, list(lv_by.values()), rows,
+                               provisional=True)  # fmt: skip
+            r["decision"] = dec
+            live_out.append(r)
+        table = []
+        price = _f(bars[-1].get("c")) if bars else None
+        for lid, lv in sorted(lv_by.items(), key=lambda kv: -float(kv[1]["price"])):
+            recs = by_level.get(lid, [])
+            if not recs and lv.get("state") == "UNLISTED":
+                continue
+            table.append(self._level_row(lv, recs, events.get(lid) or [], quality.get(lid), live_out, price, a))
+        self._save()
+        sigs = sorted(self.signals.values(), key=lambda s: str(s["t"]))
+        active = [s for s in sigs if s["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED")]
+        return {
+            "version": 1, "atr5": None if a is None else round(a, 2), "threshold": round(thr, 1),
+            "weights": GROUP_W, "group_names": GROUP_NAMES, "correlations": rho, "context": ctx,
+            "touches": sorted(self.records.values(), key=lambda r: (int(r["start"]), float(r["level"])))[-120:],
+            "live": live_out, "levels": table, "signals": sigs[-40:], "active_signals": active,
+            "favourable": self._favourable(rows, price, active, live_out),
+            "display_only": "Signals are analysis only: not sent to the Risk Desk or Execution; paper trading is off.",
+        }  # fmt: skip
+
+    # -- measurements -----------------------------------------------------------------------------------------------
+    @staticmethod
+    def _delta_scale(closed: Sequence[Mapping[str, Any]]) -> float | None:
+        ds = [abs(float(b["delta"])) for b in closed if b.get("delta_known")][-24:]
+        if len(ds) < 3:
+            return None
+        return 1.4826 * statistics.median(ds) or statistics.pstdev(ds) or None
+
+    @staticmethod
+    def _rhos(
+        closed: Sequence[Mapping[str, Any]], fin: Sequence[Mapping[str, Any]], scale: float | None
+    ) -> dict[str, Any]:
+        d = [float(b["delta"]) for b in closed if b.get("delta_known")]
+        cv = [sum(d[max(0, i - 2) : i + 1]) for i in range(len(d))]
+        r1 = _corr(d, cv)
+        xs, ys = [], []
+        for t in fin:
+            z, r = _f((t.get("candle") or {}).get("delta_z")), _f((t.get("footprint") or {}).get("aggression"))
+            if z is not None and r is not None:
+                xs.append(z)
+                ys.append(r)
+        r2 = _corr(xs, ys)
+        return {"delta_vs_cvd3": None if r1 is None else round(r1, 3),
+                "delta_vs_footprint": None if r2 is None else round(r2, 3),
+                "assumed": RHO_ASSUMED, "samples": [len(d), len(xs)], "scale": scale}  # fmt: skip
+
+    @staticmethod
+    def _context(closed: Sequence[Mapping[str, Any]], a: float | None, vwap: float | None,
+                 smc: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip
+        c = float(closed[-1]["c"]) if closed else None
+        trend = smc.get("trend")
+        side = 0
+        if c is not None and vwap is not None:
+            side = _sgn(c - vwap)
+        st = 1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0
+        bias = st if st else side
+        return {"structure": trend, "vwap": vwap, "price_vs_vwap": {1: "ABOVE", -1: "BELOW", 0: None}[side],
+                "bias": {1: "BULLISH", -1: "BEARISH", 0: "NEUTRAL"}[bias],
+                "last_bos": (smc.get("last_bos") or {}).get("t") if smc.get("last_bos") else None,
+                "last_choch": (smc.get("last_choch") or {}).get("t") if smc.get("last_choch") else None}  # fmt: skip
+
+    def _evaluate(  # noqa: PLR0917
+        self, t: Mapping[str, Any], closed: Sequence[Mapping[str, Any]], a: float | None, scale: float | None,
+        rho: Mapping[str, Any], ctx: Mapping[str, Any], provisional: bool = False,
+    ) -> dict[str, Any]:  # fmt: skip
+        c_ = t.get("candle") or {}
+        o, h, lo, c = (float(c_[k]) for k in ("o", "h", "l", "c"))
+        px, lo_b, hi_b = float(t["level"]), float(t["band"][0]), float(t["band"][1])
+        st = int(t["start"])
+        rng = max(h - lo, 1e-9)
+        clv = (c - lo) / rng
+        aa = a or None
+        g: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+        # 1 price action & rejection
+        if aa:
+            acc = math.tanh((c - px) / (0.5 * aa))
+            lw, uw = (min(o, c) - lo) / rng, (h - max(o, c)) / rng
+            rb = lw if (lo <= hi_b + 2 and clv >= 0.5) else 0.0
+            rs = uw if (h >= lo_b - 2 and clv <= 0.5) else 0.0
+            disp = math.tanh((c - o) / aa)
+            e = 0.35 * acc + 0.25 * (2 * clv - 1) + 0.20 * _clip(2 * (rb - rs)) + 0.20 * disp
+            g["price_action"] = {"e": e, "r": 1.0, "detail": {
+                "acceptance_atr": round((c - px) / aa, 2), "close_location": round(clv, 2),
+                "rejection_buy": round(rb, 2), "rejection_sell": round(rs, 2), "body_atr": round((c - o) / aa, 2),
+                "body_range": round(abs(c - o) / rng, 2), "upper_wick": round(uw, 2),
+                "lower_wick": round(lw, 2)}}  # fmt: skip
+        else:
+            missing.append("ATR5 (too few closed candles)")
+        d = _f(c_.get("delta"))
+        dz = None if d is None or not scale else d / scale
+        # 2 delta & CVD
+        idx = next((i for i, b in enumerate(closed) if int(b["start"]) == st), None)
+        prev = closed[idx - 1] if idx else (closed[-1] if provisional and closed else None)
+        if dz is not None:
+            prior = [float(b["delta"]) for b in closed if int(b["start"]) < st and b.get("delta_known")][-2:]
+            cvd3 = (d or 0.0) + sum(prior)
+            e_c = math.tanh(cvd3 / ((scale or 1) * math.sqrt(1 + len(prior))))
+            r1 = rho.get("delta_vs_cvd3")
+            wc = 0.5 * (1 - abs(RHO_ASSUMED if r1 is None else r1))
+            pd_ = _f(prev.get("delta")) if prev and prev.get("delta_known") else None
+            acc_d = 0.0 if pd_ is None else math.tanh(((d or 0.0) - pd_) / (1.5 * (scale or 1)))
+            div = 0.0
+            lows = [float(b["l"]) for b in closed if int(b["start"]) < st][-6:]
+            highs = [float(b["h"]) for b in closed if int(b["start"]) < st][-6:]
+            if lows and lo < min(lows) and cvd3 > 0:
+                div = 0.3
+            elif highs and h > max(highs) and cvd3 < 0:
+                div = -0.3
+            e = _clip((math.tanh(dz) + wc * e_c + 0.25 * acc_d) / (1 + wc + 0.25) + div)
+            g["delta_cvd"] = {"e": e, "r": 1.0, "detail": {
+                "delta": d, "delta_z": round(dz, 2), "cvd_3bar": round(cvd3), "delta_acceleration": round(acc_d, 2),
+                "divergence": {0.3: "BULLISH", -0.3: "BEARISH"}.get(div), "cvd_weight": round(wc, 3),
+                "confirms": None}}  # fmt: skip
+        else:
+            missing.append("candle delta")
+        # 3 executed flow & absorption
+        if dz is not None and aa:
+            dd = d or 0.0
+            prog = (c - o) / aa * _sgn(dd)
+            mag = min(1.0, abs(dz) / 2)
+            kind = "NONE"
+            if abs(dz) >= 0.8:
+                if prog <= 0.1:
+                    e, kind = -_sgn(d or 0.0) * mag, "ABSORBED"
+                elif prog >= 0.3:
+                    e, kind = _sgn(d or 0.0) * mag, "EFFECTIVE"
+                else:
+                    e, kind = 0.5 * _sgn(d or 0.0) * mag, "PARTIAL"
+            elif abs(dz) >= 0.5:
+                e, kind = 0.5 * _sgn(d or 0.0) * mag if prog > 0 else 0.0, "MILD"
+            else:
+                e = 0.0
+            ab = [x for x in self.absorb_seen.get(st, []) if lo_b - 5 <= float(x.get("price") or 0) <= hi_b + 5]
+            nb = sum(1 for x in ab if x.get("side") == "BID")
+            na = sum(1 for x in ab if x.get("side") == "ASK")
+            e = _clip(e + 0.3 * (nb - na))
+            g["executed_flow"] = {"e": e, "r": 1.0, "detail": {
+                "aggressor": {1: "BUYERS", -1: "SELLERS", 0: None}[_sgn(d or 0.0)] if abs(dz) >= 0.5 else None,
+                "result": kind, "progress_atr": round(prog, 2), "absorbed_at_bid": nb,
+                "absorbed_at_ask": na}}  # fmt: skip
+        # 4 volume & profile
+        rv = _f(c_.get("relative_volume"))
+        if rv is not None and aa:
+            e = _clip(rv - 1, 0.0, 1.0) * math.tanh((c - px) / (0.5 * aa))
+            pv = _f(prev.get("v")) if prev else None
+            g["volume_profile"] = {"e": e, "r": 1.0, "detail": {
+                "relative_volume": rv, "vs_previous_touch": c_.get("volume_vs_previous_touch"),
+                "vs_preceding_candle": None if not pv else round(float(c_.get("volume") or 0) / pv, 2),
+                "reading": "HIGH-VOLUME ACCEPTANCE" if rv >= 1.3 and (c - px) * _sgn(c - o) > 0
+                           else "HIGH-VOLUME REJECTION" if rv >= 1.3 else "ORDINARY VOLUME",
+                "profile_near": (t.get("profile") or {}).get("near")}}  # fmt: skip
+        else:
+            missing.append("relative volume")
+        # 5 footprint & clusters
+        fp = t.get("footprint") or {}
+        r_ = _f(fp.get("aggression"))
+        if r_ is not None:
+            if abs(r_) >= 0.2 and ((r_ < 0 and clv >= 0.6) or (r_ > 0 and clv <= 0.4)):
+                e, kind = -r_, "ABSORPTION"
+            elif abs(r_) >= 0.2 and ((r_ > 0 and clv >= 0.5) or (r_ < 0 and clv <= 0.5)):
+                e, kind = r_, "FOLLOW-THROUGH"
+            else:
+                e, kind = 0.5 * r_, "NEUTRAL"
+            stk = [
+                s
+                for s in self.stacked_seen.get(st, [])
+                if (pr := s.get("price_range")) and float(pr[0]) <= hi_b + 5 and float(pr[1]) >= lo_b - 5
+            ]
+            sb = sum(1 for s in stk if "BUY" in str(s.get("name")))
+            ss = sum(1 for s in stk if "SELL" in str(s.get("name")))
+            e += 0.4 * (sb - ss)
+            # exhaustion: thin volume at the extreme the candle pushed into the level
+            cells: dict[float, list[float]] = {}
+            src = next((b for b in closed if int(b["start"]) == st), None)
+            if src is not None:
+                cells = src.get("cells") or {}
+            exh = None
+            if cells:
+                vols = {p: v[0] + v[1] for p, v in cells.items()}
+                mean_v = statistics.fmean(vols.values()) if vols else 0
+                if mean_v > 0:
+                    if t.get("approach") == "FROM_ABOVE":
+                        ext = vols[min(vols)]
+                        if ext < 0.25 * mean_v:
+                            e, exh = e + 0.3, "SELLERS EXHAUSTED AT THE LOW"
+                    else:
+                        ext = vols[max(vols)]
+                        if ext < 0.25 * mean_v:
+                            e, exh = e - 0.3, "BUYERS EXHAUSTED AT THE HIGH"
+            r2 = rho.get("delta_vs_footprint")
+            rel = 1 - 0.5 * max(0.0, RHO_ASSUMED if r2 is None else r2)
+            g["footprint"] = {"e": _clip(e), "r": rel, "detail": {
+                "aggression_in_band": r_, "reading": kind, "stacked_buy": sb, "stacked_sell": ss,
+                "exhaustion": exh, "sold_at_bid": fp.get("sold_at_bid_in_band"),
+                "bought_at_ask": fp.get("bought_at_ask_in_band")}}  # fmt: skip
+        else:
+            missing.append("footprint cells in the band")
+        # 6 depth & liquidity (pending orders: lowest weight)
+        smp = self.samples.get(st) or {}
+        imb = [statistics.fmean(smp[k]) for k in ("I5", "I10", "I20") if smp.get(k)]
+        if imb:
+            m = statistics.fmean(imb)
+            ref = smp.get("I10") or smp.get("I5") or []
+            pers = sum(1 for x in ref if _sgn(x) == _sgn(m)) / len(ref) if ref else 0.0
+            ofi = smp.get("ofi_depth3") or []
+            sc = statistics.median(self.ofi_abs) if len(self.ofi_abs) >= 10 else None
+            e_ofi = math.tanh(statistics.fmean(ofi) / sc) if ofi and sc else 0.0
+            n = len(ref)
+            g["depth"] = {"e": _clip(0.5 * m * pers + 0.5 * e_ofi), "r": min(1.0, n / 10), "detail": {
+                "I1": None if not smp.get("I1") else round(statistics.fmean(smp["I1"]), 3),
+                "I5": None if not smp.get("I5") else round(statistics.fmean(smp["I5"]), 3),
+                "I10": None if not smp.get("I10") else round(statistics.fmean(smp["I10"]), 3),
+                "I20": None if not smp.get("I20") else round(statistics.fmean(smp["I20"]), 3),
+                "I50": None if not smp.get("I50") else round(statistics.fmean(smp["I50"]), 3),
+                "persistence": round(pers, 2), "ofi_mean": None if not ofi else round(statistics.fmean(ofi), 1),
+                "samples": n}}  # fmt: skip
+        else:
+            missing.append("order-book samples for this candle")
+        # 7 options positioning (the touch analysis' build-up and writers reading)
+        e_o = _f((t.get("factors") or {}).get("options"))
+        if e_o is not None:
+            w = (t.get("options") or {}).get("writers") or {}
+            g["options"] = {"e": _clip(e_o), "r": 1.0, "detail": {
+                "writers": w.get("state"), "strikes": w.get("strikes"),
+                "buildup": [f"{x.get('strike'):.0f} {x.get('type')} {x.get('pattern')}"
+                            for x in (t.get("options") or {}).get("buildup") or []][:4]}}  # fmt: skip
+        else:
+            missing.append("option chain snapshot for this candle")
+        # 8 market context
+        parts = []
+        vw = _f(ctx.get("vwap"))
+        if vw is not None and aa:
+            parts.append(math.tanh((c - vw) / aa))
+        if ctx.get("structure"):
+            parts.append(0.6 if ctx["structure"] == "BULLISH" else -0.6)
+        e_f = _f((t.get("factors") or {}).get("futures"))
+        if e_f is not None:
+            parts.append(e_f)
+        if parts:
+            g["context"] = {"e": _clip(statistics.fmean(parts)), "r": 1.0, "detail": {
+                "structure": ctx.get("structure"), "price_vs_vwap": ctx.get("price_vs_vwap"),
+                "futures": (t.get("futures") or {}).get("pattern")}}  # fmt: skip
+        num_b = num_s = den = 0.0
+        for k, x in g.items():
+            wr = GROUP_W[k] * x["r"]
+            x["e"] = round(x["e"], 3)
+            x["buyer"] = round(100 * GROUP_W[k] * x["r"] * max(x["e"], 0.0), 2)
+            x["seller"] = round(100 * GROUP_W[k] * x["r"] * max(-x["e"], 0.0), 2)
+            num_b += wr * max(x["e"], 0.0)
+            num_s += wr * max(-x["e"], 0.0)
+            den += wr
+        bs = 100 * num_b / den if den else 0.0
+        ss_ = 100 * num_s / den if den else 0.0
+        if "delta_cvd" in g:
+            g["delta_cvd"]["detail"]["confirms"] = _sgn(g["delta_cvd"]["e"]) == _sgn(bs - ss_)
+        return {
+            "level_id": t["level_id"], "level": px, "band": [lo_b, hi_b], "role": t.get("role"), "t": t["t"],
+            "start": st, "approach": t.get("approach"), "touch_type": t.get("touch_type"),
+            "outcome": t.get("outcome"), "candle": {"o": o, "h": h, "l": lo, "c": c, "volume": c_.get("volume"),
+                                                     "delta": d, "delta_z": None if dz is None else round(dz, 2)},
+            "groups": g, "buyer": round(bs, 1), "seller": round(ss_, 1), "D": round(bs - ss_, 1),
+            "coverage": round(den / sum(GROUP_W.values()), 2), "missing": missing,
+            "touch_verdict_v1": t.get("winner"), "provisional": provisional,
+        }  # fmt: skip
+
+    def _threshold(self) -> float:
+        ds = [abs(float(r["D"])) for r in self.records.values()]
+        if len(ds) < 10:
+            return 20.0
+        return max(15.0, _pctile(ds, 0.60))
+
+    @staticmethod
+    def _verdict(rec: Mapping[str, Any], thr: float) -> dict[str, Any]:
+        g = rec["groups"]
+        D = float(rec["D"])  # noqa: N806
+        why = []
+        if float(rec["coverage"]) < 0.5:
+            return {"side": "INCONCLUSIVE", "why": ["less than half the evidence weight had data"]}
+        side = 1 if D > 0 else -1
+        agree = [k for k, x in g.items() if x["r"] >= 0.5 and x["e"] * side >= 0.2]
+        tot = sum(x["buyer" if side > 0 else "seller"] for x in g.values())
+        top = max(g.items(), key=lambda kv: kv[1]["buyer" if side > 0 else "seller"], default=(None, None))
+        top_share = (top[1]["buyer" if side > 0 else "seller"] / tot) if top[1] and tot else 1.0
+        if abs(D) < thr:
+            why.append(f"separation {abs(D):.0f} below {thr:.0f}")
+        if len(agree) < 2:
+            why.append(f"only {len(agree)} evidence group(s) agree")
+        if top_share > 0.6:
+            why.append(f"{GROUP_NAMES.get(str(top[0]), top[0])} alone supplies {100 * top_share:.0f}%")
+        if why:
+            return {"side": "INCONCLUSIVE", "lean": "BUYERS" if D > 0 else "SELLERS", "why": why, "agree": agree}
+        return {
+            "side": "BUYERS" if side > 0 else "SELLERS",
+            "agree": agree,
+            "why": [f"D {D:+.0f} (threshold {thr:.0f}); agreeing: " + ", ".join(GROUP_NAMES[k] for k in agree)],
+        }
+
+    # -- break / fakeout --------------------------------------------------------------------------------------------
+    @staticmethod
+    def _breaks(lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Break / fakeout events, each candle judged with the ATR5 known at its close."""
+        lo_b, hi_b, px = float(lv["low"]), float(lv["high"]), float(lv["price"])
+        ev: list[dict[str, Any]] = []
+        side = None  # where price was last decisively: ABOVE / BELOW
+        pend: dict[str, Any] | None = None
+        for i, b in enumerate(closed):
+            aa = range5(closed[: i + 1]) or 5.0
+            h, lo, c = (float(b[k]) for k in ("h", "l", "c"))
+            clv = (c - lo) / max(h - lo, 1e-9)
+            if pend is None and side == "ABOVE" and lo < lo_b - 0.25 * aa and c >= px and clv >= 0.67:
+                ev.append({"kind": "SWEEP_BELOW", "t": b["t"], "i": i, "bias": "BULLISH",
+                           "depth_atr": round((lo_b - lo) / aa, 2)})  # fmt: skip
+            if pend is None and side == "BELOW" and h > hi_b + 0.25 * aa and c <= px and clv <= 0.33:
+                ev.append({"kind": "SWEEP_ABOVE", "t": b["t"], "i": i, "bias": "BEARISH",
+                           "depth_atr": round((h - hi_b) / aa, 2)})  # fmt: skip
+            now_side = "ABOVE" if c > hi_b else "BELOW" if c < lo_b else None
+            if pend is not None:
+                up = pend["dir"] == "UP"
+                back = (c < px) if up else (c > px)
+                beyond = now_side == ("ABOVE" if up else "BELOW")
+                if back:
+                    ev.append({"kind": "FAILED_BREAKOUT" if up else "FAILED_BREAKDOWN", "t": b["t"], "i": i,
+                               "attempt_t": pend["t"], "bias": "BEARISH" if up else "BULLISH"})  # fmt: skip
+                    pend = None
+                    side = "BELOW" if up else "ABOVE"
+                elif beyond:
+                    ev.append({"kind": "BREAKOUT_CONFIRMED" if up else "BREAKDOWN_CONFIRMED", "t": b["t"], "i": i,
+                               "attempt_t": pend["t"], "bias": "BULLISH" if up else "BEARISH",
+                               "displacement_atr": pend["disp"], "flow": pend["flow"]})  # fmt: skip
+                    ev.append({"kind": "FLIP", "t": b["t"], "i": i, "to": "SUPPORT" if up else "RESISTANCE"})
+                    pend = None
+                    side = "ABOVE" if up else "BELOW"
+                elif i - pend["i"] >= 3:
+                    ev.append({"kind": "BREAKOUT_STALLED" if up else "BREAKDOWN_STALLED", "t": b["t"], "i": i,
+                               "attempt_t": pend["t"]})  # fmt: skip
+                    pend = None
+                continue
+            if now_side is None:
+                continue
+            if side is None:
+                side = now_side
+            elif now_side != side:
+                up = now_side == "ABOVE"
+                d = float(b["delta"]) if b.get("delta_known") else None
+                pend = {"dir": "UP" if up else "DOWN", "t": b["t"], "i": i,
+                        "disp": round(((c - hi_b) if up else (lo_b - c)) / aa, 2),
+                        "flow": None if d is None else ("WITH" if (d > 0) == up else "AGAINST")}  # fmt: skip
+                ev.append({"kind": "BREAKOUT_ATTEMPT" if up else "BREAKDOWN_ATTEMPT", "t": b["t"], "i": i,
+                           "displacement_atr": pend["disp"], "flow": pend["flow"]})  # fmt: skip
+        if pend is not None:
+            ev.append({"kind": "BREAKOUT_UNCONFIRMED" if pend["dir"] == "UP" else "BREAKDOWN_UNCONFIRMED",
+                       "t": pend["t"], "i": pend["i"], "open": True})  # fmt: skip
+        for e in ev:
+            e.pop("i", None)
+        return ev
+
+    @staticmethod
+    def _role_at(lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]], t: str, approach: str | None,
+                 closed: Sequence[Mapping[str, Any]] = ()) -> str:  # fmt: skip
+        """The level's battle role when a touch began: the last confirmed flip before it; else where price last
+        CLOSED outside the band before it (above = a support); else the side it came from."""
+        flips = [e for e in events if e["kind"] == "FLIP" and str(e["t"]) < t]
+        if flips:
+            return str(flips[-1]["to"])
+        lo_b, hi_b = float(lv.get("low", 0)), float(lv.get("high", 0))
+        for b in reversed([x for x in closed if str(x["t"]) < t]):
+            if float(b["c"]) > hi_b:
+                return "SUPPORT"
+            if float(b["c"]) < lo_b:
+                return "RESISTANCE"
+        if approach:
+            return "SUPPORT" if approach == "FROM_ABOVE" else "RESISTANCE"
+        return str(lv.get("role") or "SUPPORT")
+
+    # -- level quality ----------------------------------------------------------------------------------------------
+    @staticmethod
+    def _level_quality(lv: Mapping[str, Any], all_lv: Sequence[Mapping[str, Any]], prof: Mapping[str, Any],
+                       naked: Sequence[Any]) -> dict[str, Any]:  # fmt: skip
+        if lv.get("state") in ("RETIRED", "UNLISTED"):
+            return {"score": 0.0, "parts": {"state": lv.get("state")}}
+        sc = _f(lv.get("score"))
+        pool = [x for x in (_f(z.get("score")) for z in all_lv) if x is not None]
+        parts: dict[str, Any] = {}
+        q = 0.0
+        if sc is not None and pool:
+            pr = sum(1 for x in pool if x <= sc) / len(pool)
+            parts["map_score_percentile"] = round(pr, 2)
+            q += 50 * pr
+        lo_b, hi_b = float(lv["low"]) - 2, float(lv["high"]) + 2
+        conf = [k.upper() for k in ("poc", "vah", "val") if (v := _f(prof.get(k))) is not None and lo_b <= v <= hi_b]
+        if conf:
+            parts["profile"] = conf
+            q += 15
+        nk = []
+        for n in naked:
+            p = _f(n.get("price") if isinstance(n, Mapping) else n)
+            if p is not None and lo_b <= p <= hi_b:
+                nk.append(p)
+        if nk:
+            parts["naked_poc"] = nk
+            q += 10
+        wall = lv.get("wall")
+        if isinstance(wall, Mapping) and str(wall.get("state") or "").upper() not in ("UNWOUND", "PULLED", "BROKEN"):
+            parts["oi_wall"] = wall.get("state") or "PRESENT"
+            q += 15
+        if lv.get("structural"):
+            parts["structural"] = True
+            q += 10
+        return {"score": round(min(100.0, q), 1), "parts": parts}
+
+    # -- setups -----------------------------------------------------------------------------------------------------
+    def _decide(  # noqa: PLR0917
+        self, rec: dict[str, Any], lv: Mapping[str, Any], prior: Sequence[Mapping[str, Any]],
+        events: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, closed: Sequence[Mapping[str, Any]],
+        a: float | None, thr: float, ctx: Mapping[str, Any], all_lv: Sequence[Mapping[str, Any]],
+        rows: Sequence[Mapping[str, Any]], provisional: bool = False,
+    ) -> dict[str, Any]:  # fmt: skip
+        t = str(rec["t"])
+        v = rec["verdict"]
+        role = self._role_at(lv, events, t, rec.get("approach"), closed)
+        rec["battle_role"] = role
+        before = [e for e in events if str(e["t"]) <= t]
+        open_break = None
+        for e in before:
+            if e["kind"].endswith(("_ATTEMPT", "_UNCONFIRMED")):
+                open_break = e
+            elif e["kind"].endswith(("_CONFIRMED", "_STALLED")) or e["kind"].startswith("FAILED"):
+                open_break = None
+        conf_up = next((e for e in reversed(before) if e["kind"] in ("BREAKOUT_CONFIRMED", "FAILED_BREAKOUT")), None)
+        conf_dn = next((e for e in reversed(before) if e["kind"] in ("BREAKDOWN_CONFIRMED", "FAILED_BREAKDOWN")), None)
+        app = rec.get("approach")
+        c = float(rec["candle"]["c"])
+        # which family this touch could be
+        fam = None
+        if app == "FROM_ABOVE":
+            fam = "C_BREAKOUT_RETEST_BUY" if conf_up and conf_up["kind"] == "BREAKOUT_CONFIRMED" else (
+                "A_SUPPORT_REJECTION_BUY" if role == "SUPPORT" else None)  # fmt: skip
+        elif app == "FROM_BELOW":
+            fam = "D_BREAKDOWN_RETEST_SELL" if conf_dn and conf_dn["kind"] == "BREAKDOWN_CONFIRMED" else (
+                "B_RESISTANCE_REJECTION_SELL" if role == "RESISTANCE" else None)  # fmt: skip
+        direction = None if fam is None else ("BUY" if fam.endswith("BUY") else "SELL")
+        gates: list[dict[str, Any]] = []
+
+        def gate(n: int, name: str, ok: bool, why: str) -> None:
+            gates.append({"n": n, "gate": name, "pass": ok, "why": why})
+
+        if fam is None:
+            status = "LEVEL UNDER TEST — WAIT" if open_break is None else (
+                "BREAKOUT UNCONFIRMED" if "BREAKOUT" in open_break["kind"] else "BREAKDOWN UNCONFIRMED")  # fmt: skip
+            return {"status": status, "family": None, "direction": None, "gates": [], "role": role,
+                    "why": [f"a {role.lower()} approached {str(app or '').replace('_', ' ').lower()}: "
+                            "no setup family"]}  # fmt: skip
+        side = 1 if direction == "BUY" else -1
+        want = "BUYERS" if side > 0 else "SELLERS"
+        # 1 location
+        lo_b, hi_b = float(rec["band"][0]), float(rec["band"][1])
+        loc_ok = (c >= float(rec["level"])) if side > 0 else (c <= float(rec["level"]))
+        gate(1, "Location", loc_ok, "closed on the defended side of the level" if loc_ok
+             else "closed on the attacker's side of the level")  # fmt: skip
+        # 2 valid level
+        q = float((quality or {}).get("score") or 0.0)
+        lv_ok = lv.get("state") not in ("RETIRED",) and q >= QUALITY_MIN
+        gate(2, "Valid level", lv_ok, f"level quality {q:.0f} (min {QUALITY_MIN:.0f}), state {lv.get('state')}")
+        # 3 evidence
+        agree = [k for k, x in rec["groups"].items() if x["r"] >= 0.5 and x["e"] * side >= 0.2]
+        ex = [k for k in agree if k in EXECUTED]
+        ev_ok = v["side"] == want and len(agree) >= 2 and bool(ex)
+        gate(3, "Evidence", ev_ok, f"verdict {v['side']}; {len(agree)} groups agree ({len(ex)} executed)")
+        # 4 consistency with the level's cumulative dominance
+        dom = self._dominance(prior)
+        D = float(rec["D"])  # noqa: N806
+        against = dom["side"] in ("BUYERS", "SELLERS") and dom["side"] != want
+        cons_ok = (not against) or abs(D) >= thr + 10
+        gate(4, "Consistency", cons_ok, f"level dominance {dom['side']}" + (
+            f"; against it, reversal needs D ≥ {thr + 10:.0f}" if against else ""))  # fmt: skip
+        # 5 context
+        bias = ctx.get("bias")
+        counter = (bias == "BEARISH" and side > 0) or (bias == "BULLISH" and side < 0)
+        ctx_ok = (not counter) or (abs(D) >= thr + 10 and q >= 60)
+        gate(5, "Context", ctx_ok, f"market bias {bias}" + ("; countertrend: stricter" if counter else "; with trend"))
+        # 6 data
+        crit = [m for m in rec["missing"] if m in ("candle delta", "ATR5 (too few closed candles)")]
+        live_ok = bool(rec.get("decided_live", True)) or provisional
+        dq_ok = not crit and live_ok
+        gate(6, "Data quality", dq_ok, "; ".join([*(f"missing {m}" for m in crit),
+                                                  *([] if live_ok else ["decided in a catch-up after a restart"])])
+             or f"coverage {float(rec['coverage']):.0%}" + (f"; missing {', '.join(rec['missing'])}"
+                                                            if rec["missing"] else ""))  # fmt: skip
+        # 7 risk / reward
+        aa = a or 5.0
+        entry = c
+        if side > 0:
+            stop = min(lo_b, float(rec["candle"]["l"])) - 0.25 * aa
+            opp = sorted(float(z["low"]) for z in all_lv if float(z["low"]) >= entry + 0.5 * aa
+                         and str(z.get("id")) != str(rec["level_id"]) and z.get("state") != "RETIRED")  # fmt: skip
+        else:
+            stop = max(hi_b, float(rec["candle"]["h"])) + 0.25 * aa
+            opp = sorted((float(z["high"]) for z in all_lv if float(z["high"]) <= entry - 0.5 * aa
+                          and str(z.get("id")) != str(rec["level_id"]) and z.get("state") != "RETIRED"),
+                         reverse=True)  # fmt: skip
+        target = opp[0] if opp else None
+        risk = abs(entry - stop)
+        rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+        econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+        rr_ok = rr is not None and rr >= RR_MIN and (econ is None or econ.get("edge_ok", False))
+        gate(7, "Risk / reward", rr_ok, "no opposing level for a target" if target is None else
+             f"R:R {rr:.2f} (min {RR_MIN})" + ("" if econ is None else
+                                               f"; option gain {econ['gain_per_lot']:.0f} vs cost "
+                                               f"{econ['cost_per_lot']:.0f} per lot"))  # fmt: skip
+        # 8 dedup
+        active = [s for s in self.signals.values() if s["level_id"] == rec["level_id"] and s["direction"] == direction
+                  and s["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED")]  # fmt: skip
+        dup_ok = not active
+        gate(8, "Deduplication", dup_ok, "no active signal here" if dup_ok else f"{active[0]['id']} still active")
+        gate(9, "Risk controls", True, "display only — not routed to the Risk Desk or Execution")
+        ok = all(g["pass"] for g in gates)
+        quality_score = self._setup_score(rec, q, rr, econ, counter, dom, want)
+        q_ok = quality_score >= SETUP_MIN
+        if ok and not q_ok:
+            gates.append({"n": 10, "gate": "Setup quality", "pass": False,
+                          "why": f"setup score {quality_score:.0f} below {SETUP_MIN:.0f}"})  # fmt: skip
+            ok = False
+        if open_break and not ok:
+            status = "BREAKOUT UNCONFIRMED" if "BREAKOUT" in open_break["kind"] else "BREAKDOWN UNCONFIRMED"
+        elif not ok:
+            status = "NO TRADE — INSUFFICIENT CONFIRMATION"
+        else:
+            status = "WAITING FOR CONFIRMATION" if provisional else f"{direction} CONFIRMED"
+        out = {"status": status, "family": fam, "direction": direction, "gates": gates, "role": role,
+               "dominance_before": dom, "setup_score": round(quality_score, 1),
+               "entry": round(entry, 2), "invalidation": round(stop, 2),
+               "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+               "economics": econ, "countertrend": counter}  # fmt: skip
+        if ok and not provisional:
+            sid = f"{fam}:{rec['level_id']}:{rec['start']}"
+            self.signals[sid] = {
+                "id": sid, "family": fam, "direction": direction, "level_id": rec["level_id"], "level": rec["level"],
+                "t": rec["t"], "entry": out["entry"], "invalidation": out["invalidation"], "target": out["target"],
+                "rr": out["rr"], "score": out["setup_score"], "D": rec["D"], "state": f"{direction}_CONFIRMED",
+                "history": [{"t": rec["t"], "state": f"{direction}_CONFIRMED", "why": "all gates passed"}],
+                "confidence": "HIGH" if quality_score >= 70 else "MEDIUM",
+            }  # fmt: skip
+            out["signal_id"] = sid
+            self.dirty = True
+        return out
+
+    def _setup_score(  # noqa: PLR0917
+        self, rec: Mapping[str, Any], q: float, rr: float | None, econ: Mapping[str, Any] | None, counter: bool,
+        dom: Mapping[str, Any], want: str,
+    ) -> float:  # fmt: skip
+        g = rec["groups"]
+        side = 1 if want == "BUYERS" else -1
+        sep = min(1.0, abs(float(rec["D"])) / 50)
+        flow = statistics.fmean([max(0.0, g[k]["e"] * side) for k in EXECUTED if k in g] or [0.0])
+        vol = max(0.0, g.get("volume_profile", {}).get("e", 0.0) * side) if "volume_profile" in g else 0.3
+        opt = max(0.0, g.get("options", {}).get("e", 0.0) * side) if "options" in g else 0.3
+        room = 0.0 if rr is None else min(1.0, rr / 3)
+        dq = float(rec["coverage"])
+        dom_fit = 1.0 if dom["side"] == want else 0.5 if dom["side"] == "MIXED" else 0.2
+        score = (15 * q / 100 + 20 * sep + 15 * flow + 5 * vol + 10 * dom_fit + 10 * opt
+                 + 10 * (0.3 if counter else 1.0) + 10 * room + 5 * dq)  # fmt: skip
+        return score / 0.90  # the components above sum to 90 points; rescaled to 0–100
+
+    def _economics(self, rows: Sequence[Mapping[str, Any]], direction: str | None,
+                   target_pts: float | None) -> dict[str, Any] | None:  # fmt: skip
+        if self.costs is None or direction is None or target_pts is None:
+            return None
+        pick = self._pick(rows, "CE" if direction == "BUY" else "PE")
+        if pick is None:
+            return None
+        mid = (float(pick["bid"]) + float(pick["ask"])) / 2
+        e = per_lot(mid, self.lot, float(pick["ask"]) - float(pick["bid"]), float(pick["delta"]),
+                    float(pick.get("gamma") or 0.0), float(pick.get("theta") or 0.0), target_pts, 30 / 1440, 0.3,
+                    self.costs)  # fmt: skip
+        return {"symbol": pick.get("symbol"), "gain_per_lot": round(e.modeled_gain_at_target_per_lot, 0),
+                "cost_per_lot": round(e.round_trip_cost_per_lot, 0),
+                "edge_ok": e.round_trip_cost_per_lot > 0
+                and e.modeled_gain_at_target_per_lot >= COST_MULT * e.round_trip_cost_per_lot}  # fmt: skip
+
+    @staticmethod
+    def _pick(rows: Sequence[Mapping[str, Any]], kind: str) -> Mapping[str, Any] | None:
+        """The system's own pick (agents/plans._pick_strike rule): |delta| in 0.45–0.65, tightest spread."""
+        cands = []
+        for r in rows:
+            if r.get("type") != kind:
+                continue
+            d, b, a_ = _f(r.get("delta")), _f(r.get("bid")), _f(r.get("ask"))
+            if d is None or b is None or a_ is None or a_ <= b or b <= 0:
+                continue
+            if DELTA_BAND[0] <= abs(d) <= DELTA_BAND[1]:
+                cands.append((a_ - b, r))
+        return min(cands, key=lambda x: x[0])[1] if cands else None
+
+    # -- dominance, lifecycle, table --------------------------------------------------------------------------------
+    @staticmethod
+    def _dominance(recs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        if not recs:
+            return {"side": "MIXED", "buyer": None, "seller": None, "touches": 0, "shift": None}
+        w = [DOM_DECAY ** (len(recs) - 1 - i) for i in range(len(recs))]
+        b = sum(wi * float(r["buyer"]) for wi, r in zip(w, recs, strict=True)) / sum(w)
+        s = sum(wi * float(r["seller"]) for wi, r in zip(w, recs, strict=True)) / sum(w)
+        dec = [r["verdict"]["side"] for r in recs if (r.get("verdict") or {}).get("side") in ("BUYERS", "SELLERS")]
+        side = "MIXED"
+        if len(dec) >= 2 and b - s >= 10:
+            side = "BUYERS"
+        elif len(dec) >= 2 and s - b >= 10:
+            side = "SELLERS"
+        shift = None
+        if side != "MIXED" and len(dec) >= 2 and dec[-1] == dec[-2] and dec[-1] != side:
+            shift = f"control shifting to {dec[-1].lower()}"
+        return {"side": side, "buyer": round(b, 1), "seller": round(s, 1), "touches": len(recs),
+                "buyer_wins": dec.count("BUYERS"), "seller_wins": dec.count("SELLERS"),
+                "inconclusive": len(recs) - len(dec), "shift": shift}  # fmt: skip
+
+    def _lifecycle(self, closed: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]]) -> None:
+        for s in self.signals.values():
+            if s["state"] not in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
+                continue
+            after = [b for b in closed if str(b["t"]) > str(s["t"])]
+            up = s["direction"] == "BUY"
+            t0 = _ist(s["t"])
+            mins = [b for b in bars if (tt := _ist(b.get("t"))) is not None and t0 is not None
+                    and tt >= t0 + dt.timedelta(minutes=5)]  # fmt: skip
+            for i, b in enumerate(after):
+                end = _ist(b["t"])
+                hit = s["target"] is not None and any(
+                    (float(m["h"]) >= s["target"]) if up else (float(m["l"]) <= s["target"])
+                    for m in mins if end is not None and (mt := _ist(m.get("t"))) is not None
+                    and mt < end + dt.timedelta(minutes=5))  # fmt: skip
+                if hit:
+                    s["state"], s["result"] = "SETUP_EXPIRED", "TARGET_REACHED"
+                elif (float(b["c"]) < s["invalidation"]) if up else (float(b["c"]) > s["invalidation"]):
+                    s["state"], s["result"] = "SIGNAL_INVALIDATED", "CLOSED_BEYOND_INVALIDATION"
+                elif i + 1 >= EXPIRE_CANDLES:
+                    s["state"], s["result"] = "SETUP_EXPIRED", "TIME"
+                else:
+                    continue
+                s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"]})
+                self.dirty = True
+                break
+
+    def _level_row(  # noqa: PLR0917
+        self, lv: Mapping[str, Any], recs: Sequence[Mapping[str, Any]], events: Sequence[Mapping[str, Any]],
+        quality: Mapping[str, Any] | None, live: Sequence[Mapping[str, Any]], price: float | None, a: float | None,
+    ) -> dict[str, Any]:  # fmt: skip
+        lid = str(lv["id"])
+        dom = self._dominance(recs)
+        last = recs[-1] if recs else None
+        lv_live = next((x for x in live if str(x["level_id"]) == lid), None)
+        sig = next((s for s in sorted(self.signals.values(), key=lambda s: str(s["t"]), reverse=True)
+                    if str(s["level_id"]) == lid), None)  # fmt: skip
+        fake = [e for e in events if e["kind"] in ("FAILED_BREAKOUT", "FAILED_BREAKDOWN", "SWEEP_BELOW",
+                                                   "SWEEP_ABOVE")]  # fmt: skip
+        brk = [e for e in events if e["kind"].endswith(("_CONFIRMED", "_UNCONFIRMED", "_STALLED"))]
+        role = self._role_at(lv, events, "9999", None) if any(e["kind"] == "FLIP" for e in events) else (
+            "SUPPORT" if price is not None and price >= float(lv["price"]) else "RESISTANCE")  # fmt: skip
+        flipped = any(e["kind"] == "FLIP" for e in events)
+        if lv_live is not None:
+            signal = str(lv_live["decision"]["status"])
+        elif sig is not None and sig["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
+            signal = sig["direction"]
+        elif brk and brk[-1]["kind"].endswith("_UNCONFIRMED"):
+            signal = brk[-1]["kind"].replace("_", " ")
+        else:
+            signal = "NONE"
+        first = recs[0]["t"] if recs else None
+        return {
+            "id": lid, "price": lv["price"], "low": lv["low"], "high": lv["high"], "role": role, "flipped": flipped,
+            "map_state": lv.get("state"), "quality": quality, "dominance": dom,
+            "last_touch": None if last is None else {"t": last["t"], "verdict": last["verdict"]["side"],
+                                                      "D": last["D"], "outcome": last.get("outcome")},
+            "rejection": None if last is None else (last["groups"].get("price_action") or {}).get("detail", {}).get(
+                "rejection_buy" if role == "SUPPORT" else "rejection_sell"),
+            "fakeouts": len(fake), "fakeout_last": fake[-1]["kind"] if fake else None,
+            "break_state": brk[-1]["kind"] if brk else None, "events": events[-8:], "first_touch": first,
+            "live": None if lv_live is None else {"verdict": lv_live["verdict"]["side"], "D": lv_live["D"],
+                                                   "status": lv_live["decision"]["status"]},
+            "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
+            "signal_id": None if sig is None else sig["id"],
+            "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,
+            "dist": None if price is None else round(float(lv["price"]) - price, 1),
+            "atr5": a,
+        }  # fmt: skip
+
+    def _favourable(
+        self, rows: Sequence[Mapping[str, Any]], price: float | None, active: Sequence[Mapping[str, Any]],
+        live: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:  # fmt: skip
+        """The CE and PE the system's strike rule would use now, with greeks, liquidity and the setup they fit."""
+        want = None
+        why = "no active setup: both sides shown for reference"
+        waiting = next((x for x in live if x["decision"].get("direction")
+                        and x["decision"]["status"] == "WAITING FOR CONFIRMATION"), None)  # fmt: skip
+        if active:
+            want = "CE" if active[-1]["direction"] == "BUY" else "PE"
+            why = f"active {active[-1]['direction']} signal at {float(active[-1]['level']):.0f}"
+        elif waiting is not None:
+            want = "CE" if waiting["decision"]["direction"] == "BUY" else "PE"
+            why = f"{waiting['decision']['direction']} setup waiting for the candle close at {waiting['level']:.0f}"
+        out = []
+        for kind in ("CE", "PE"):
+            p = self._pick(rows, kind)
+            if p is None:
+                continue
+            b, a_ = float(p["bid"]), float(p["ask"])
+            mid = (b + a_) / 2
+            dp, doi = _f(p.get("ltp_ch")), _f(p.get("oi_change"))
+            pos = None
+            if dp is not None and doi is not None:
+                pos = ("LONG BUILDUP" if dp > 0 and doi > 0 else "SHORT BUILDUP" if dp < 0 and doi > 0
+                       else "SHORT COVERING" if dp > 0 > doi else "LONG UNWINDING" if dp < 0 and doi < 0
+                       else None)  # fmt: skip
+            out.append({"type": kind, "symbol": p.get("symbol"), "strike": p.get("strike"), "ltp": p.get("ltp"),
+                        "bid": b, "ask": a_, "spread": round(a_ - b, 2),
+                        "spread_pct": round(100 * (a_ - b) / mid, 2) if mid else None,
+                        "delta": p.get("delta"), "gamma": p.get("gamma"), "theta": p.get("theta"),
+                        "vega": p.get("vega"), "iv": p.get("iv"), "oi": p.get("oi"), "oi_change": p.get("oi_change"),
+                        "volume": p.get("volume"), "positioning_today": pos,
+                        "liquidity": "GOOD" if mid and (a_ - b) / mid <= 0.01 else "FAIR" if mid and (a_ - b) / mid
+                        <= 0.02 else "THIN",
+                        "suits": want == kind,
+                        "reason": "delta band 0.45–0.65, tightest spread (the system's strike rule)"})  # fmt: skip
+        return {"rows": out, "for": want, "why": why, "price": price}
+
+
+def _vwap_until(bars: Sequence[Mapping[str, Any]], end: dt.datetime) -> float | None:
+    """Session VWAP of the 1-minute bars that ended by ``end`` (typical price × volume)."""
+    pv = vol = 0.0
+    for b in bars:
+        t = _ist(b.get("t"))
+        if t is None or t + dt.timedelta(minutes=1) > end:
+            continue
+        h, lo, c, v = (_f(b.get(k)) for k in ("h", "l", "c", "v"))
+        if h is None or lo is None or c is None or not v:
+            continue
+        pv += (h + lo + c) / 3 * v
+        vol += v
+    return pv / vol if vol else None
+
+
+def battle_path(live_view_path: Path, day: dt.date) -> Path:
+    return live_view_path.with_name(f"sr_battle_{day.isoformat()}.json")
+
+
+_ = IST

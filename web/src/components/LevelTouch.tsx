@@ -1,5 +1,19 @@
 import { useState } from "react";
 
+import {
+  BattleSection,
+  touchKey,
+  type BattleLevel,
+  type BattleTouch,
+} from "./Battle";
+
+/** The battle engine's readings, looked up by touch key / level id (owner 2026-12-17 23:46). */
+export interface BattleCtx {
+  readonly touches: ReadonlyMap<string, BattleTouch>;
+  readonly levels: ReadonlyMap<string, BattleLevel>;
+  readonly names: Readonly<Record<string, string>>;
+}
+
 /** Who won each 5-minute touch of a support / resistance level (engine/ind/touch_analysis.py, owner 2026-12-17).
  * Display only. Bubbles are drawn for closed candles; the forming candle's live verdict is shown in the levels card. */
 
@@ -187,13 +201,16 @@ export function TouchCard({
   t,
   onClose,
   onBack,
+  battle,
 }: {
   t: Touch;
   onClose: () => void;
   /** Back to the group's list (a bubble that stands for several touches). */
   onBack?: (() => void) | undefined;
+  battle?: BattleCtx | undefined;
 }): React.JSX.Element {
-  const buy = t.winner === "BUYERS";
+  const bt = battle?.touches.get(touchKey(t.level_id, t.start));
+  const buy = bt ? bt.verdict.side === "BUYERS" : t.winner === "BUYERS";
   const c = t.candle;
   return (
     <div
@@ -215,8 +232,17 @@ export function TouchCard({
           ‹ all touches in this bubble
         </button>
       ) : null}
+      {bt && battle ? (
+        <BattleSection
+          bt={bt}
+          lv={battle.levels.get(t.level_id)}
+          names={battle.names}
+        />
+      ) : null}
       <b>
-        ♛ {buy ? "Buyers" : "Sellers"} won · score {String(t.score)}
+        {bt ? "Touch analysis (first pass): " : "♛ "}
+        {t.winner === "BUYERS" ? "Buyers" : "Sellers"} won · score{" "}
+        {String(t.score)}
         {t.marginal ? " (marginal)" : ""}
         {t.contested ? " · contested" : ""}
       </b>
@@ -536,7 +562,8 @@ export function FavourableCard({
 export interface TouchGroup {
   readonly key: string;
   readonly level_id: string;
-  readonly winner: "BUYERS" | "SELLERS";
+  /** The battle engine's verdict when it has one (INCONCLUSIVE = an amber bubble), else the touch analysis'. */
+  readonly winner: "BUYERS" | "SELLERS" | "INCONCLUSIVE";
   /** Oldest first. */
   readonly touches: readonly Touch[];
   /** Every touch of the cluster (both sides), for the popover's context. */
@@ -548,7 +575,12 @@ export interface TouchGroup {
  * touches with eight won by sellers and two by buyers show one "Sellers ×8" and one "Buyers ×2" bubble. */
 export const CLUSTER_GAP_MIN = 10;
 
-export function groupTouches(touches: readonly Touch[]): TouchGroup[] {
+export function groupTouches(
+  touches: readonly Touch[],
+  verdictOf?: (t: Touch) => "BUYERS" | "SELLERS" | "INCONCLUSIVE" | undefined,
+): TouchGroup[] {
+  const side = (t: Touch): "BUYERS" | "SELLERS" | "INCONCLUSIVE" =>
+    verdictOf?.(t) ?? t.winner;
   const byLevel = new Map<string, Touch[]>();
   for (const t of touches) {
     const a = byLevel.get(t.level_id) ?? [];
@@ -561,8 +593,8 @@ export function groupTouches(touches: readonly Touch[]): TouchGroup[] {
     let cluster: Touch[] = [];
     const flush = (): void => {
       if (cluster.length === 0) return;
-      for (const w of ["BUYERS", "SELLERS"] as const) {
-        const mine = cluster.filter((t) => t.winner === w);
+      for (const w of ["BUYERS", "SELLERS", "INCONCLUSIVE"] as const) {
+        const mine = cluster.filter((t) => side(t) === w);
         if (mine.length > 0)
           out.push({
             key: `${lid}@${String(cluster[0]?.start ?? 0)}:${w}`,
@@ -588,9 +620,11 @@ export function groupTouches(touches: readonly Touch[]): TouchGroup[] {
 export function TouchGroupCard({
   g,
   onClose,
+  battle,
 }: {
   g: TouchGroup;
   onClose: () => void;
+  battle?: BattleCtx | undefined;
 }): React.JSX.Element {
   const [sel, setSel] = useState<Touch | null>(
     g.touches.length === 1 ? (g.touches[0] ?? null) : null,
@@ -599,6 +633,7 @@ export function TouchGroupCard({
     return (
       <TouchCard
         t={sel}
+        battle={battle}
         onClose={onClose}
         onBack={
           g.touches.length > 1
@@ -610,6 +645,12 @@ export function TouchGroupCard({
       />
     );
   const buy = g.winner === "BUYERS";
+  const who =
+    g.winner === "BUYERS"
+      ? "Buyers"
+      : g.winner === "SELLERS"
+        ? "Sellers"
+        : "No side";
   const first = g.touches[0];
   const last = g.touches.at(-1);
   const avg = Math.round(
@@ -632,14 +673,16 @@ export function TouchGroupCard({
         ×
       </button>
       <b>
-        ♛ {buy ? "Buyers" : "Sellers"} won {String(g.touches.length)} of{" "}
-        {String(g.cluster.length)} touches · mean score {String(avg)}
+        {g.winner === "INCONCLUSIVE" ? "" : "♛ "}
+        {who} {g.winner === "INCONCLUSIVE" ? "clearly won" : "won"}{" "}
+        {String(g.touches.length)} of {String(g.cluster.length)} touches · mean
+        score {String(avg)}
       </b>
       <div className="muted">
         {first ? `${first.role.toLowerCase()} ${first.level.toFixed(1)}` : ""} ·{" "}
         {first?.t.slice(11, 16)}–{last?.t.slice(11, 16)} IST 5-minute candles
         {other > 0
-          ? ` · ${String(other)} touch${other > 1 ? "es" : ""} in this cluster won by ${buy ? "sellers" : "buyers"} (their own bubble)`
+          ? ` · ${String(other)} other touch${other > 1 ? "es" : ""} in this cluster (their own bubble)`
           : ""}
       </div>
       <table className="lt-table tg-list">

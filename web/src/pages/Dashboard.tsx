@@ -8,6 +8,7 @@ import { EodChart } from "../eod/EodChart";
 import { OrderbookLadder } from "../eod/OrderbookLadder";
 import { num, type Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
+import { BattleFavourableCard, BattleLevelsCard } from "../components/Battle";
 import { FavourableCard, LevelsCard } from "../components/LevelTouch";
 import { SrCommentary } from "../components/SrCommentary";
 
@@ -210,8 +211,17 @@ export function Dashboard({
       {/* owner 2026-12-17: the Imb / Flow / CVD / POC / VA / magnet strip is replaced by the support / resistance
           touch cards (engine/ind/touch_analysis.py): every level's touches and winner, and the favourable options */}
       <div className="lt-cards">
-        <LevelsCard tc={eod?.touches} />
-        <FavourableCard tc={eod?.touches} />
+        {eod?.battle ? (
+          <>
+            <BattleLevelsCard b={eod.battle} tc={eod.touches} />
+            <BattleFavourableCard b={eod.battle} />
+          </>
+        ) : (
+          <>
+            <LevelsCard tc={eod?.touches} />
+            <FavourableCard tc={eod?.touches} />
+          </>
+        )}
       </div>
       <div className="main-grid">
         <LinkLine dep={eod?.live?.ts} />

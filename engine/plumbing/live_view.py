@@ -29,6 +29,7 @@ from typing import Any
 from engine.ind.desk import IndicatorsDesk
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ind.level_map import LevelMap
+from engine.ind.sr_battle import SrBattle, battle_path
 from engine.ind.sr_zones import sr_zones as sr_zones_calc
 from engine.ind.touch_analysis import TouchAnalyzer
 from engine.ob.desk import OrderbookDesk
@@ -36,6 +37,7 @@ from engine.opt.buildup import futures_buildup
 from engine.opt.chain import parse_chain
 from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
+from engine.opt.economics import CostSchedule
 from engine.opt.oi_analysis import compact as oi_compact
 from engine.opt.vol_history import VolGate, load_vol_history
 from engine.plumbing import checkpoint
@@ -280,6 +282,11 @@ class LiveView:
         self.lmap = LevelMap()
         # who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only
         self.touch = TouchAnalyzer()
+        # the S/R battle engine (owner 2026-12-17 23:46): display-only verdicts, dominance and setups over the touches
+        o = cfg.opt
+        self.battle = SrBattle(battle_path(live_view_path(), self.day), CostSchedule(*(float(getattr(o, k)) for k in (
+            "COST_BROKERAGE_PER_ORDER", "COST_STT_SELL_FRAC", "COST_EXCH_TXN_FRAC", "COST_CLEARING_FRAC",
+            "COST_SEBI_FRAC", "COST_IPFT_FRAC", "COST_GST_FRAC", "COST_STAMP_BUY_FRAC"))), self.lot)  # fmt: skip
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.derived = DerivedInputs(float(fut["tick"]))  # inputs no desk published (engine/strat/derived.py)
         self.next_eval: int | None = None
@@ -578,8 +585,14 @@ class LiveView:
                     self.chain = {"ns": rec.local_ns, **obj}
                     t_ist = dt.datetime.fromtimestamp(rec.local_ns / 1e9, tz=IST)
                     if self.chain_open is None and (t_ist.hour, t_ist.minute) >= (9, 15):
-                        self.chain_open = (rec.local_ns, {g.symbol: (float(g.ltp), float(g.oi)) for g in ch.legs
-                                                          if g.symbol and g.ltp is not None and g.oi is not None})
+                        self.chain_open = (
+                            rec.local_ns,
+                            {
+                                g.symbol: (float(g.ltp), float(g.oi))
+                                for g in ch.legs
+                                if g.symbol and g.ltp is not None and g.oi is not None
+                            },
+                        )
         elif stream == "tbt" and rec.kind is Kind.RAW:
             self.fresh_ns["tbt"] = max(self.fresh_ns["tbt"], rec.local_ns)
             _err, updates = decode_depth(rec.payload)
@@ -1057,14 +1070,31 @@ class LiveView:
         hist = list(self.static.get("history") or [])
         self._refresh_levels(bars, today, profile, options)
         touches: dict[str, Any] | None = None
+        act: list[dict[str, Any]] = list(self.sr_zones)
         try:
             fut_oi = None
             if self.xoi and last is not None:
                 fut_oi = (float(last), float(self.xoi[max(self.xoi)]))
-            touches = self.touch.update(now, bars, self.sr_zones, options, self.last_ob, today, fut_oi,
-                                         self.chain_open)
+            # every active level of the map is analysed (drawn or not), so a restart or a re-ranking loses none
+            drawn_ids = {str(z["id"]) for z in self.sr_zones if z.get("id") is not None}
+            act = list(self.sr_zones) + [z for z in (self.lmap.active() if self.lmap.built else [])
+                                         if str(z.get("id")) not in drawn_ids]  # fmt: skip
+            touches = self.touch.update(
+                now, bars, act, options, self.last_ob, today, fut_oi, self.chain_open, drawn_ids
+            )
         except Exception:
             log.exception("touch analysis failed")
+        battle: dict[str, Any] | None = None
+        if touches is not None:
+            try:
+                if self.simulate:  # a replay / check never writes the live day's battle file
+                    self.battle.path = None
+                battle = self.battle.update(
+                    now, list(self.touch.final.values()), touches.get("live") or [], bars, act, self.last_ob,
+                    options, today, float(vnow) if isinstance(vnow, int | float) else None,
+                    list(self.static.get("naked_pocs") or []), lag_sec)  # fmt: skip
+            except Exception:
+                log.exception("S/R battle engine failed")
         for z in self.sr:
             z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
         snap = self.last_ob
@@ -1128,6 +1158,7 @@ class LiveView:
             "sr_zones": self.sr_zones,
             "level_map": self.lmap.summary(),
             "touches": touches,
+            "battle": battle,
             "fut_buildup": futures_buildup({t: v[3] for t, v in self.xc.items()}, self.xoi, self.last_ob.get("atr_1m")),
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),
