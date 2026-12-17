@@ -168,3 +168,15 @@ def test_verdicts_are_not_repainted_and_survive_a_restart(tmp_path: Path) -> Non
     assert not res3["signals"]
     t3 = res3["touches"][-1]
     assert any(g["gate"] == "Data quality" and not g["pass"] for g in t3["decision"]["gates"])
+
+
+def test_only_the_drawn_levels_are_analysed_and_listed() -> None:
+    """Owner 2026-12-18 00:41: a level the map does not draw gets no touches, no row and is no target."""
+    bars, k = _support_story()
+    ta, sb = TouchAnalyzer(), SrBattle()
+    now = T0 + dt.timedelta(minutes=5 * k + 1)
+    out = ta.update(now, bars, [RES], None, None, None)  # SUP is active in the map but not drawn
+    res = sb.update(now, list(ta.final.values()), out["live"], bars, [RES], None, None, None, None, [], 1.0,
+                    [SUP, RES])  # fmt: skip
+    assert [r["id"] for r in res["levels"]] == [RES["id"]]
+    assert all(t["level_id"] == RES["id"] for t in res["touches"])

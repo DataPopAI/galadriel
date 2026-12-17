@@ -470,7 +470,8 @@ class TouchAnalyzer:
         for i, b in enumerate(b5):
             for lid, lv in self.levels.items():
                 if (
-                    lv.get("state") == "RETIRED"
+                    lid not in drawn  # a level no longer drawn gets no new touches; its history is kept
+                    or lv.get("state") == "RETIRED"
                     or float(b["l"]) > float(lv["high"]) + NEAR_PTS
                     or float(b["h"]) < float(lv["low"]) - NEAR_PTS
                 ):
@@ -519,6 +520,8 @@ class TouchAnalyzer:
         moment, so a level seen earlier but no longer drawn keeps no rank (it read as a second "R3")."""
         out: list[dict[str, Any]] = []
         for lid, lv in self.levels.items():
+            if drawn is not None and lid not in drawn:  # the table lists the drawn levels only (owner 2026-12-18)
+                continue
             mine = [t for t in touches if str(t["level_id"]) == lid]
             lvl_live = next((t for t in live if str(t["level_id"]) == lid), None)
             b_w = sum(1 for t in mine if t["winner"] == "BUYERS")

@@ -103,7 +103,8 @@ def test_writers_ignore_yesterdays_close_and_pure_decay() -> None:
     assert out2["levels"][0]["writers"]["state"] == "NO_BASELINE"
 
 
-def test_level_no_longer_drawn_loses_its_rank_label() -> None:
+def test_only_drawn_levels_are_listed() -> None:
+    """Owner 2026-12-18 00:41: the table lists the six drawn levels only; one that dropped out leaves the table."""
     ta = TouchAnalyzer()
     r_old = {**SUP, "id": "P26000", "price": 26000.0, "low": 25997.5, "high": 26002.5, "role": "RESISTANCE",
              "label": "R3"}  # fmt: skip
@@ -111,7 +112,7 @@ def test_level_no_longer_drawn_loses_its_rank_label() -> None:
     ta.update(T0 + dt.timedelta(minutes=10), _session(5, False)[:10], [r_old], None, None, None)
     out = ta.update(T0 + dt.timedelta(minutes=11), _session(5, False)[:11], [r_new], None, None, None)
     labels = {r["id"]: (r["label"], r["drawn"]) for r in out["levels"]}
-    assert labels == {"P26000": ("R", False), "P25960": ("R3", True)}
+    assert labels == {"P25960": ("R3", True)}
 
 
 def test_body_on_level_and_near_candles_count_as_touches() -> None:

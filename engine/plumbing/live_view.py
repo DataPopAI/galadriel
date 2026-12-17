@@ -1070,17 +1070,17 @@ class LiveView:
         hist = list(self.static.get("history") or [])
         self._refresh_levels(bars, today, profile, options)
         touches: dict[str, Any] | None = None
-        act: list[dict[str, Any]] = list(self.sr_zones)
+        pool: list[dict[str, Any]] = list(self.sr_zones)
         try:
             fut_oi = None
             if self.xoi and last is not None:
                 fut_oi = (float(last), float(self.xoi[max(self.xoi)]))
-            # every active level of the map is analysed (drawn or not), so a restart or a re-ranking loses none
+            # only the six drawn levels are analysed (owner 2026-12-18 00:41: "we don't need 100s of levels"); the
+            # map's other active levels are only the pool the level-quality percentile ranks against
             drawn_ids = {str(z["id"]) for z in self.sr_zones if z.get("id") is not None}
-            act = list(self.sr_zones) + [z for z in (self.lmap.active() if self.lmap.built else [])
-                                         if str(z.get("id")) not in drawn_ids]  # fmt: skip
+            pool = list(self.lmap.active()) if self.lmap.built else list(self.sr_zones)
             touches = self.touch.update(
-                now, bars, act, options, self.last_ob, today, fut_oi, self.chain_open, drawn_ids
+                now, bars, self.sr_zones, options, self.last_ob, today, fut_oi, self.chain_open, drawn_ids
             )
         except Exception:
             log.exception("touch analysis failed")
@@ -1090,9 +1090,9 @@ class LiveView:
                 if self.simulate:  # a replay / check never writes the live day's battle file
                     self.battle.path = None
                 battle = self.battle.update(
-                    now, list(self.touch.final.values()), touches.get("live") or [], bars, act, self.last_ob,
+                    now, list(self.touch.final.values()), touches.get("live") or [], bars, self.sr_zones, self.last_ob,
                     options, today, float(vnow) if isinstance(vnow, int | float) else None,
-                    list(self.static.get("naked_pocs") or []), lag_sec)  # fmt: skip
+                    list(self.static.get("naked_pocs") or []), lag_sec, pool)  # fmt: skip
             except Exception:
                 log.exception("S/R battle engine failed")
         for z in self.sr:

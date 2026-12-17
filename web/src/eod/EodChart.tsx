@@ -524,11 +524,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const touchGroups = useMemo(
     () =>
       groupTouches(
-        eod.touches?.touches ?? [],
+        // bubbles only for the six drawn levels (owner 2026-12-18 00:41)
+        (eod.touches?.touches ?? []).filter((t) =>
+          (eod.sr_zones ?? []).some((z) => z.id === t.level_id),
+        ),
         (t) =>
           battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict.side,
       ),
-    [eod.touches, battleCtx],
+    [eod.touches, eod.sr_zones, battleCtx],
   );
   const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);

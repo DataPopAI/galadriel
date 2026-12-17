@@ -7,6 +7,9 @@ and futures readings), the level map, the 1-minute bars, the Orderbook Desk snap
 absorption events, stacked imbalances), the option chain, today's profile, the session VWAP and market structure
 (engine/ind/smc.py), and derives new measurements beside them.
 
+Only the level map's six DRAWN levels (≤ 3 supports, ≤ 3 resistances) are analysed and listed (owner 2026-12-18 00:41);
+the map's other active levels serve only as the pool a level's quality percentile is ranked against.
+
 Three outputs, kept apart (a buyer-won touch is not a BUY):
 
 1. TOUCH VERDICT — who won one completed 5-minute touching candle: BUYERS / SELLERS / INCONCLUSIVE.
@@ -202,7 +205,7 @@ class SrBattle:
         self, now: dt.datetime, finals: Sequence[Mapping[str, Any]], live: Sequence[Mapping[str, Any]],
         bars: Sequence[Mapping[str, Any]], levels: Sequence[Mapping[str, Any]], ob: Mapping[str, Any] | None,
         options: Mapping[str, Any] | None, profile: Mapping[str, Any] | None, vwap: float | None,
-        naked: Sequence[Any] | None, lag_sec: float | None,
+        naked: Sequence[Any] | None, lag_sec: float | None, pool: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         """finals / live: the touch analysis' finalised and forming touches; levels: every active level of the map
         (drawn or not); lag_sec: how far the live view is behind the recording (a catch-up decides no signal)."""
@@ -227,7 +230,9 @@ class SrBattle:
         ctx = self._context(closed, a, vwap, smc_state(closed, a) if len(closed) >= 3 else {"trend": None})
         events = {lid: self._breaks(lv, closed) for lid, lv in lv_by.items()}
         prof = profile or {}
-        quality = {lid: self._level_quality(lv, list(lv_by.values()), prof, naked or []) for lid, lv in lv_by.items()}
+        # quality ranks a level against every active level of the map (``pool``), not just the six drawn
+        rank_pool = list(pool) if pool else list(lv_by.values())
+        quality = {lid: self._level_quality(lv, rank_pool, prof, naked or []) for lid, lv in lv_by.items()}
         # a target is the next VALID opposing level: a weak level (quality below the gate) is not an obstacle
         targets = [lv for lid, lv in lv_by.items() if float(quality[lid]["score"]) >= QUALITY_MIN]
         # finalise new touches in time order (verdict, dominance, setups)
@@ -285,7 +290,7 @@ class SrBattle:
         price = _f(bars[-1].get("c")) if bars else None
         for lid, lv in sorted(lv_by.items(), key=lambda kv: -float(kv[1]["price"])):
             recs = by_level.get(lid, [])
-            if not recs and lv.get("state") == "UNLISTED":
+            if lv.get("state") == "UNLISTED":  # only the drawn levels are listed (owner 2026-12-18 00:41)
                 continue
             table.append(self._level_row(lv, recs, events.get(lid) or [], quality.get(lid), live_out, price, a))
         self._save()
