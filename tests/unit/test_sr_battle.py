@@ -180,3 +180,51 @@ def test_only_the_drawn_levels_are_analysed_and_listed() -> None:
                     [SUP, RES])  # fmt: skip
     assert [r["id"] for r in res["levels"]] == [RES["id"]]
     assert all(t["level_id"] == RES["id"] for t in res["touches"])
+
+
+def test_open_factors_feed_the_groups() -> None:
+    """Owner 2026-12-18 01:01: icebergs / cancels / big orders / sweeps in the band, GEX / PCR / skew over the candle,
+    trend regime / day type / noise area / ADX / jump in the context."""
+    bars, k = _uptrend_retest()
+    forming = candle(k - 1, 25942, 25948, 25929, 25945, 3500, 8000, (300, 1600))  # the retest candle, still forming
+    bars = bars[:-5] + forming[:4] + [{**forming[4], "forming": True}]
+    sb = SrBattle()
+    ob = {"imbalance": {"I5": 0.3, "I10": 0.25, "I20": 0.2, "ofi_depth3": 40.0},
+          "per_row": [{"price": 25930.0, "side": "BID", "iceberg_score": 0.8, "cancelled_lots": 1.0, "big_tag": True,
+                       "executed": 5.0},
+                      {"price": 25935.0, "side": "ASK", "iceberg_score": 0.0, "cancelled_lots": 9.0, "big_tag": False,
+                       "executed": 1.0}],
+          "trap_zones": [{"source": "liquidity_sweep", "side": "TRAPPED_SELLERS", "low": 25926.0,
+                          "high": 25929.0}]}  # fmt: skip
+    desk0 = {"gamma": {"convention": "C", "net_gex": {"C": 5e9}, "flip_level": {"C": 25900.0}}, "pcr_oi": 0.90,
+             "writers": {"rr25": -3.0}}  # fmt: skip
+    desk1 = {**desk0, "pcr_oi": 0.95, "writers": {"rr25": -2.0}}
+    ta = TouchAnalyzer()
+    now = T0 + dt.timedelta(minutes=5 * (k - 1) + 3)
+    out = ta.update(now, bars, [S2, R2], None, None, None)
+    sb.update(now, list(ta.final.values()), out["live"], bars, [S2, R2], ob, {"desk": desk0}, None, None, [], 1.0)
+    res = sb.update(now, list(ta.final.values()), out["live"], bars, [S2, R2], ob, {"desk": desk1}, None, None, [],
+                    1.0)  # fmt: skip
+    lv = res["live"][0]
+    dep = lv["groups"]["depth"]["detail"]
+    assert dep["iceberg_bid"] == 0.8 and dep["sweeps"] == ["TRAPPED_SELLERS"]  # noqa: PT018
+    assert lv["groups"]["depth"]["e"] > 0
+    opt = lv["groups"]["options"]["detail"]
+    assert opt["net_gex"] == 5e9 and opt["pcr_change_in_candle"] == 0.05 and opt["rr25_change_in_candle"] == 1.0  # noqa: PT018
+    assert lv["groups"]["options"]["e"] > 0  # long gamma at a support from above, put OI building, skew to calls
+    ctx = lv["groups"]["context"]["detail"]
+    assert ctx["adx"] is not None and ctx["trend_regime"] is not None and ctx["day_type"] is not None  # noqa: PT018
+
+
+def test_verdicts_and_signals_are_graded() -> None:
+    bars, k = _uptrend_retest()
+    for j in range(4):  # the rally resumes after the retest: the BUY reaches its target or times out in profit
+        bars += candle(k + j, 25945 + 20 * j, 25970 + 20 * j, 25944 + 20 * j, 25965 + 20 * j, 2000)
+    bars += candle(k + 4, 26025, 26060, 26020, 26055, 2000)
+    bars += candle(k + 5, 26055, 26057, 26050, 26052, 0, forming=True)
+    res, _ = _run(bars, [S2, R2], 5 * (k + 5) + 1)
+    g = res["grading"]["today"]
+    assert g["verdicts_graded"] >= 1 and g["right"] >= 1  # noqa: PT018
+    s = next(x for x in res["signals"] if x["family"] == "C_BREAKOUT_RETEST_BUY")
+    assert s["result"] == "TARGET_REACHED" and s["r_multiple"] == s["rr"]  # noqa: PT018
+    assert g["by_family"]["C_BREAKOUT_RETEST_BUY"]["target"] == 1

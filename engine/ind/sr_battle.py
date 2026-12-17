@@ -30,6 +30,19 @@ is discounted by MEASURED correlation: CVD's share inside the delta group by (1 
 footprint group by (1 − ½·max(0, ρ(delta z, in-band aggression))) over today's candles / touches (ρ = 0.7 assumed,
 and said so, until 8 samples exist).
 
+Inputs added 2026-12-18 01:01 (owner: "build the remaining open factors"):
+* executed flow: large executed size in the band (rows whose executed lots are in the session's top decile) at the
+  ask vs the bid;
+* depth & liquidity: icebergs (iceberg_score), cancelled / pulled orders, big resting orders per side in the band,
+  and liquidity sweeps (the Orderbook Desk's trap zones) during the candle;
+* options: net GEX at the wall convention (long gamma favours the defender), PCR change and 25-delta risk-reversal
+  change over the candle (the Options Desk's first and last publish in it), with the gamma flip shown;
+* context votes: 5-minute structure, VWAP side, the agents' trend regime (agents/trend.py), day type
+  (agents/daytype.py), the noise area (agents/noise_area.py, NOISE mode), Wilder ADX(14) / DI on 1-minute bars,
+  the efficiency ratio, and the Lee–Mykland jump statistic (a jump makes gate 5 stricter).
+Grading: each decisive verdict is checked three candles later (RIGHT / WRONG / FLAT by 0.25 ATR5), each signal's
+outcome is kept in R multiples, and earlier sessions' grading comes from galadriel.sr_battle_*.
+
 Effort versus result is read explicitly (aggression is not victory): an aggressive delta (|z| ≥ 0.8) that moved price
 less than 0.1 ATR5 its way is ABSORPTION and scores for the other side; one that moved it ≥ 0.3 ATR5 is EFFECTIVE.
 Pending depth (imbalance, OFI) is the lowest-weighted group and can never decide a verdict on its own.
@@ -75,6 +88,7 @@ restart, so a restart reproduces them instead of recomputing them without the or
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import math
 import os
@@ -83,8 +97,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from engine.ind.extras import jump_flag, jump_stat, lm_window
 from engine.ind.smc import smc_state
 from engine.ind.touch_analysis import IST, _clip, _f, _ist, bars_5m
+from engine.opt.adx import WilderAdx
 from engine.opt.atr import WilderAtr, true_range
 from engine.opt.economics import CostSchedule, per_lot
 
@@ -152,6 +168,16 @@ class SrBattle:
         self.absorb_seen: dict[int, list[dict[str, Any]]] = {}  # 5m start → absorption events during it
         self.stacked_seen: dict[int, list[dict[str, Any]]] = {}  # 5m start → stacked imbalances during it
         self.ofi_abs: list[float] = []
+        # owner 2026-12-18 01:01: the open factors — per 5m candle, the book's per-row flow near price (icebergs,
+        # cancels / pulled liquidity, big resting orders, executed size), liquidity sweeps, and the Options Desk's
+        # GEX / gamma flip / PCR / 25-delta risk reversal at the candle's first and last publish
+        self.rows_at: dict[int, dict[tuple[str, float], dict[str, float]]] = {}
+        self.traps_seen: dict[int, list[dict[str, Any]]] = {}
+        self.desk_at: dict[int, dict[str, dict[str, float | None]]] = {}
+        self.exec_sizes: list[float] = []
+        self.day_ctx: dict[str, Any] = {}
+        self.noise_rule: dict[str, Any] | None = None
+        self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
 
     # -- persistence ------------------------------------------------------------------------------------------------
@@ -181,7 +207,36 @@ class SrBattle:
             pass
 
     # -- per-publish sampling of the forming candle -----------------------------------------------------------------
-    def _observe(self, st: int, ob: Mapping[str, Any]) -> None:
+    def _observe(self, st: int, ob: Mapping[str, Any], desk: Mapping[str, Any] | None = None) -> None:
+        rows = self.rows_at.setdefault(st, {})
+        for r in ob.get("per_row") or []:
+            p, side = _f(r.get("price")), str(r.get("side") or "")
+            if p is None or side not in ("BID", "ASK"):
+                continue
+            acc = rows.setdefault((side, p), {"n": 0, "ice": 0.0, "cancel": 0.0, "pulled": 0, "big": 0, "exec": 0.0})
+            acc["n"] += 1
+            acc["ice"] = max(acc["ice"], _f(r.get("iceberg_score")) or 0.0)
+            acc["cancel"] += _f(r.get("cancelled_lots")) or 0.0
+            acc["pulled"] += 1 if r.get("pulled_est") else 0
+            acc["big"] += 1 if r.get("big_tag") else 0
+            ex = _f(r.get("executed")) or 0.0
+            acc["exec"] += ex
+            if ex > 0:
+                self.exec_sizes.append(ex)
+        tseen = {(z.get("source"), z.get("low"), z.get("high"), z.get("side")) for z in self.traps_seen.get(st, [])}
+        for z in ob.get("trap_zones") or []:
+            key = (z.get("source"), z.get("low"), z.get("high"), z.get("side"))
+            if z.get("source") == "liquidity_sweep" and key not in tseen:
+                self.traps_seen.setdefault(st, []).append(dict(z))
+        if desk:
+            gam = desk.get("gamma") or {}
+            conv = gam.get("convention")
+            vals = {"net_gex": _f((gam.get("net_gex") or {}).get(conv)) if conv else None,
+                    "flip": _f((gam.get("flip_level") or {}).get(conv)) if conv else None,
+                    "pcr_oi": _f(desk.get("pcr_oi")), "rr25": _f((desk.get("writers") or {}).get("rr25"))}  # fmt: skip
+            d0 = self.desk_at.setdefault(st, {})
+            d0.setdefault("first", vals)
+            d0["last"] = vals
         imb = ob.get("imbalance") or {}
         smp = self.samples.setdefault(st, {})
         for k in ("I1", "I5", "I10", "I20", "I50", "ofi_depth3"):
@@ -206,6 +261,8 @@ class SrBattle:
         bars: Sequence[Mapping[str, Any]], levels: Sequence[Mapping[str, Any]], ob: Mapping[str, Any] | None,
         options: Mapping[str, Any] | None, profile: Mapping[str, Any] | None, vwap: float | None,
         naked: Sequence[Any] | None, lag_sec: float | None, pool: Sequence[Mapping[str, Any]] | None = None,
+        day_ctx: Mapping[str, Any] | None = None, noise_rule: Mapping[str, Any] | None = None,
+        prior_record: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         """finals / live: the touch analysis' finalised and forming touches; levels: every active level of the map
         (drawn or not); lag_sec: how far the live view is behind the recording (a catch-up decides no signal)."""
@@ -217,8 +274,14 @@ class SrBattle:
         forming = b5[-1] if b5 and (b5[-1]["forming"] or b5[-1]["minutes"] < 5) else None
         closed = [b for b in b5 if b is not forming]
         live_now = lag_sec is not None and lag_sec <= 30
+        if day_ctx is not None:
+            self.day_ctx = dict(day_ctx)
+        if noise_rule is not None:
+            self.noise_rule = dict(noise_rule)
+        if prior_record is not None:
+            self.prior_record = dict(prior_record)
         if forming is not None and ob and live_now:
-            self._observe(int(forming["start"]), ob)
+            self._observe(int(forming["start"]), ob, (options or {}).get("desk"))
         a = range5(closed)
         lv_by = {str(z["id"]): dict(z) for z in levels if z.get("id") is not None}
         for t in finals:  # a level the map no longer lists keeps its touches
@@ -227,7 +290,13 @@ class SrBattle:
                 "role": t["role"], "state": "UNLISTED"})  # fmt: skip
         opts = options or {}
         rows = [r for r in opts.get("rows") or [] if r.get("expiry") in (None, opts.get("expiry"))]
-        ctx = self._context(closed, a, vwap, smc_state(closed, a) if len(closed) >= 3 else {"trend": None})
+        ctx = self._context(
+            closed,
+            a,
+            vwap,
+            smc_state(closed, a) if len(closed) >= 3 else {"trend": None},
+            [b for b in bars if not b.get("forming")],
+        )
         events = {lid: self._breaks(lv, closed) for lid, lv in lv_by.items()}
         prof = profile or {}
         # quality ranks a level against every active level of the map (``pool``), not just the six drawn
@@ -251,7 +320,9 @@ class SrBattle:
             rho_t = self._rhos(cl, [x for x in fin if int(x["start"]) <= st], sc_t)
             end = _ist(t["t"])
             vw_t = None if end is None else _vwap_until(bars, end + dt.timedelta(minutes=5))
-            ctx_t = self._context(cl, a_t, vw_t, smc_state(cl, a_t) if len(cl) >= 3 else {"trend": None})
+            b1 = [b for b in bars if not b.get("forming") and (bt := _ist(b.get("t"))) is not None and end is not None
+                  and bt < end + dt.timedelta(minutes=5)]  # fmt: skip
+            ctx_t = self._context(cl, a_t, vw_t, smc_state(cl, a_t) if len(cl) >= 3 else {"trend": None}, b1)
             rec = self._evaluate(t, cl, a_t, sc_t, rho_t, ctx_t)
             rec["context"], rec["atr5"], rec["correlations"] = ctx_t, a_t, rho_t
             rec["decided_live"] = live_now
@@ -274,6 +345,7 @@ class SrBattle:
                                            rec.get("context") or ctx, targets, rows)  # fmt: skip
             self.dirty = True
         self._lifecycle(closed, bars)
+        self._check_verdicts(closed)
         # forming candle: the provisional reading and any setup waiting for the close
         live_out = []
         for t in live:
@@ -302,6 +374,7 @@ class SrBattle:
             "touches": sorted(self.records.values(), key=lambda r: (int(r["start"]), float(r["level"])))[-120:],
             "live": live_out, "levels": table, "signals": sigs[-40:], "active_signals": active,
             "favourable": self._favourable(rows, price, active, live_out),
+            "grading": self.grading(self.prior_record),
             "display_only": "Signals are analysis only: not sent to the Risk Desk or Execution; paper trading is off.",
         }  # fmt: skip
 
@@ -331,20 +404,83 @@ class SrBattle:
                 "delta_vs_footprint": None if r2 is None else round(r2, 3),
                 "assumed": RHO_ASSUMED, "samples": [len(d), len(xs)], "scale": scale}  # fmt: skip
 
-    @staticmethod
-    def _context(closed: Sequence[Mapping[str, Any]], a: float | None, vwap: float | None,
-                 smc: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip
+    def _context(
+        self, closed: Sequence[Mapping[str, Any]], a: float | None, vwap: float | None, smc: Mapping[str, Any],
+        b1: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:  # fmt: skip
+        """Market context AS OF the last bar given: 5-minute structure (engine/ind/smc.py), session VWAP, the agents'
+        trend regime (agents/trend.py trend_state), the day type (agents/daytype.py), the time-of-day noise area
+        (agents/noise_area.py), Wilder ADX(14) on 1-minute bars (engine/opt/adx.py), the 5-minute efficiency ratio and
+        the Lee–Mykland jump statistic of the last 1-minute return (engine/ind/extras.py). Each directional reading
+        is one vote; bias = the side with at least two more votes than the other, else NEUTRAL."""
+        from agents.daytype import bars5, day_type  # noqa: PLC0415  (agents builds on engine; pure functions)
+        from agents.noise_area import NoiseArea  # noqa: PLC0415
+        from agents.trend import trend_state  # noqa: PLC0415
+
         c = float(closed[-1]["c"]) if closed else None
         trend = smc.get("trend")
+        votes: dict[str, int] = {}
         side = 0
         if c is not None and vwap is not None:
             side = _sgn(c - vwap)
-        st = 1 if trend == "BULLISH" else -1 if trend == "BEARISH" else 0
-        bias = st if st else side
-        return {"structure": trend, "vwap": vwap, "price_vs_vwap": {1: "ABOVE", -1: "BELOW", 0: None}[side],
-                "bias": {1: "BULLISH", -1: "BEARISH", 0: "NEUTRAL"}[bias],
-                "last_bos": (smc.get("last_bos") or {}).get("t") if smc.get("last_bos") else None,
-                "last_choch": (smc.get("last_choch") or {}).get("t") if smc.get("last_choch") else None}  # fmt: skip
+            votes["vwap"] = side
+        if trend:
+            votes["structure"] = 1 if trend == "BULLISH" else -1
+        out: dict[str, Any] = {"structure": trend, "vwap": vwap,
+                               "price_vs_vwap": {1: "ABOVE", -1: "BELOW", 0: None}[side],
+                               "last_bos": (smc.get("last_bos") or {}).get("t") if smc.get("last_bos") else None,
+                               "last_choch": (smc.get("last_choch") or {}).get("t")
+                               if smc.get("last_choch") else None}  # fmt: skip
+        if b1:
+            try:
+                ts = trend_state({"bars": list(b1), "ind_live": {}, "indicators": {}})
+                out["trend_regime"], out["trend_score"] = ts.get("regime"), ts.get("score")
+                if ts.get("regime") in ("TREND_UP", "TREND_DOWN"):
+                    votes["trend_regime"] = 1 if ts["regime"] == "TREND_UP" else -1
+            except Exception:  # a context reading never stops the engine
+                out["trend_regime"] = None
+            try:
+                b5d = bars5(b1)
+                dtp = day_type(b5d, vwap, _f(self.day_ctx.get("atr_d"))) if b5d else {"type": "NO_DATA"}
+                out["day_type"], out["er5"] = dtp.get("type"), dtp.get("er5")
+                if dtp.get("type") in ("TREND_UP", "TREND_DOWN"):
+                    votes["day_type"] = 1 if dtp["type"] == "TREND_UP" else -1
+            except Exception:
+                out["day_type"] = None
+            if self.day_ctx.get("noise_sigma") and self.day_ctx.get("atr_d"):
+                try:
+                    na = NoiseArea(self.noise_rule or {})
+                    m = int(na.rule["m"])
+                    last_out: dict[str, Any] = {}
+                    end_t = _ist(b1[-1].get("t"))
+                    for i in range(0, len(b1), max(m, 1)):  # its state changes only on the check minutes
+                        last_out = na.update(end_t or dt.datetime.now(IST), b1[: i + 1], self.day_ctx)
+                    last_out = na.update(end_t or dt.datetime.now(IST), b1, self.day_ctx)
+                    out["noise_area"] = last_out.get("direction") or last_out.get("status")
+                    if last_out.get("direction") in ("UP", "DOWN"):
+                        votes["noise_area"] = 1 if last_out["direction"] == "UP" else -1
+                except Exception:
+                    out["noise_area"] = None
+            w = WilderAdx(14)
+            for b in b1:
+                h_, l_, c_ = _f(b.get("h")), _f(b.get("l")), _f(b.get("c"))
+                if h_ is not None and l_ is not None and c_ is not None:
+                    w.update(h_, l_, c_)
+            if w.adx is not None:
+                out["adx"] = round(w.adx, 1)
+                out["di"] = None if w.plus_di is None or w.minus_di is None else round(w.plus_di - w.minus_di, 1)
+                if w.adx >= 20 and out["di"]:
+                    votes["adx"] = _sgn(out["di"])
+            cs = [_f(b.get("c")) for b in b1]
+            rets = [math.log(b_ / a_) for a_, b_ in itertools.pairwise(cs) if a_ and b_ and a_ > 0 and b_ > 0]
+            k = lm_window(375)
+            js = jump_stat(rets, k) if len(rets) >= k else None
+            out["jump_stat"] = None if js is None else round(js, 2)
+            out["jump"] = bool(jump_flag(js, 375, 0.01)) if js is not None else None
+        net = sum(votes.values())
+        out["votes"] = votes
+        out["bias"] = "BULLISH" if net >= 2 else "BEARISH" if net <= -2 else "NEUTRAL"
+        return out
 
     def _evaluate(  # noqa: PLR0917
         self, t: Mapping[str, Any], closed: Sequence[Mapping[str, Any]], a: float | None, scale: float | None,
@@ -422,7 +558,19 @@ class SrBattle:
             nb = sum(1 for x in ab if x.get("side") == "BID")
             na = sum(1 for x in ab if x.get("side") == "ASK")
             e = _clip(e + 0.3 * (nb - na))
+            # large executed size in the band: lots executed against resting asks (buyers lifting) vs bids, counted
+            # only where a row's executed size is in the session's top decile (engine/ob per_row "executed")
+            rows_b = {k: v for k, v in (self.rows_at.get(st) or {}).items() if lo_b - 5 <= k[1] <= hi_b + 5}
+            big_cut = sorted(self.exec_sizes)[int(0.9 * (len(self.exec_sizes) - 1))] if len(self.exec_sizes) >= 20 \
+                else None  # fmt: skip
+            lg_ask = sum(v["exec"] / max(v["n"], 1) for (sd, _p), v in rows_b.items() if sd == "ASK"
+                         and big_cut is not None and v["exec"] / max(v["n"], 1) >= big_cut)  # fmt: skip
+            lg_bid = sum(v["exec"] / max(v["n"], 1) for (sd, _p), v in rows_b.items() if sd == "BID"
+                         and big_cut is not None and v["exec"] / max(v["n"], 1) >= big_cut)  # fmt: skip
+            if lg_ask + lg_bid > 0:
+                e = _clip(e + 0.3 * (lg_ask - lg_bid) / (lg_ask + lg_bid))
             g["executed_flow"] = {"e": e, "r": 1.0, "detail": {
+                "large_executed_lots_at_ask": round(lg_ask, 1), "large_executed_lots_at_bid": round(lg_bid, 1),
                 "aggressor": {1: "BUYERS", -1: "SELLERS", 0: None}[_sgn(d or 0.0)] if abs(dz) >= 0.5 else None,
                 "result": kind, "progress_atr": round(prog, 2), "absorbed_at_bid": nb,
                 "absorbed_at_ask": na}}  # fmt: skip
@@ -494,7 +642,31 @@ class SrBattle:
             sc = statistics.median(self.ofi_abs) if len(self.ofi_abs) >= 10 else None
             e_ofi = math.tanh(statistics.fmean(ofi) / sc) if ofi and sc else 0.0
             n = len(ref)
-            g["depth"] = {"e": _clip(0.5 * m * pers + 0.5 * e_ofi), "r": min(1.0, n / 10), "detail": {
+            # icebergs (passive size reloading), cancels / pulled liquidity, big resting orders in the band, and
+            # liquidity sweeps (trap zones) during the candle — pending orders, so this group stays the lightest
+            rows_b = {k: v for k, v in (self.rows_at.get(st) or {}).items() if lo_b - 5 <= k[1] <= hi_b + 5}
+            ice_b = max((v["ice"] for (sd, _p), v in rows_b.items() if sd == "BID"), default=0.0)
+            ice_a = max((v["ice"] for (sd, _p), v in rows_b.items() if sd == "ASK"), default=0.0)
+            can_b = sum(v["cancel"] / max(v["n"], 1) for (sd, _p), v in rows_b.items() if sd == "BID")
+            can_a = sum(v["cancel"] / max(v["n"], 1) for (sd, _p), v in rows_b.items() if sd == "ASK")
+            big_b = sum(v["big"] for (sd, _p), v in rows_b.items() if sd == "BID")
+            big_a = sum(v["big"] for (sd, _p), v in rows_b.items() if sd == "ASK")
+            traps = [z for z in self.traps_seen.get(st, []) if (zl := _f(z.get("low"))) is not None
+                     and (zh := _f(z.get("high"))) is not None and zl <= hi_b + 5 and zh >= lo_b - 5]  # fmt: skip
+            sweep = sum(1 if z.get("side") == "TRAPPED_SELLERS" else -1 for z in traps)
+            parts = [0.5 * m * pers + 0.5 * e_ofi]
+            if rows_b:
+                parts.append(_clip(ice_b - ice_a))
+                if can_a + can_b > 0:
+                    parts.append((can_a - can_b) / (can_a + can_b))  # the side pulling its orders is giving way
+                if big_a + big_b > 0:
+                    parts.append(0.5 * (big_b - big_a) / (big_a + big_b))
+            if traps:
+                parts.append(_clip(0.8 * sweep))
+            g["depth"] = {"e": _clip(statistics.fmean(parts)), "r": min(1.0, n / 10), "detail": {
+                "iceberg_bid": round(ice_b, 2), "iceberg_ask": round(ice_a, 2), "cancelled_bid": round(can_b, 1),
+                "cancelled_ask": round(can_a, 1), "big_bid": big_b, "big_ask": big_a,
+                "sweeps": [z.get("side") for z in traps],
                 "I1": None if not smp.get("I1") else round(statistics.fmean(smp["I1"]), 3),
                 "I5": None if not smp.get("I5") else round(statistics.fmean(smp["I5"]), 3),
                 "I10": None if not smp.get("I10") else round(statistics.fmean(smp["I10"]), 3),
@@ -506,12 +678,34 @@ class SrBattle:
             missing.append("order-book samples for this candle")
         # 7 options positioning (the touch analysis' build-up and writers reading)
         e_o = _f((t.get("factors") or {}).get("options"))
+        dsk = self.desk_at.get(st) or {}
+        f0, f1 = dsk.get("first") or {}, dsk.get("last") or {}
+        oparts: list[tuple[float, float]] = []  # (weight, reading)
         if e_o is not None:
+            oparts.append((0.5, e_o))
+        dfd = 1 if t.get("approach") == "FROM_ABOVE" else -1  # the side defending the level at this touch
+        gex = _f(f1.get("net_gex"))
+        flip = _f(f1.get("flip"))
+        if gex is not None:
+            # dealers long gamma (net GEX > 0) damp moves: the defender's side; short gamma amplifies the attack
+            oparts.append((0.2, 0.6 * _sgn(gex) * dfd))
+        p0, p1 = _f(f0.get("pcr_oi")), _f(f1.get("pcr_oi"))
+        if p0 is not None and p1 is not None:
+            oparts.append((0.15, math.tanh((p1 - p0) / 0.02)))  # put OI building faster than call OI: supportive
+        r0, r1 = _f(f0.get("rr25")), _f(f1.get("rr25"))
+        if r0 is not None and r1 is not None:
+            oparts.append((0.15, math.tanh((r1 - r0) / 0.5)))  # skew moving toward calls (vol points): bullish
+        if oparts:
             w = (t.get("options") or {}).get("writers") or {}
-            g["options"] = {"e": _clip(e_o), "r": 1.0, "detail": {
+            e_opt = sum(wt * x for wt, x in oparts) / sum(wt for wt, _ in oparts)
+            g["options"] = {"e": _clip(e_opt), "r": 1.0, "detail": {
                 "writers": w.get("state"), "strikes": w.get("strikes"),
                 "buildup": [f"{x.get('strike'):.0f} {x.get('type')} {x.get('pattern')}"
-                            for x in (t.get("options") or {}).get("buildup") or []][:4]}}  # fmt: skip
+                            for x in (t.get("options") or {}).get("buildup") or []][:4],
+                "net_gex": gex, "gamma_flip": flip,
+                "price_vs_flip": None if flip is None else ("ABOVE" if c > flip else "BELOW"),
+                "pcr_change_in_candle": None if p0 is None or p1 is None else round(p1 - p0, 4),
+                "rr25_change_in_candle": None if r0 is None or r1 is None else round(r1 - r0, 2)}}  # fmt: skip
         else:
             missing.append("option chain snapshot for this candle")
         # 8 market context
@@ -524,10 +718,17 @@ class SrBattle:
         e_f = _f((t.get("factors") or {}).get("futures"))
         if e_f is not None:
             parts.append(e_f)
+        for key in ("trend_regime", "day_type", "noise_area", "adx"):
+            v_ = (ctx.get("votes") or {}).get(key)
+            if v_:
+                parts.append(0.5 * v_)
         if parts:
             g["context"] = {"e": _clip(statistics.fmean(parts)), "r": 1.0, "detail": {
                 "structure": ctx.get("structure"), "price_vs_vwap": ctx.get("price_vs_vwap"),
-                "futures": (t.get("futures") or {}).get("pattern")}}  # fmt: skip
+                "futures": (t.get("futures") or {}).get("pattern"), "trend_regime": ctx.get("trend_regime"),
+                "day_type": ctx.get("day_type"), "noise_area": ctx.get("noise_area"), "adx": ctx.get("adx"),
+                "di": ctx.get("di"), "er5": ctx.get("er5"), "jump": ctx.get("jump"),
+                "bias": ctx.get("bias")}}  # fmt: skip
         num_b = num_s = den = 0.0
         for k, x in g.items():
             wr = GROUP_W[k] * x["r"]
@@ -764,8 +965,12 @@ class SrBattle:
         # 5 context
         bias = ctx.get("bias")
         counter = (bias == "BEARISH" and side > 0) or (bias == "BULLISH" and side < 0)
-        ctx_ok = (not counter) or (abs(D) >= thr + 10 and q >= 60)
-        gate(5, "Context", ctx_ok, f"market bias {bias}" + ("; countertrend: stricter" if counter else "; with trend"))
+        jump = bool(ctx.get("jump"))
+        ctx_ok = (not counter or (abs(D) >= thr + 10 and q >= 60)) and (not jump or abs(D) >= thr + 10)
+        votes = ", ".join(f"{k} {'+' if v > 0 else '−'}" for k, v in (ctx.get("votes") or {}).items() if v)
+        gate(5, "Context", ctx_ok, f"market bias {bias} ({votes or 'no votes'})"
+             + ("; countertrend: stricter" if counter else "; with trend")
+             + ("; a price jump (Lee–Mykland) on the touch: stricter" if jump else ""))  # fmt: skip
         # 6 data
         crit = [m for m in rec["missing"] if m in ("candle delta", "ATR5 (too few closed candles)")]
         live_ok = bool(rec.get("decided_live", True)) or provisional
@@ -900,6 +1105,39 @@ class SrBattle:
                 "buyer_wins": dec.count("BUYERS"), "seller_wins": dec.count("SELLERS"),
                 "inconclusive": len(recs) - len(dec), "shift": shift}  # fmt: skip
 
+    def _check_verdicts(self, closed: Sequence[Mapping[str, Any]]) -> None:
+        """Grade every decisive touch verdict once three more 5-minute candles have closed: RIGHT when price moved
+        ≥ 0.25 ATR5 the verdict's way from the touch's close, WRONG when it moved that far the other way, else FLAT."""
+        idx = {int(b["start"]): i for i, b in enumerate(closed)}
+        for rec in self.records.values():
+            if "check" in rec or rec["verdict"]["side"] not in ("BUYERS", "SELLERS"):
+                continue
+            i = idx.get(int(rec["start"]))
+            if i is None or i + 3 >= len(closed):
+                continue
+            a = float(rec.get("atr5") or range5(closed[: i + 1]) or 5.0)
+            mv = (float(closed[i + 3]["c"]) - float(rec["candle"]["c"])) / a
+            sgn = 1 if rec["verdict"]["side"] == "BUYERS" else -1
+            res = "RIGHT" if mv * sgn >= 0.25 else "WRONG" if mv * sgn <= -0.25 else "FLAT"
+            rec["check"] = {"after_candles": 3, "move_atr": round(mv, 2), "result": res}
+            self.dirty = True
+
+    def grading(self, prior: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Today's grading, beside the earlier sessions' (``prior``, read from the database at start)."""
+        chk = [r["check"]["result"] for r in self.records.values() if "check" in r]
+        done = [s for s in self.signals.values() if s.get("result")]
+        fam: dict[str, dict[str, Any]] = {}
+        for s in done:
+            f = fam.setdefault(str(s["family"]), {"n": 0, "target": 0, "stopped": 0, "time": 0, "r": 0.0})
+            f["n"] += 1
+            f["target"] += s["result"] == "TARGET_REACHED"
+            f["stopped"] += s["result"] == "CLOSED_BEYOND_INVALIDATION"
+            f["time"] += s["result"] == "TIME"
+            f["r"] = round(f["r"] + float(s.get("r_multiple") or 0.0), 2)
+        return {"today": {"verdicts_graded": len(chk), "right": chk.count("RIGHT"), "wrong": chk.count("WRONG"),
+                          "flat": chk.count("FLAT"), "signals_done": len(done), "by_family": fam},
+                "previous": dict(prior or {})}  # fmt: skip
+
     def _lifecycle(self, closed: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]]) -> None:
         for s in self.signals.values():
             if s["state"] not in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
@@ -915,12 +1153,17 @@ class SrBattle:
                     (float(m["h"]) >= s["target"]) if up else (float(m["l"]) <= s["target"])
                     for m in mins if end is not None and (mt := _ist(m.get("t"))) is not None
                     and mt < end + dt.timedelta(minutes=5))  # fmt: skip
+                risk = abs(float(s["entry"]) - float(s["invalidation"])) or 1.0
+                sgn = 1 if up else -1
                 if hit:
                     s["state"], s["result"] = "SETUP_EXPIRED", "TARGET_REACHED"
+                    s["r_multiple"] = s.get("rr")
                 elif (float(b["c"]) < s["invalidation"]) if up else (float(b["c"]) > s["invalidation"]):
                     s["state"], s["result"] = "SIGNAL_INVALIDATED", "CLOSED_BEYOND_INVALIDATION"
+                    s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
                 elif i + 1 >= EXPIRE_CANDLES:
                     s["state"], s["result"] = "SETUP_EXPIRED", "TIME"
+                    s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
                 else:
                     continue
                 s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"]})

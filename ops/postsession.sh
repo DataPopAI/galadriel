@@ -14,6 +14,11 @@ if [[ -f "$REC/$today/manifest.json" ]]; then
 else
   echo "postsession: no finished recording for $today (holiday or recorder down); archive skipped"
 fi
+# every recorded day: any option-chain poll the archive did not store, today's IV history row (ATM and ATM ±5 from the
+# 15:29 chain), and the S/R battle record (owner 2026-12-18 01:01; tools/chain_archive.py; idempotent)
+if [[ -f "$REC/$today/chain.galrec" ]]; then
+  .venv/bin/python tools/chain_archive.py day "$today" || rc=1
+fi
 # every trading day: reconcile the day's paper / live trades into the Trading Journal (trade_log). Idempotent by
 # trade_id; the supervisor already journals live through the WAL — this catches anything the WAL could not write
 # (owner 2026-12-14 05:04). Exit 2 = a day still has trades missing from the journal (logged, alerts the unit).

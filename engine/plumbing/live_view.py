@@ -22,7 +22,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -282,6 +282,8 @@ class LiveView:
         self.lmap = LevelMap()
         # who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only
         self.touch = TouchAnalyzer()
+        self.battle_ctx: dict[str, Any] | None = None  # built once from static["battle_days"]
+        self.noise_rule: dict[str, Any] = {}
         # the S/R battle engine (owner 2026-12-17 23:46): display-only verdicts, dominance and setups over the touches
         o = cfg.opt
         self.battle = SrBattle(battle_path(live_view_path(), self.day), CostSchedule(*(float(getattr(o, k)) for k in (
@@ -1089,10 +1091,14 @@ class LiveView:
             try:
                 if self.simulate:  # a replay / check never writes the live day's battle file
                     self.battle.path = None
+                if self.battle_ctx is None:
+                    self.battle_ctx = _safe(lambda: _battle_day_ctx(self.static.get("battle_days") or []), {})
+                    self.noise_rule = _safe(_noise_rule, {})
                 battle = self.battle.update(
                     now, list(self.touch.final.values()), touches.get("live") or [], bars, self.sr_zones, self.last_ob,
                     options, today, float(vnow) if isinstance(vnow, int | float) else None,
-                    list(self.static.get("naked_pocs") or []), lag_sec, pool)  # fmt: skip
+                    list(self.static.get("naked_pocs") or []), lag_sec, pool, self.battle_ctx, self.noise_rule,
+                    self.static.get("battle_record") or {})  # fmt: skip
             except Exception:
                 log.exception("S/R battle engine failed")
         for z in self.sr:
@@ -1221,7 +1227,53 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             "history": history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS)),
             "profile_prev": prev.get("profile") or [],
             "level_context": level_context(conn, day, cfg),
+            # the S/R battle engine's context (owner 2026-12-18 01:01): 14 sessions for the daily ATR and the noise
+            # area, and the earlier sessions' signal / verdict grading
+            "battle_days": _safe(lambda: history_bars(conn, day, 14), []),
+            "battle_record": _safe(lambda: _battle_record(conn, day), {}),
         }  # fmt: skip
+
+
+def _safe(fn: Any, default: Any) -> Any:
+    try:
+        return fn()
+    except Exception:
+        log.exception("battle context unavailable (left empty: missing, never invented)")
+        return default
+
+
+def _battle_record(conn: Any, day: dt.date) -> dict[str, Any]:
+    """Earlier sessions' S/R battle grading: signal outcomes per family and the 3-candle verdict checks."""
+    fam = {r[0]: {"n": r[1], "target": r[2], "stopped": r[3], "time": r[4], "r": float(r[5]), "sessions": r[6]}
+           for r in conn.execute(
+               "SELECT family, count(*), count(*) FILTER (WHERE result = 'TARGET_REACHED'), "
+               "count(*) FILTER (WHERE result = 'CLOSED_BEYOND_INVALIDATION'), "
+               "count(*) FILTER (WHERE result = 'TIME'), "
+               "coalesce(sum(r_multiple), 0), count(DISTINCT session_date) FROM galadriel.sr_battle_signals "
+               "WHERE session_date < %s AND result IS NOT NULL GROUP BY family", (day,))}  # fmt: skip
+    chk = dict(conn.execute(
+        "SELECT verdict_check->>'result', count(*) FROM galadriel.sr_battle_touches WHERE session_date < %s "
+        "AND verdict_check ? 'result' GROUP BY 1", (day,)).fetchall())  # fmt: skip
+    return {"by_family": fam, "verdicts": chk}
+
+
+def _noise_rule() -> dict[str, Any]:
+    """The noise area's rule (agents/noise_area.py, the lab's choice if it passed, else the defaults), always read in
+    NOISE mode: the battle engine has no access to MRTIE's early layer."""
+    from agents.noise_area import load_entry_rules  # noqa: PLC0415
+
+    return {**load_entry_rules(state_dir()), "entry": "NOISE"}
+
+
+def _battle_day_ctx(hist: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """agents/daytype.context_from_days on the stored sessions (daily ATR, previous close, noise σ)."""
+    from agents.daytype import context_from_days  # noqa: PLC0415  (pure function; agents builds on engine)
+
+    days: dict[str, list[dict[str, Any]]] = {}
+    for b in hist:
+        if b.get("session") and b.get("c") is not None:
+            days.setdefault(str(b["session"]), []).append({**b, "t": dt.datetime.fromisoformat(str(b["t"]))})
+    return context_from_days([days[k] for k in sorted(days)], 14) if days else {}
 
 
 def _vol_history(conn: Any, day: dt.date) -> dict[str, list[float]]:

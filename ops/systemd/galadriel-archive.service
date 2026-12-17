@@ -1,0 +1,26 @@
+# Option-chain archive (owner 2026-12-18 01:01): every recorded option-chain poll into option_chain_snapshots within
+# ~10 s, and the S/R battle record into sr_battle_* every minute (tools/chain_archive.py follow). A separate process:
+# the live view never waits on the database. Reads only today's recording; at 15:50 it reconciles the whole day.
+[Unit]
+Description=Galadriel option-chain and S/R battle archive
+After=network-online.target galadriel-recorder.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=galadriel
+Group=galadriel
+WorkingDirectory=/home/galadriel/galadriel
+EnvironmentFile=/etc/galadriel/env
+Environment=GALADRIEL_STATE_DIR=/var/lib/galadriel
+StateDirectory=galadriel
+StateDirectoryMode=0700
+ExecStart=/home/galadriel/galadriel/.venv/bin/python tools/chain_archive.py follow
+Nice=10
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/galadriel

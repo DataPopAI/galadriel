@@ -164,6 +164,53 @@ export interface Battle {
     why: string;
   };
   readonly display_only: string;
+  readonly grading?: Grading;
+}
+interface FamilyGrade {
+  readonly n: number;
+  readonly target: number;
+  readonly stopped: number;
+  readonly time: number;
+  readonly r: number;
+  readonly sessions?: number;
+}
+export interface Grading {
+  readonly today: {
+    verdicts_graded: number;
+    right: number;
+    wrong: number;
+    flat: number;
+    signals_done: number;
+    by_family: Readonly<Record<string, FamilyGrade>>;
+  };
+  readonly previous: {
+    by_family?: Readonly<Record<string, FamilyGrade>>;
+    verdicts?: Readonly<Record<string, number>>;
+  };
+}
+
+/** One line: how the verdicts and signals have done — today and in earlier sessions (live grading). */
+function gradeLine(g: Grading | undefined): string {
+  if (!g) return "";
+  const t = g.today;
+  const fams = (
+    m: Readonly<Record<string, FamilyGrade>> | undefined,
+  ): string => {
+    const v = Object.values(m ?? {});
+    if (v.length === 0) return "none finished";
+    const n = v.reduce((a, x) => a + x.n, 0);
+    const hit = v.reduce((a, x) => a + x.target, 0);
+    const r = v.reduce((a, x) => a + x.r, 0);
+    return `${String(hit)}/${String(n)} reached target, ${r >= 0 ? "+" : ""}${r.toFixed(1)}R`;
+  };
+  const pv = g.previous.verdicts ?? {};
+  const pr = pv["RIGHT"] ?? 0;
+  const pw = pv["WRONG"] ?? 0;
+  const pf = pv["FLAT"] ?? 0;
+  return (
+    `Graded today: verdicts ${String(t.right)} right / ${String(t.wrong)} wrong / ${String(t.flat)} flat; signals ${fams(t.by_family)}` +
+    ` · earlier sessions: verdicts ${String(pr)}/${String(pw)}/${String(pf)}; signals ${fams(g.previous.by_family)}`
+  );
 }
 
 const FAMILY: Record<string, string> = {
@@ -222,6 +269,7 @@ export function BattleLevelsCard({
         Support / resistance battlefield (5-minute) · verdict threshold D ≥{" "}
         {b ? b.threshold.toFixed(0) : "—"}
       </b>
+      <div className="muted lt-grade">{gradeLine(b?.grading)}</div>
       <div className="lt-scroll lt-wide">
         {rows.length === 0 ? (
           <div className="muted">

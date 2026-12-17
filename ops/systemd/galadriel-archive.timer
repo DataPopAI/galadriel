@@ -1,0 +1,11 @@
+# Weekdays 08:56 IST, after the recorder (08:50) and the live view (08:55).
+[Unit]
+Description=Start the Galadriel option-chain archive before the open
+
+[Timer]
+OnCalendar=Mon..Fri 08:56 Asia/Kolkata
+Persistent=false
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
