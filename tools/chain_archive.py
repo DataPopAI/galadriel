@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         print("chain_archive: ENGINE_DSN not set", file=sys.stderr)
         return 2
     rec = recordings_dir()
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn, autocommit=True) as conn:  # each batch commits in its own transaction
         if a.cmd == "follow":
             today = dt.datetime.now(IST).date()
             day_dir = rec / today.isoformat()

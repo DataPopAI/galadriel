@@ -89,10 +89,13 @@ def chain_rows(rec: Record, session_date: dt.date, lot: int) -> list[tuple[Any, 
 
 
 class ChainArchiver:
-    """Buffers rows and writes them in batches; pauses (never deletes) when the database passes ``max_db_bytes``."""
+    """Buffers rows and writes them in batches; pauses (never deletes) when the database passes ``max_db_bytes``.
+    The connection must be in autocommit mode: each batch commits in its own transaction."""
 
     def __init__(self, conn: psycopg.Connection[Any], session_date: dt.date, lot: int,
                  max_db_bytes: int = DEFAULT_MAX_DB_BYTES) -> None:  # fmt: skip
+        if not conn.autocommit:
+            raise ValueError("ChainArchiver needs an autocommit connection (a batch would never commit otherwise)")
         self.conn, self.day, self.lot, self.max_db = conn, session_date, lot, max_db_bytes
         self.buf: list[tuple[Any, ...]] = []
         self.polls = self.rows = 0
