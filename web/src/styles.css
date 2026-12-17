@@ -2794,3 +2794,8 @@ table.health td {
 .touch-card .tg-row:hover {
   background: rgba(148, 163, 184, 0.12);
 }
+
+.lt-table td.lt-off {
+  opacity: 0.6;
+  font-style: italic;
+}

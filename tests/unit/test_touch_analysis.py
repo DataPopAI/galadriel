@@ -63,18 +63,55 @@ def test_forming_touch_is_live_only_and_final_after_close() -> None:
     assert row["flipped"] is False
 
 
-def test_flipped_level_and_option_writers() -> None:
+def _leg(kind: str, ltp: float, oi: float, ltp_ch: float, theta: float = -5.0) -> dict[str, Any]:
+    return {"strike": 25850.0, "type": kind, "symbol": kind, "ltp": ltp, "ltp_ch": ltp_ch, "oi": oi, "oi_change": 1e5,
+            "bid": ltp - 0.5, "ask": ltp + 0.5, "delta": 0.5 if kind == "CE" else -0.5, "gamma": 0.001, "theta": theta,
+            "expiry": None}  # fmt: skip
+
+
+OPEN_NS = int(T0.timestamp() * 1e9)
+
+
+def test_flipped_level_and_option_writers_since_open() -> None:
     ta = TouchAnalyzer()
     flipped = {**SUP, "role": "RESISTANCE", "state": "FLIPPED", "flips": 1}
-    rows = [{"strike": 25850.0, "type": "PE", "symbol": "P", "ltp": 80.0, "ltp_ch": -12.0, "oi": 5e6, "oi_change": 9e5,
-             "bid": 79.5, "ask": 80.5, "delta": -0.45, "gamma": 0.001, "expiry": None},
-            {"strike": 25850.0, "type": "CE", "symbol": "C", "ltp": 120.0, "ltp_ch": 10.0, "oi": 4e6, "oi_change": 1e5,
-             "bid": 119.5, "ask": 120.5, "delta": 0.55, "gamma": 0.001, "expiry": None}]  # fmt: skip
+    # since 09:15: puts lost 12 with OI added (writers winning), calls rose
+    rows = [_leg("PE", 80.0, 5.9e6, -12.0), _leg("CE", 120.0, 4.1e6, 10.0)]
+    base = {"PE": (92.0, 5.0e6), "CE": (110.0, 4.0e6)}
     opts = {"rows": rows, "desk": {"basis": 50.0}}
-    out = ta.update(T0 + dt.timedelta(minutes=30), _session(5, False), [flipped], opts, None, None)
+    base_arg = (OPEN_NS, base)
+    out = ta.update(T0 + dt.timedelta(minutes=30), _session(5, False), [flipped], opts, None, None, None, base_arg)
     row = out["levels"][0]
     assert row["flipped"] is True
     assert row["writers"]["state"] == "PUT_WRITERS_WINNING"
+    assert row["writers"]["since"] == "09:15"
+    assert row["writers"]["strikes"] == [25850.0]
+
+
+def test_writers_ignore_yesterdays_close_and_pure_decay() -> None:
+    """The 17 Dec screenshot: calls below yesterday's close all day (ltp_ch < 0, OI up) while the session rallied.
+    Since 09:15 the calls rose, so call writers are not winning; a put that only decayed is not winning either."""
+    ta = TouchAnalyzer()
+    rows = [_leg("CE", 130.0, 4.4e6, -20.0, theta=-8.0), _leg("PE", 98.0, 5.2e6, 5.0, theta=-8.0)]
+    base = {"CE": (100.0, 4.0e6), "PE": (100.0, 5.0e6)}  # put −2 over 3.75 h ≈ the −2 of decay (θ −8 × 0.25 day)
+    out = ta.update(T0 + dt.timedelta(minutes=94), _session(5, False), [SUP], {"rows": rows, "desk": {"basis": 50.0}},
+                    None, None, None, (OPEN_NS, base))  # fmt: skip
+    w = out["levels"][0]["writers"]
+    assert w["state"] == "NO_WRITER_WINNING"
+    out2 = TouchAnalyzer().update(T0 + dt.timedelta(minutes=30), _session(5, False), [SUP],
+                                  {"rows": rows, "desk": {"basis": 50.0}}, None, None)  # fmt: skip
+    assert out2["levels"][0]["writers"]["state"] == "NO_BASELINE"
+
+
+def test_level_no_longer_drawn_loses_its_rank_label() -> None:
+    ta = TouchAnalyzer()
+    r_old = {**SUP, "id": "P26000", "price": 26000.0, "low": 25997.5, "high": 26002.5, "role": "RESISTANCE",
+             "label": "R3"}  # fmt: skip
+    r_new = {**r_old, "id": "P25960", "price": 25960.0, "low": 25957.5, "high": 25962.5}
+    ta.update(T0 + dt.timedelta(minutes=10), _session(5, False)[:10], [r_old], None, None, None)
+    out = ta.update(T0 + dt.timedelta(minutes=11), _session(5, False)[:11], [r_new], None, None, None)
+    labels = {r["id"]: (r["label"], r["drawn"]) for r in out["levels"]}
+    assert labels == {"P26000": ("R", False), "P25960": ("R3", True)}
 
 
 def test_body_on_level_and_near_candles_count_as_touches() -> None:

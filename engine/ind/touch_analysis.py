@@ -39,9 +39,15 @@ weights renormalised; ``coverage`` says how much of the full weight was availabl
 * futures buildup over the candle (0.05) — futures price change and OI change → the same classes (when the futures
   OI is available).
 
-Writers at each level (all the time, not only at touches): at the level's strikes, a writer side is WINNING when its
-OI is being added today (oi_change > 0) while its premium is below yesterday's close (ltp_ch < 0). The score is the
-added OI of the winning side(s), compared. Greeks shown: gamma × OI (pin / magnet) and delta-weighted OI change.
+Writers at each level (all the time, not only at touches), measured SINCE 09:15 (owner 2026-12-17 11:48; it was
+against yesterday's close, which read "call writers winning" all day on a session that rallied from a gap-down open):
+the baseline is the first trade-expiry chain recorded at or after 09:15 IST. At the level's strike (the one nearest the
+level's spot equivalent; both neighbours when the level sits between strikes), a writer side is WINNING when OI was
+added since 09:15 (ΔOI > 0) AND its premium fell more than time decay alone explains: Δpremium − θ·f < −max(0.5,
+1% of the 09:15 premium), with θ the feed's per-day theta and f the elapsed share of the session (minutes since 09:15 /
+375). A call falling while the market rose, or a put falling while it fell, passes; a premium that only decayed does
+not. The score is the ΔOI of the winning side(s), compared. Before the baseline exists the state is NO_BASELINE.
+Greeks shown: gamma × OI (pin / magnet) and delta-weighted OI change since 09:15.
 
 Verdict: S = Σ wᵢsᵢ / Σ wᵢ. BUYERS if S > 0, SELLERS if S < 0. If |S| < 0.05 the candle's own close against open
 breaks the tie (marked marginal). Score = round(100·|S|).
@@ -55,6 +61,7 @@ probability for the next touch. The probability is the Beta(1, 1) posterior mean
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 import statistics
 from collections.abc import Mapping, Sequence
@@ -147,42 +154,64 @@ class TouchAnalyzer:
         self.chain_at: dict[int, dict[str, tuple[float, float]]] = {}  # 5m start → {symbol: (ltp, oi)} at its start
         self.fut_at: dict[int, tuple[float, float]] = {}  # 5m start → (futures close, futures OI) at its start
         self.ob_samples: dict[int, list[float]] = {}  # 5m start → level-5 imbalance samples while it formed
+        self.open_chain: dict[str, tuple[float, float]] = {}  # symbol → (ltp, oi) in the first chain at/after 09:15
+        self.open_at: str | None = None  # that chain's time (HH:MM IST)
+        self.open_frac = 0.0  # elapsed share of the session since that chain (for the expected time decay)
 
     # -- the writers at a level (continuous) -----------------------------------------------------------------------
     @staticmethod
     def _strikes(level: float, basis: float, rows: Sequence[Mapping[str, Any]]) -> list[float]:
+        """The strike at the level: the nearest to its spot equivalent, plus the other neighbour when the level sits
+        between two strikes (more than a quarter of the strike step from the nearest)."""
         spot = level - basis
         ks = sorted({float(r["strike"]) for r in rows if _f(r.get("strike")) is not None},
                     key=lambda k: abs(k - spot))  # fmt: skip
-        return sorted(ks[:2])
+        if not ks:
+            return []
+        grid = sorted(ks)
+        steps = [b - a for a, b in itertools.pairwise(grid) if b > a]
+        step = min(steps) if steps else 50.0
+        return sorted(ks[:2]) if len(ks) > 1 and abs(ks[0] - spot) > step / 4 else [ks[0]]
 
     def _writers(self, level: float, basis: float, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         ks = self._strikes(level, basis, rows)
         legs = [r for r in rows if _f(r.get("strike")) in ks]
+        base, frac = self.open_chain, self.open_frac
         win = {"CE": 0.0, "PE": 0.0}
         gex = dwo = 0.0
         detail = []
         for r in legs:
-            kind = str(r.get("type") or "")
-            oich, ch = _f(r.get("oi_change")), _f(r.get("ltp_ch"))
-            oi, g, d = _f(r.get("oi")) or 0.0, _f(r.get("gamma")), _f(r.get("delta"))
+            kind, sym = str(r.get("type") or ""), str(r.get("symbol"))
+            ltp, oi = _f(r.get("ltp")), _f(r.get("oi")) or 0.0
+            g, d, th = _f(r.get("gamma")), _f(r.get("delta")), _f(r.get("theta"))
             if g is not None:
                 gex += g * oi
-            if d is not None and oich is not None:
-                dwo += d * oich
-            if kind in win and oich is not None and ch is not None and oich > 0 and ch < 0:
-                win[kind] += oich
-            detail.append({"strike": r.get("strike"), "type": kind, "ltp": r.get("ltp"), "ltp_ch": ch, "oi": oi,
-                           "oi_change": oich, "iv": r.get("iv"), "delta": d, "gamma": g,
-                           "theta": r.get("theta")})  # fmt: skip
+            b0 = base.get(sym)
+            dp = doi = decay = resid = None
+            if b0 is not None and ltp is not None:
+                dp, doi = ltp - b0[0], oi - b0[1]
+                decay = th * frac if th is not None and abs(th) <= max(b0[0], 1.0) else 0.0
+                resid = dp - decay
+                if d is not None:
+                    dwo += d * doi
+                if kind in win and doi > 0 and resid < -max(0.5, 0.01 * b0[0]):
+                    win[kind] += doi
+            detail.append({"strike": r.get("strike"), "type": kind, "ltp": ltp, "oi": oi, "iv": r.get("iv"),
+                           "delta": d, "gamma": g, "theta": th,
+                           "premium_change_since_open": None if dp is None else round(dp, 2),
+                           "oi_change_since_open": doi,
+                           "decay_expected": None if decay is None else round(decay, 2),
+                           "premium_change_ex_decay": None if resid is None else round(resid, 2)})  # fmt: skip
         tot = win["CE"] + win["PE"]
-        if tot <= 0:
+        if not base:
+            side, s = "NO_BASELINE", 0.0
+        elif tot <= 0:
             side, s = "NO_WRITER_WINNING", 0.0
         else:
             s = (win["PE"] - win["CE"]) / tot
             side = "PUT_WRITERS_WINNING" if s > 0.15 else "CALL_WRITERS_WINNING" if s < -0.15 else "BOTH_WRITING"
-        return {"strikes": ks, "state": side, "lean": round(s, 3), "put_oi_added_winning": win["PE"],
-                "call_oi_added_winning": win["CE"], "gamma_oi": round(gex, 2),
+        return {"strikes": ks, "state": side, "lean": round(s, 3), "since": self.open_at,
+                "put_oi_added_winning": win["PE"], "call_oi_added_winning": win["CE"], "gamma_oi": round(gex, 2),
                 "delta_weighted_oi_change": round(dwo, 1), "legs": detail}  # fmt: skip
 
     # -- one touch --------------------------------------------------------------------------------------------------
@@ -347,12 +376,20 @@ class TouchAnalyzer:
     def update(  # noqa: PLR0917
         self, now: dt.datetime, bars: Sequence[Mapping[str, Any]], zones: Sequence[Mapping[str, Any]],
                options: Mapping[str, Any] | None, ob: Mapping[str, Any] | None, profile: Mapping[str, Any] | None,
-               fut_oi: tuple[float, float] | None = None) -> dict[str, Any]:  # fmt: skip
+               fut_oi: tuple[float, float] | None = None,
+               open_chain: tuple[int, Mapping[str, tuple[float, float]]] | None = None) -> dict[str, Any]:  # fmt: skip
         """bars: today's 1-minute bars as the chart draws them (forming last); zones: the level map's drawn levels;
-        fut_oi: (futures last price, futures OI) now."""
+        fut_oi: (futures last price, futures OI) now; open_chain: (ns, {symbol: (ltp, oi)}) of the first trade-expiry
+        chain recorded at or after 09:15 IST (the writers' baseline)."""
         if self.day != now.date():
             self.__init__()  # type: ignore[misc]
             self.day = now.date()
+        if open_chain is not None and open_chain[1]:
+            t0 = dt.datetime.fromtimestamp(open_chain[0] / 1e9, tz=IST)
+            self.open_chain, self.open_at = dict(open_chain[1]), t0.strftime("%H:%M")
+            nowi = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+            self.open_frac = max(0.0, min(1.0, (nowi - t0).total_seconds() / 60.0 / 375.0))
+        drawn = {str(z["id"]) for z in zones if z.get("id") is not None}
         b5 = bars_5m(bars)
         for z in zones:
             if z.get("id") is not None:
@@ -404,7 +441,7 @@ class TouchAnalyzer:
             t["candle"]["volume_vs_previous_touch"] = None if not pv else (
                 "MORE" if float(t["candle"]["volume"]) > pv else "LESS")  # fmt: skip
         price = _f(bars[-1].get("c")) if bars else None
-        table = self._table(touches, live, bars, rows, basis, price)
+        table = self._table(touches, live, bars, rows, basis, price, drawn)
         cur = next((r for r in table if r["current"]), None)
         return {"timeframe": "5m", "touches": touches[-80:], "live": live, "levels": table,
                 "current_level": None if cur is None else cur["id"],
@@ -413,7 +450,9 @@ class TouchAnalyzer:
     def _table(  # noqa: PLR0917
         self, touches: Sequence[Mapping[str, Any]], live: Sequence[Mapping[str, Any]],
                bars: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], basis: float,
-               price: float | None) -> list[dict[str, Any]]:  # fmt: skip
+               price: float | None, drawn: set[str] | None = None) -> list[dict[str, Any]]:  # fmt: skip
+        """drawn: the ids the level map draws now. Its S1–S3 / R1–R3 labels are ranks of the drawn levels at this
+        moment, so a level seen earlier but no longer drawn keeps no rank (it read as a second "R3")."""
         out: list[dict[str, Any]] = []
         for lid, lv in self.levels.items():
             mine = [t for t in touches if str(t["level_id"]) == lid]
@@ -430,9 +469,11 @@ class TouchAnalyzer:
                 dsum = sum(_f(x.get("delta")) or 0.0 for x in bars
                            if (tt := _ist(x.get("t"))) is not None and t0 is not None and tt >= t0)  # fmt: skip
             lo, hi = float(lv["low"]), float(lv["high"])
+            on_map = drawn is None or lid in drawn
+            label = (lv.get("label") or lv.get("id")) if on_map else ("S" if lv.get("role") == "SUPPORT" else "R")
             current = price is not None and lo - 3 <= price <= hi + 3
             out.append({
-                "id": lid, "label": lv.get("label") or lv.get("id"), "price": lv.get("price"), "low": lo, "high": hi,
+                "id": lid, "label": label, "drawn": on_map, "price": lv.get("price"), "low": lo, "high": hi,
                 "role": lv.get("role"), "state": lv.get("state"), "flips": int(lv.get("flips") or 0),
                 "flipped": int(lv.get("flips") or 0) > 0 or lv.get("state") == "FLIPPED",
                 "touches": len(mine), "buyers_won": b_w, "sellers_won": s_w, "dominant": dom,
@@ -440,6 +481,7 @@ class TouchAnalyzer:
                 "last_winner": mine[-1]["winner"] if mine else None,
                 "last_rejected": bool(mine[-1]["rejected"]) if mine else None,
                 "delta_since_first_touch": None if dsum is None else round(dsum),
+                "first_touch": None if first is None or (t0f := _ist(first)) is None else t0f.strftime("%H:%M"),
                 "hold_probability": round((holds + 1) / (len(mine) + 2), 2),
                 "live": None if lvl_live is None else {k: lvl_live[k] for k in ("winner", "score", "outcome")},
                 "writers": None if not rows else {

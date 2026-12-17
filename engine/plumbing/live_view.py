@@ -232,6 +232,9 @@ class LiveView:
         self.sd_at: dict[int, float | None] = {}  # bar_ts → its σ (Indicators §4.3 bands)
         self.chain: dict[str, Any] | None = None
         self.chains: dict[str, dict[str, Any]] = {}  # expiry ISO date → newest chain record of that expiry
+        # the first trade-expiry chain at/after 09:15 IST: (ns, {symbol: (ltp, oi)}), the touch writers' baseline
+        # (owner 2026-12-17 11:48); taken from the recorded stream, so a restart mid-session rebuilds the same one
+        self.chain_open: tuple[int, dict[str, tuple[float, float]]] | None = None
         self.epoch_n: dict[str, int] = {}
         self.ev_prev: dict[str, Any] = {}  # last published state per terminal event key (state changes only)
         self.sr: list[dict[str, Any]] = []
@@ -573,6 +576,10 @@ class LiveView:
                     )
                 ):
                     self.chain = {"ns": rec.local_ns, **obj}
+                    t_ist = dt.datetime.fromtimestamp(rec.local_ns / 1e9, tz=IST)
+                    if self.chain_open is None and (t_ist.hour, t_ist.minute) >= (9, 15):
+                        self.chain_open = (rec.local_ns, {g.symbol: (float(g.ltp), float(g.oi)) for g in ch.legs
+                                                          if g.symbol and g.ltp is not None and g.oi is not None})
         elif stream == "tbt" and rec.kind is Kind.RAW:
             self.fresh_ns["tbt"] = max(self.fresh_ns["tbt"], rec.local_ns)
             _err, updates = decode_depth(rec.payload)
@@ -1054,7 +1061,8 @@ class LiveView:
             fut_oi = None
             if self.xoi and last is not None:
                 fut_oi = (float(last), float(self.xoi[max(self.xoi)]))
-            touches = self.touch.update(now, bars, self.sr_zones, options, self.last_ob, today, fut_oi)
+            touches = self.touch.update(now, bars, self.sr_zones, options, self.last_ob, today, fut_oi,
+                                         self.chain_open)
         except Exception:
             log.exception("touch analysis failed")
         for z in self.sr:

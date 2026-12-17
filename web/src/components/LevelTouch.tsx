@@ -77,10 +77,12 @@ export interface Writers {
   readonly call_oi_added_winning: number;
   readonly gamma_oi: number;
   readonly delta_weighted_oi_change: number;
+  readonly since?: string | null;
 }
 export interface LevelRow {
   readonly id: string;
   readonly label: string;
+  readonly drawn?: boolean;
   readonly price: number;
   readonly low: number;
   readonly high: number;
@@ -96,6 +98,7 @@ export interface LevelRow {
   readonly last_winner: string | null;
   readonly last_rejected: boolean | null;
   readonly delta_since_first_touch: number | null;
+  readonly first_touch?: string | null;
   readonly hold_probability: number;
   readonly live: { winner: string; score: number; outcome: string } | null;
   readonly writers: Writers | null;
@@ -161,6 +164,7 @@ export function writersText(w: Writers | null | undefined): string {
   if (w.state === "PUT_WRITERS_WINNING") return "Put writers winning";
   if (w.state === "CALL_WRITERS_WINNING") return "Call writers winning";
   if (w.state === "BOTH_WRITING") return "Both writing";
+  if (w.state === "NO_BASELINE") return "Waiting for 09:15 chain";
   return "No writer winning";
 }
 
@@ -253,7 +257,7 @@ export function TouchCard({
             <td>
               {writersText(t.options.writers)}
               {t.options.writers
-                ? ` · strikes ${t.options.writers.strikes.join(", ")} · γ×OI ${big(t.options.writers.gamma_oi)} · Δ-weighted OI chg ${big(t.options.writers.delta_weighted_oi_change)}`
+                ? ` since ${t.options.writers.since ?? "09:15"} · strikes ${t.options.writers.strikes.join(", ")} · γ×OI ${big(t.options.writers.gamma_oi)} · Δ-weighted OI chg ${big(t.options.writers.delta_weighted_oi_change)}`
                 : ""}
             </td>
           </tr>
@@ -340,7 +344,9 @@ export function LevelsCard({
                 <th>Score</th>
                 <th>Rejection</th>
                 <th>Δ since 1st touch</th>
-                <th>Writers</th>
+                <th title="At the level's strike since the first chain after 09:15: OI added while the premium fell more than time decay explains">
+                  Writers (since 09:15)
+                </th>
                 <th>Hold p</th>
                 <th>Now</th>
               </tr>
@@ -352,7 +358,14 @@ export function LevelsCard({
                   className={`${r.current ? "cur" : ""} ${r.flipped ? "flip" : r.role === "SUPPORT" ? "sup" : "res"}`}
                   title={`${r.id} · ${r.low.toFixed(1)}–${r.high.toFixed(1)} · ${r.state ?? ""}${r.flipped ? ` · flipped ${String(r.flips)}×` : ""}`}
                 >
-                  <td>
+                  <td
+                    className={r.drawn === false ? "lt-off" : ""}
+                    title={
+                      r.drawn === false
+                        ? "Not among the 3 levels per side drawn now; S1–S3 / R1–R3 rank only the drawn levels"
+                        : undefined
+                    }
+                  >
                     {r.label} {r.price.toFixed(0)}
                   </td>
                   <td>
@@ -395,7 +408,7 @@ export function LevelsCard({
                   >
                     {r.delta_since_first_touch === null
                       ? "—"
-                      : `${r.delta_since_first_touch > 0 ? "+" : ""}${big(r.delta_since_first_touch)}`}
+                      : `${r.delta_since_first_touch > 0 ? "+" : ""}${big(r.delta_since_first_touch)}${r.first_touch ? ` since ${r.first_touch}` : ""}`}
                   </td>
                   <td>{writersText(r.writers)}</td>
                   <td>{`${String(Math.round(r.hold_probability * 100))}%`}</td>
