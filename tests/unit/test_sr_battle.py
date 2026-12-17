@@ -12,7 +12,7 @@ from engine.ind.touch_analysis import TouchAnalyzer
 from tests.unit.sr_battle_fixtures import RES, SUP, T0, background, candle
 
 S2 = {**SUP, "id": "S-25930", "price": 25930.0, "low": 25927.5, "high": 25932.5}
-R2 = {**RES, "id": "R-26050", "price": 26050.0, "low": 26047.5, "high": 26052.5}
+R2 = {**RES, "id": "R-26050", "price": 26050.0, "low": 26047.5, "high": 26052.5, "score": 8.0}  # a valid target
 
 
 def _run(bars: list[dict[str, Any]], levels: list[dict[str, Any]], minutes: int, sb: SrBattle | None = None,

@@ -57,7 +57,8 @@ is checked once; gates, all of which must pass:
 agree, no single group dominant) · 4 consistency (against the cumulative dominance only with D ≥ threshold + 10) ·
 5 context (countertrend to 5-minute structure and VWAP needs D ≥ threshold + 10 and level quality ≥ 60) · 6 data
 (delta and ATR known; the touch decided live, not in a catch-up after a restart) · 7 risk / reward (entry = the close;
-invalidation 0.25 ATR5 beyond the band and the candle's extreme; target = the nearest opposing level ≥ 0.5 ATR5 away;
+invalidation 0.25 ATR5 beyond the band and the candle's extreme; target = the nearest VALID (quality ≥ 40) opposing
+level ≥ 0.5 ATR5 away;
 reward / risk ≥ 1.5; the favourable option's modeled gain at target ≥ 2 × its round-trip cost, existing cost model)
 · 8 deduplication (one signal per setup; none while one is active at the level in the same direction) · 9 risk
 controls: a signal is display-only and is never routed to the Risk Desk or Execution (paper trading is stopped).
@@ -227,6 +228,8 @@ class SrBattle:
         events = {lid: self._breaks(lv, closed) for lid, lv in lv_by.items()}
         prof = profile or {}
         quality = {lid: self._level_quality(lv, list(lv_by.values()), prof, naked or []) for lid, lv in lv_by.items()}
+        # a target is the next VALID opposing level: a weak level (quality below the gate) is not an obstacle
+        targets = [lv for lid, lv in lv_by.items() if float(quality[lid]["score"]) >= QUALITY_MIN]
         # finalise new touches in time order (verdict, dominance, setups)
         fin = sorted(finals, key=lambda x: (int(x["start"]), float(x["level"])))
         scale = self._delta_scale(closed)
@@ -263,7 +266,7 @@ class SrBattle:
             prior = [x for x in by_level.get(lid, []) if int(x["start"]) < int(rec["start"])]
             rec["decision"] = self._decide(rec, lv_by.get(lid) or {}, prior, events.get(lid) or [], quality.get(lid),
                                            closed, rec.get("atr5") or a, float(rec.get("threshold") or thr),
-                                           rec.get("context") or ctx, list(lv_by.values()), rows)  # fmt: skip
+                                           rec.get("context") or ctx, targets, rows)  # fmt: skip
             self.dirty = True
         self._lifecycle(closed, bars)
         # forming candle: the provisional reading and any setup waiting for the close
@@ -274,7 +277,7 @@ class SrBattle:
             r["verdict"] = self._verdict(r, thr)
             lid = str(r["level_id"])
             dec = self._decide(r, lv_by.get(lid) or {}, by_level.get(lid, []), events.get(lid) or [],
-                               quality.get(lid), closed, a, thr, ctx, list(lv_by.values()), rows,
+                               quality.get(lid), closed, a, thr, ctx, targets, rows,
                                provisional=True)  # fmt: skip
             r["decision"] = dec
             live_out.append(r)
