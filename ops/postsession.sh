@@ -14,6 +14,9 @@ if [[ -f "$REC/$today/manifest.json" ]]; then
 else
   echo "postsession: no finished recording for $today (holiday or recorder down); archive skipped"
 fi
+# every trading day: the daily closes and the risk-free rate (it stopped at 11 Dec: only the one-time backfill wrote
+# it; owner 2026-12-18 01:32). Before the IV row below, which reads the latest rate.
+.venv/bin/python tools/rfr_daily.py || rc=1
 # every recorded day: any option-chain poll the archive did not store, today's IV history row (ATM and ATM ±5 from the
 # 15:29 chain), and the S/R battle record (owner 2026-12-18 01:01; tools/chain_archive.py; idempotent)
 if [[ -f "$REC/$today/chain.galrec" ]]; then
