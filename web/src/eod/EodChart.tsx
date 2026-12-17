@@ -1,3 +1,4 @@
+import { srHoverText } from "../components/SrCommentary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TouchGroupCard,
@@ -1558,7 +1559,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         ? ` +${String(z.sources.length - 3)} more`
                         : ""}
                     </text>
-                    <title>{`${res ? "Resistance" : "Support"} ${z.low.toFixed(0)}–${z.high.toFixed(0)}${z.area_low !== undefined && (z.area_low < z.low || (z.area_high ?? z.high) > z.high) ? ` (area ${z.area_low.toFixed(0)}–${(z.area_high ?? z.high).toFixed(0)})` : ""} · score ${z.score.toFixed(1)}${z.state ? ` · ${z.state}, ${String(z.tests ?? 0)} tests, ${String(z.holds ?? 0)} held${z.created ? `, since ${z.created}` : ""}` : ""} · ${z.sources.join(", ")}${z.events && z.events.length > 0 ? ` · ${z.events.join("; ")}` : ""}`}</title>
+                    <title>{srHoverText(z)}</title>
                   </g>
                 );
               })}

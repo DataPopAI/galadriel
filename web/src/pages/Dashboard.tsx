@@ -1,11 +1,7 @@
 import { OptionsPanel } from "../components/OptionsPanel";
 import type { DeskHealth, Frame } from "../types";
 import { AgentNetwork } from "../components/AgentNetwork";
-import {
-  PositionCard,
-  TradingSystemPanel,
-  useAgents,
-} from "../components/TradingSystem";
+import { TradingSystemPanel, useAgents } from "../components/TradingSystem";
 import { useEffect, useRef, useState } from "react";
 import { EodLadder } from "../eod/EodLadder";
 import { EodChart } from "../eod/EodChart";
@@ -13,6 +9,7 @@ import { OrderbookLadder } from "../eod/OrderbookLadder";
 import { num, type Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
 import { FavourableCard, LevelsCard } from "../components/LevelTouch";
+import { SrCommentary } from "../components/SrCommentary";
 
 /**
  * UI_SPEC §1: legend + stats strip, footprint chart, position card, ladder strip, terminal and the agent
@@ -254,9 +251,9 @@ export function Dashboard({
                 </div>
               ))}
             </div>
-          ) : (
-            <PositionCard ag={agents.ag} />
-          )}
+          ) : null}
+          {/* owner 2026-12-17 13:12: the position card's box shows the S/R levels commentary */}
+          <SrCommentary eod={eod} />
           <div className="card ladder">
             <DeskFail frame={frame} desk="orderbook" />
             {eod?.orderbook ? (

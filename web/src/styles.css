@@ -2799,3 +2799,29 @@ table.health td {
   opacity: 0.6;
   font-style: italic;
 }
+
+/* S/R levels commentary in the position card's box (owner 2026-12-17 13:12) */
+.sr-comm ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sr-comm li {
+  padding: 4px 0 4px 8px;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sr-comm li.res {
+  border-left-color: #f472b6;
+}
+.sr-comm li.sup {
+  border-left-color: #34d399;
+}
+.sr-comm li.flip {
+  border-left-color: #facc15;
+}
+.sr-comm li.cur {
+  background: rgba(250, 204, 21, 0.08);
+}
