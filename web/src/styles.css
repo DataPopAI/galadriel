@@ -2778,3 +2778,19 @@ table.health td {
     max-height: 260px;
   }
 }
+.touch-card .tb-back {
+  display: block;
+  margin: 0 0 4px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: #93c5fd;
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.touch-card .tg-row {
+  cursor: pointer;
+}
+.touch-card .tg-row:hover {
+  background: rgba(148, 163, 184, 0.12);
+}

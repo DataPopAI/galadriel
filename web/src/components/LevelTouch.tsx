@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 /** Who won each 5-minute touch of a support / resistance level (engine/ind/touch_analysis.py, owner 2026-12-17).
  * Display only. Bubbles are drawn for closed candles; the forming candle's live verdict is shown in the levels card. */
 
@@ -166,9 +168,12 @@ export function writersText(w: Writers | null | undefined): string {
 export function TouchCard({
   t,
   onClose,
+  onBack,
 }: {
   t: Touch;
   onClose: () => void;
+  /** Back to the group's list (a bubble that stands for several touches). */
+  onBack?: (() => void) | undefined;
 }): React.JSX.Element {
   const buy = t.winner === "BUYERS";
   const c = t.candle;
@@ -187,6 +192,11 @@ export function TouchCard({
       >
         ×
       </button>
+      {onBack ? (
+        <button type="button" className="tb-back" onClick={onBack}>
+          ‹ all touches in this bubble
+        </button>
+      ) : null}
       <b>
         ♛ {buy ? "Buyers" : "Sellers"} won · score {String(t.score)}
         {t.marginal ? " (marginal)" : ""}
@@ -477,6 +487,158 @@ export function FavourableCard({
             <div className="muted">{f.note ?? ""}</div>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** One bubble: the touches of one level in one cluster that the same side won (owner 2026-12-17 09:01). */
+export interface TouchGroup {
+  readonly key: string;
+  readonly level_id: string;
+  readonly winner: "BUYERS" | "SELLERS";
+  /** Oldest first. */
+  readonly touches: readonly Touch[];
+  /** Every touch of the cluster (both sides), for the popover's context. */
+  readonly cluster: readonly Touch[];
+}
+
+/** A CLUSTER is a run of 5-minute touches of the same level with at most one candle between them (≤ 10 minutes
+ * from one touch's candle to the next). Inside a cluster the touches each side won form ONE bubble per side: ten
+ * touches with eight won by sellers and two by buyers show one "Sellers ×8" and one "Buyers ×2" bubble. */
+export const CLUSTER_GAP_MIN = 10;
+
+export function groupTouches(touches: readonly Touch[]): TouchGroup[] {
+  const byLevel = new Map<string, Touch[]>();
+  for (const t of touches) {
+    const a = byLevel.get(t.level_id) ?? [];
+    a.push(t);
+    byLevel.set(t.level_id, a);
+  }
+  const out: TouchGroup[] = [];
+  for (const [lid, list] of byLevel) {
+    const sorted = [...list].sort((a, b) => a.start - b.start);
+    let cluster: Touch[] = [];
+    const flush = (): void => {
+      if (cluster.length === 0) return;
+      for (const w of ["BUYERS", "SELLERS"] as const) {
+        const mine = cluster.filter((t) => t.winner === w);
+        if (mine.length > 0)
+          out.push({
+            key: `${lid}@${String(cluster[0]?.start ?? 0)}:${w}`,
+            level_id: lid,
+            winner: w,
+            touches: mine,
+            cluster: [...cluster],
+          });
+      }
+      cluster = [];
+    };
+    for (const t of sorted) {
+      const last = cluster.at(-1);
+      if (last && t.start - last.start > CLUSTER_GAP_MIN) flush();
+      cluster.push(t);
+    }
+    flush();
+  }
+  return out;
+}
+
+/** The popover of a bubble that stands for several touches: the list, and any touch's full analysis. */
+export function TouchGroupCard({
+  g,
+  onClose,
+}: {
+  g: TouchGroup;
+  onClose: () => void;
+}): React.JSX.Element {
+  const [sel, setSel] = useState<Touch | null>(
+    g.touches.length === 1 ? (g.touches[0] ?? null) : null,
+  );
+  if (sel)
+    return (
+      <TouchCard
+        t={sel}
+        onClose={onClose}
+        onBack={
+          g.touches.length > 1
+            ? () => {
+                setSel(null);
+              }
+            : undefined
+        }
+      />
+    );
+  const buy = g.winner === "BUYERS";
+  const first = g.touches[0];
+  const last = g.touches.at(-1);
+  const avg = Math.round(
+    g.touches.reduce((a, t) => a + t.score, 0) / Math.max(1, g.touches.length),
+  );
+  const other = g.cluster.length - g.touches.length;
+  return (
+    <div
+      className={`sig-card touch-card ${buy ? "ce" : "pe"}`}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+      }}
+    >
+      <button
+        type="button"
+        className="close"
+        onClick={onClose}
+        aria-label="Close"
+      >
+        ×
+      </button>
+      <b>
+        ♛ {buy ? "Buyers" : "Sellers"} won {String(g.touches.length)} of{" "}
+        {String(g.cluster.length)} touches · mean score {String(avg)}
+      </b>
+      <div className="muted">
+        {first ? `${first.role.toLowerCase()} ${first.level.toFixed(1)}` : ""} ·{" "}
+        {first?.t.slice(11, 16)}–{last?.t.slice(11, 16)} IST 5-minute candles
+        {other > 0
+          ? ` · ${String(other)} touch${other > 1 ? "es" : ""} in this cluster won by ${buy ? "sellers" : "buyers"} (their own bubble)`
+          : ""}
+      </div>
+      <table className="lt-table tg-list">
+        <thead>
+          <tr>
+            <th>Candle</th>
+            <th>Type</th>
+            <th>Outcome</th>
+            <th>Δ</th>
+            <th>Vol vs prev</th>
+            <th>Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          {g.touches.map((t) => (
+            <tr
+              key={t.start}
+              className="tg-row"
+              onClick={() => {
+                setSel(t);
+              }}
+            >
+              <td>{t.t.slice(11, 16)}</td>
+              <td>{words(t.touch_type)}</td>
+              <td>
+                {words(t.outcome)}
+                {t.rejected ? " · rejection" : ""}
+              </td>
+              <td className={(t.candle.delta ?? 0) >= 0 ? "up" : "down"}>
+                {big(t.candle.delta)}
+              </td>
+              <td>{words(t.candle.volume_vs_previous_touch)}</td>
+              <td>{String(t.score)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="muted">
+        Click a row for that candle&apos;s full analysis.
       </div>
     </div>
   );

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TouchCard, type Touch } from "../components/LevelTouch";
+import {
+  TouchGroupCard,
+  groupTouches,
+  type TouchGroup,
+} from "../components/LevelTouch";
 import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
@@ -496,7 +500,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [sigOn, setSigOn] = useState(true);
   const [picked, setPicked] = useState<Signal | null>(null);
   // the touch bubble whose popover is open (owner 2026-12-17: any click on the chart closes it)
-  const [touchPicked, setTouchPicked] = useState<Touch | null>(null);
+  const [touchPicked, setTouchPicked] = useState<TouchGroup | null>(null);
+  const touchGroups = useMemo(
+    () => groupTouches(eod.touches?.touches ?? []),
+    [eod.touches],
+  );
   const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
@@ -1557,37 +1565,85 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               {/* who won each closed 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17):
                   drawn on the 5-minute chart only, and only once the touching candle has closed */}
               {tf === 5
-                ? (eod.touches?.touches ?? []).map((t) => {
-                    const i = barAt(t.t);
-                    if (i === undefined || i < i0 || i >= i1) return null;
-                    const buy = t.winner === "BUYERS";
-                    const below = t.approach === "FROM_ABOVE";
-                    const label = `♛ ${buy ? "Buyers" : "Sellers"}`;
-                    const wB = 12 + label.length * 6.4;
-                    const yTop = below ? y(t.candle.l) + 6 : y(t.candle.h) - 24;
-                    return (
-                      <g
-                        key={`tb${t.level_id}@${String(t.start)}`}
-                        className={`touch-bub ${buy ? "buy" : "sell"}`}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          setTouchPicked(t);
-                        }}
-                      >
-                        <rect
-                          x={x(i) - wB / 2}
-                          y={yTop}
-                          width={wB}
-                          height={18}
-                          rx={3}
-                        />
-                        <text x={x(i)} y={yTop + 13} textAnchor="middle">
-                          {label}
-                        </text>
-                        <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · ${(t.touch_type ?? "").replaceAll("_", " ").toLowerCase()} · score ${String(t.score)} — click for details`}</title>
-                      </g>
-                    );
-                  })
+                ? (() => {
+                    // one bubble per side per cluster (owner 2026-12-17 09:01), anchored at that side's latest
+                    // touch; bubbles that would overlap are stacked away from the candles, never drawn on top
+                    const placed: {
+                      x0: number;
+                      x1: number;
+                      y0: number;
+                      y1: number;
+                    }[] = [];
+                    const H_B = 18;
+                    const items = touchGroups
+                      .map((g) => {
+                        const t = g.touches.at(-1);
+                        if (!t) return null;
+                        const i = barAt(t.t);
+                        if (i === undefined || i < i0 || i >= i1) return null;
+                        return { g, t, i };
+                      })
+                      .filter(
+                        (
+                          v,
+                        ): v is {
+                          g: TouchGroup;
+                          t: (typeof touchGroups)[number]["touches"][number];
+                          i: number;
+                        } => v !== null,
+                      )
+                      .sort((a, b) => a.i - b.i);
+                    return items.map(({ g, t, i }) => {
+                      const buy = g.winner === "BUYERS";
+                      const below = t.approach === "FROM_ABOVE";
+                      const n = g.touches.length;
+                      const label = `♛ ${buy ? "Buyers" : "Sellers"}${n > 1 ? ` ×${String(n)}` : ""}`;
+                      const wB = 12 + label.length * 6.4;
+                      const lowest = Math.min(
+                        ...g.touches.map((u) => u.candle.l),
+                      );
+                      const highest = Math.max(
+                        ...g.touches.map((u) => u.candle.h),
+                      );
+                      let yTop = below ? y(lowest) + 6 : y(highest) - 6 - H_B;
+                      const x0 = x(i) - wB / 2;
+                      const x1 = x0 + wB;
+                      for (let k = 0; k < 12; k += 1) {
+                        const hit = placed.some(
+                          (p) =>
+                            x0 < p.x1 + 2 &&
+                            x1 > p.x0 - 2 &&
+                            yTop < p.y1 + 2 &&
+                            yTop + H_B > p.y0 - 2,
+                        );
+                        if (!hit) break;
+                        yTop += below ? H_B + 3 : -(H_B + 3);
+                      }
+                      placed.push({ x0, x1, y0: yTop, y1: yTop + H_B });
+                      return (
+                        <g
+                          key={`tb${g.key}`}
+                          className={`touch-bub ${buy ? "buy" : "sell"}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setTouchPicked(g);
+                          }}
+                        >
+                          <rect
+                            x={x0}
+                            y={yTop}
+                            width={wB}
+                            height={H_B}
+                            rx={3}
+                          />
+                          <text x={x(i)} y={yTop + 13} textAnchor="middle">
+                            {label}
+                          </text>
+                          <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · ${String(n)} of ${String(g.cluster.length)} touches in this cluster — click for details`}</title>
+                        </g>
+                      );
+                    });
+                  })()
                 : null}
               {seps.map((sp) => (
                 <g key={`sep${sp.day}`} className="sess-sep">
@@ -2194,8 +2250,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             </g>
           </svg>
           {touchPicked ? (
-            <TouchCard
-              t={touchPicked}
+            <TouchGroupCard
+              key={touchPicked.key}
+              g={touchPicked}
               onClose={() => {
                 setTouchPicked(null);
               }}
