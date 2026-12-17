@@ -19,6 +19,9 @@ export interface Touch {
   readonly rejected: boolean;
   readonly winner: "BUYERS" | "SELLERS";
   readonly marginal: boolean;
+  /** Price action, order flow and positioning point opposite ways (owner 2026-12-17 13:29). */
+  readonly contested?: boolean;
+  readonly groups?: Readonly<Record<string, number | null>>;
   readonly score: number;
   readonly S: number;
   readonly coverage: number;
@@ -104,6 +107,16 @@ export interface LevelRow {
   readonly writers: Writers | null;
   readonly current: boolean;
   readonly dist: number | null;
+  /** Will it hold the next test (owner 2026-12-17 13:29): research priors, graded live. */
+  readonly strength?: Strength;
+}
+export interface Strength {
+  readonly label: "STRONG" | "WEAK" | "NEUTRAL";
+  readonly p_hold: number;
+  readonly score: number;
+  readonly coverage: number;
+  readonly factors: Readonly<Record<string, number>>;
+  readonly reasons: readonly string[];
 }
 export interface FavRow {
   readonly strike: number;
@@ -127,6 +140,7 @@ export interface Touches {
   readonly live: readonly Touch[];
   readonly levels: readonly LevelRow[];
   readonly current_level: string | null;
+  readonly strength_record?: { graded: number; right: number };
   readonly favourable: {
     level: string;
     label?: string;
@@ -204,7 +218,20 @@ export function TouchCard({
       <b>
         ♛ {buy ? "Buyers" : "Sellers"} won · score {String(t.score)}
         {t.marginal ? " (marginal)" : ""}
+        {t.contested ? " · contested" : ""}
       </b>
+      {t.groups ? (
+        <div className="muted">
+          {Object.entries(t.groups)
+            .filter(([, v]) => v !== null)
+            .map(
+              ([g, v]) =>
+                `${g.replace("_", " ")} ${(v ?? 0) > 0 ? "+" : ""}${(v ?? 0).toFixed(2)}`,
+            )
+            .join(" · ")}{" "}
+          (+ buyers, − sellers)
+        </div>
+      ) : null}
       <div className="muted">
         {t.t.slice(11, 16)} IST 5-minute candle · {t.role.toLowerCase()}{" "}
         {t.level.toFixed(1)} ({t.band[0].toFixed(1)}–{t.band[1].toFixed(1)}) ·{" "}

@@ -125,3 +125,59 @@ def test_body_on_level_and_near_candles_count_as_touches() -> None:
     types = {t["t"][11:16]: t["touch_type"] for t in out["touches"]}
     assert types["09:35"] == "BODY_ON_LEVEL"
     assert types["09:40"] == "NEAR"
+
+
+def _rally_then(touch: list[tuple[float, float, float, float, float]]) -> list[dict[str, Any]]:
+    """Twelve 5-minute candles of a strong rally (big positive deltas), then the given 1-minute bars."""
+    bars = []
+    for i in range(60):
+        p = 25600 + i * 2
+        bars.append(_bar(i, p, p + 3, p - 1, p + 2, 2500.0 if i % 5 else -300.0))
+    for k, (o, h, lo, c, d) in enumerate(touch):
+        bars.append(_bar(60 + k, o, h, lo, c, d))
+    bars.append(_bar(60 + len(touch), touch[-1][3], touch[-1][3] + 1, touch[-1][3] - 1, touch[-1][3], 0.0,
+                     forming=True))  # fmt: skip
+    return bars
+
+
+def test_close_at_low_inside_band_with_selling_is_not_a_buyer_win() -> None:
+    """17 Dec 13:00: into a support from above, closed at its low inside the band below the level price, selling
+    delta (on a rallying day) and selling at the bid in the band → TESTING, sellers; no absorption credit."""
+    lv = {**SUP, "id": "P25667", "price": 25667.0, "low": 25657.0, "high": 25677.0}
+    cells = [[25660.0, 900, 150, 0], [25665.0, 700, 120, 0]]
+    touch = [(25708.0, 25709, 25690, 25692, -1500.0), (25692, 25694, 25675, 25678, -1700.0),
+             (25678, 25680, 25664, 25668, -1600.0), (25668, 25670, 25661, 25663, -1500.0),
+             (25663, 25665, 25660, 25660, -1435.0)]  # fmt: skip
+    bars = _rally_then(touch)
+    bars[63]["cells"] = cells
+    out = TouchAnalyzer().update(T0 + dt.timedelta(minutes=66), bars, [lv], None, None, None)
+    t = next(x for x in out["touches"] if x["t"][11:16] == "10:15")
+    assert t["outcome"] == "TESTING"
+    assert t["winner"] == "SELLERS"
+    assert t["footprint"]["absorption"] is False
+    assert t["factors"]["delta"] < -0.4  # scale-only z: a selling candle stays selling on a rallying day
+
+
+def test_strength_weakens_with_retests_and_shrinking_bounces_and_calls_are_graded() -> None:
+    lv = {**SUP, "id": "P25900", "price": 25900.0, "low": 25897.5, "high": 25902.5}
+    bars: list[dict[str, Any]] = []
+    i = 0
+    for up in (40, 30, 20, 12):  # four tests from above, each bounce smaller
+        for _ in range(5):  # a candle that dips into the band and closes just above the level
+            bars.append(_bar(i, 25905, 25906, 25899, 25901, -400.0))
+            i += 1
+        for k in range(10):  # the bounce: up to 25900 + up, back down to 25910 (clear of the band)
+            p = 25910 + (up - 10) * (1 - abs(k - 4.5) / 4.5)
+            bars.append(_bar(i, p, p + 0.5, p - 0.5, p, 100.0))
+            i += 1
+    bars.append(_bar(i, 25903, 25904, 25902, 25903, 0.0, forming=True))
+    ta = TouchAnalyzer()
+    out = ta.update(T0 + dt.timedelta(minutes=i), bars, [lv], None, None, None)
+    st = out["levels"][0]["strength"]
+    assert st["factors"]["bounce"] < 0
+    assert st["factors"]["retests"] < 0
+    assert {"label", "p_hold", "reasons"} <= set(st)
+    # a published STRONG call followed by a break is graded wrong
+    ta.pred["P25900"] = ("STRONG", 0.7)
+    ta._grade("P25900", {"t": "x", "outcome": "BROKE_DOWN"})
+    assert ta.graded[-1]["right"] is False

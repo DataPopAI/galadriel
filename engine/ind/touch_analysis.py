@@ -16,19 +16,23 @@ The touching candle is analysed while it forms; the verdict is FINAL when the ca
 next 5-minute candle has started. Only final touches are drawn as bubbles; the forming one is reported as ``live``.
 
 Factors, + = buyers, each in −1 … +1 (weights are research priors, not measured; a missing input is left out and the
-weights renormalised; ``coverage`` says how much of the full weight was available):
+weights renormalised; ``coverage`` says how much of the full weight was available). Re-weighted 2026-12-17 13:29
+(owner: 13:00–13:20 read "buyers" on selling candles) into three evidence groups, each counted once — price action
+0.30, order flow 0.45, positioning 0.25 — reported per touch as ``groups``; a touch whose groups point opposite ways
+is ``contested``. A near tie (|S| < 0.10) goes to the order flow's side, then to the candle's direction.
 
-* outcome (0.20) — the close against the band. From above (a support test): close ≥ band low = held (+1), close below
-  = broke (−1); from below mirrored. A close back inside after the previous 5-minute close was beyond the band is a
-  FAILED BREAKOUT / BREAKDOWN (±1 for the defender, reported).
+* outcome (0.15) — the close against the level PRICE in half-band units, tanh((c − level)/half-band) (graded). A close
+  beyond the band = broke (∓1); a close inside the band on the attacker's side of the level = TESTING (not held); back
+  inside after the previous 5-minute close was beyond the band = FAILED BREAKOUT / BREAKDOWN (±1 for the defender).
 * close location (0.10) — CLV = (c − l)/(h − l); 2·CLV − 1.
-* rejection (0.10) — the wick into the level: lower-wick share − upper-wick share of the range.
-* delta (0.15) — the candle's delta as a z-score against today's earlier 5-minute deltas: tanh(z / 1.5).
-* CVD (0.05) — the last three 5-minute deltas (CVD slope) as a z-score; plus a divergence flag (a new low into
-  support with a higher CVD low, or a new high into resistance with a lower CVD high: ±0.5).
-* footprint at the level (0.15) — the cells inside the band: aggression r = (bought − sold)/(bought + sold). When the
-  attacker was the aggressor (r against the test's side) and the level held, that is ABSORPTION by the defender:
-  defender side × |r|; otherwise r.
+* rejection (0.05) — the wick into the level: lower-wick share − upper-wick share of the range.
+* delta (0.20) — the candle's delta scaled (not centred) by the last 2 hours' robust delta size, z = delta /
+  (1.4826 · median |delta|), read as tanh(z): the sign stays who was aggressive whatever the day's trend.
+* CVD (0.05) — the last three 5-minute deltas on the same scale; plus a divergence flag (a new low into support with
+  a higher CVD low, or a new high into resistance with a lower CVD high: ±0.5).
+* footprint at the level (0.10) — the cells inside the band: aggression r = (bought − sold)/(bought + sold). ABSORPTION
+  (defender side × |r|) only when the attacker was the aggressor AND the level held AND the candle closed in the
+  defender's half; otherwise r.
 * volume (0.05) — relative volume (against today's median 5-minute volume) amplifies the delta's side:
   sign(delta) · clip(rv − 1, 0, 1); also reported against the previous touch of the same level (more / less).
 * order book (0.05) — the mean level-5 book imbalance sampled while the candle formed.
@@ -36,7 +40,7 @@ weights renormalised; ``coverage`` says how much of the full weight was availabl
   - each leg's buildup over the candle (premium change, OI change → engine/opt/buildup classify / LEG_LEAN: long
     buildup, short buildup = writing, long unwinding, short covering), weighted by |ΔOI|;
   - and who is winning there (below): put writers winning +, call writers winning −.
-* futures buildup over the candle (0.05) — futures price change and OI change → the same classes (when the futures
+* futures buildup over the candle (0.10) — futures price change and OI change → the same classes (when the futures
   OI is available).
 
 Writers at each level (all the time, not only at touches), measured SINCE 09:15 (owner 2026-12-17 11:48; it was
@@ -54,8 +58,16 @@ breaks the tie (marked marginal). Score = round(100·|S|).
 
 Per level: touches, buyers / sellers wins, the dominant side (summed S), mean score, whether the last touch
 rejected, the delta from the first touch's candle start until now (1-minute deltas, live), the writers, and a hold
-probability for the next touch. The probability is the Beta(1, 1) posterior mean of the defender's wins:
-(holds + 1)/(touches + 2).
+probability for the next touch: the Beta(1, 1) posterior mean (holds + 1)/(holds + breaks + 2).
+
+Level STRENGTH (will it hold the next test?), per level, live: a TEST is an episode of consecutive touching candles.
+Factors (+ = strong): record (holds − breaks)/(tests + 2), recent (the defender's mean verdict over the last 3 tests),
+trend (that verdict rising / falling), bounce (the last bounce away from the level against the earlier ones: shrinking
+bounces = weakening), retests (−(tests − 2)/4: each retest uses up resting orders), pace (little time away before the
+latest test = pressure), writers at the strike since 09:15 (the defender's writers winning +), the level map's OI wall
+(defended + / unwound −), the order book's level-5 imbalance near the level, and the candle testing it now. Weighted by
+STRENGTH_W (priors), p_hold = logistic(2.5 · score); STRONG ≥ 0.60, WEAK ≤ 0.40. Every STRONG / WEAK call published
+before a test is graded against that test's outcome (``strength_record``), so the priors can be judged on live data.
 """
 
 from __future__ import annotations
@@ -73,9 +85,21 @@ __all__ = ["WEIGHTS", "TouchAnalyzer", "bars_5m"]
 
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 OPEN_MIN = 9 * 60 + 15
-WEIGHTS = {"outcome": 0.20, "close_location": 0.10, "rejection": 0.10, "delta": 0.15, "cvd": 0.05,
-           "footprint": 0.15, "volume": 0.05, "orderbook": 0.05, "options": 0.15, "futures": 0.05}  # fmt: skip
-TIE = 0.05
+# three evidence groups, each weighted once (owner 2026-12-17 13:29): price action 0.30 (outcome, close location and
+# rejection all read the same candle shape), order flow 0.45 (the aggressive volume itself) and positioning 0.25
+WEIGHTS = {"outcome": 0.15, "close_location": 0.10, "rejection": 0.05,
+           "delta": 0.20, "footprint": 0.10, "cvd": 0.05, "volume": 0.05, "orderbook": 0.05,
+           "options": 0.15, "futures": 0.10}  # fmt: skip
+GROUPS = {"price_action": ("outcome", "close_location", "rejection"),
+          "order_flow": ("delta", "footprint", "cvd", "volume", "orderbook"),
+          "positioning": ("options", "futures")}  # fmt: skip
+TIE = 0.10
+HOLDS = ("HELD", "FAILED_BREAKOUT", "FAILED_BREAKDOWN")
+BREAKS = ("BROKE_DOWN", "BROKE_UP")
+# level strength (will it hold?): research priors, not fitted; every STRONG / WEAK call is graded against the next touch
+STRENGTH_W = {"record": 0.20, "recent": 0.15, "trend": 0.10, "bounce": 0.15, "retests": 0.10, "pace": 0.05,
+              "writers": 0.10, "wall": 0.05, "book": 0.05, "live": 0.05}  # fmt: skip
+DELTA_WINDOW = 24  # the last 2 hours of 5-minute deltas set the delta scale
 NEAR_PTS = 2.0  # a candle within 2 index points of a band counts as testing it (NEAR)
 CELL = 5.0  # footprint rows are 5 index points (the chart draws [p, p + 5))
 STEP = 50.0  # Nifty strike step
@@ -157,6 +181,9 @@ class TouchAnalyzer:
         self.open_chain: dict[str, tuple[float, float]] = {}  # symbol → (ltp, oi) in the first chain at/after 09:15
         self.open_at: str | None = None  # that chain's time (HH:MM IST)
         self.open_frac = 0.0  # elapsed share of the session since that chain (for the expected time decay)
+        self.i5: float | None = None  # the latest level-5 book imbalance
+        self.pred: dict[str, tuple[str, float]] = {}  # level id → (strength label, p_hold) as last published
+        self.graded: list[dict[str, Any]] = []  # each STRONG / WEAK call checked against the next touch's outcome
 
     # -- the writers at a level (continuous) -----------------------------------------------------------------------
     @staticmethod
@@ -236,13 +263,22 @@ class TouchAnalyzer:
         # outcome
         prev_beyond = prev is not None and ((from_above and float(prev["c"]) < lo_b) or
                                             (not from_above and float(prev["c"]) > hi_b))  # fmt: skip
-        if from_above:
-            held = c >= lo_b
-            outcome = ("FAILED_BREAKDOWN" if prev_beyond else "HELD") if held else "BROKE_DOWN"
+        # the close against the level PRICE, in half-band units (graded): a close inside the band on the attacker's side
+        # of the level is TESTING, not held (13:00 on 17 Dec closed at its low inside the band and read as HELD)
+        half = max((hi_b - lo_b) / 2, 2.5)
+        beyond = (c < lo_b) if from_above else (c > hi_b)
+        on_defended_side = (c - px) * side >= 0
+        held = not beyond and on_defended_side
+        if beyond:
+            outcome = "BROKE_DOWN" if from_above else "BROKE_UP"
+            s["outcome"] = -side * 1.0
+        elif prev_beyond:
+            held = True  # back inside after a close beyond: the attacker failed
+            outcome = "FAILED_BREAKDOWN" if from_above else "FAILED_BREAKOUT"
+            s["outcome"] = side * 1.0
         else:
-            held = c <= hi_b
-            outcome = ("FAILED_BREAKOUT" if prev_beyond else "HELD") if held else "BROKE_UP"
-        s["outcome"] = side * 1.0 if held else -side * 1.0
+            outcome = "HELD" if on_defended_side else "TESTING"
+            s["outcome"] = math.tanh((c - px) / half)
         rejected = held and ((from_above and (min(o, c) - lo) / rng >= 0.4) or
                              (not from_above and (h - max(o, c)) / rng >= 0.4))  # fmt: skip
         if prev_beyond and held:
@@ -255,12 +291,15 @@ class TouchAnalyzer:
         d = float(b["delta"]) if b.get("delta_known") else None
         dz = None
         if d is not None and len(ds) >= 3:
-            sd = statistics.pstdev(ds) or 1.0
-            dz = (d - statistics.fmean(ds)) / sd
-            s["delta"] = math.tanh(dz / 1.5)
+            # scale only, centred on zero: a delta's sign is who was aggressive; subtracting today's mean made a selling
+            # candle on a rallying day read as nearly neutral. Robust scale: 1.4826 × median |delta| (≈ σ for normal)
+            recent = ds[-DELTA_WINDOW:]
+            sd = 1.4826 * statistics.median(abs(x) for x in recent) or statistics.pstdev(recent) or 1.0
+            dz = d / sd
+            s["delta"] = math.tanh(dz)  # a candle of typical size (|z| = 1) reads 0.76
             last3 = [*ds[-2:], d]
             cz = sum(last3) / (sd * math.sqrt(len(last3)))
-            cvd_s = math.tanh(cz / 1.5)
+            cvd_s = math.tanh(cz)
             div = 0.0
             lows = [float(x["l"]) for x in hist[-6:]]
             highs = [float(x["h"]) for x in hist[-6:]]
@@ -287,7 +326,9 @@ class TouchAnalyzer:
         absorption = False
         if sold + bought > 0:
             r = (bought - sold) / (sold + bought)
-            if r * side < 0 and held:
+            # absorption only when price confirms it: the level held AND the candle closed in the defender's half
+            clv = (c - lo) / rng
+            if r * side < 0 and held and (clv >= 0.5 if side > 0 else clv <= 0.5):
                 absorption = True
                 s["footprint"] = side * abs(r)
                 notes.append(f"absorption by {'buyers' if side > 0 else 'sellers'} at the level "
@@ -343,8 +384,19 @@ class TouchAnalyzer:
         # combine
         wsum = sum(WEIGHTS[k] for k in s)
         total = sum(WEIGHTS[k] * s[k] for k in s) / wsum if wsum else 0.0
+        grp = {}
+        for g, ks in GROUPS.items():
+            gw = sum(WEIGHTS[k] for k in ks if k in s)
+            grp[g] = None if gw <= 0 else round(sum(WEIGHTS[k] * s[k] for k in ks if k in s) / gw, 3)
         marginal = abs(total) < TIE
-        buyers = total > 0 if not marginal else c >= o
+        # a near tie goes to the order flow (who was aggressive), then to the candle's direction
+        of = grp.get("order_flow")
+        buyers = total > 0 if not marginal else (of > 0 if of else c >= o)
+        signs = {g: (1 if x > 0.1 else -1 if x < -0.1 else 0) for g, x in grp.items() if x is not None}
+        contested = 1 in signs.values() and -1 in signs.values()
+        if contested:
+            notes.append("contested: " + ", ".join(f"{g.replace('_', ' ')} {'buyers' if v > 0 else 'sellers'}"
+                                                   for g, v in signs.items() if v))  # fmt: skip
         prof = ctx.get("profile") or {}
         near = [k.upper() for k in ("poc", "vah", "val") if _f(prof.get(k)) is not None
                 and lo_b - CELL <= float(prof[k]) <= hi_b + CELL]  # fmt: skip
@@ -353,7 +405,8 @@ class TouchAnalyzer:
             "level_state": lv.get("state"), "t": b["t"], "start": b["start"],
             "approach": "FROM_ABOVE" if from_above else "FROM_BELOW",
             "touch_type": touch_type, "outcome": outcome, "rejected": rejected,
-            "winner": "BUYERS" if buyers else "SELLERS", "marginal": marginal, "score": round(100 * abs(total)),
+            "winner": "BUYERS" if buyers else "SELLERS", "marginal": marginal, "contested": contested,
+            "groups": grp, "score": round(100 * abs(total)),
             "S": round(total, 3), "coverage": round(wsum / sum(WEIGHTS.values()), 2),
             "factors": {k: round(x, 3) for k, x in s.items()}, "weights": WEIGHTS,
             "candle": {"o": o, "h": h, "l": lo, "c": c, "volume": v, "delta": d,
@@ -408,6 +461,7 @@ class TouchAnalyzer:
             i5 = _f(((ob or {}).get("imbalance") or {}).get("I5"))
             if i5 is not None:
                 self.ob_samples.setdefault(st, []).append(i5)
+                self.i5 = i5
         ctx = {"rows": rows, "basis": basis, "profile": profile or {}, "fut_now": fut_oi}
         closed = [x for x in b5 if x is not forming]
         live: list[dict[str, Any]] = []
@@ -425,7 +479,8 @@ class TouchAnalyzer:
                     live.append(self._analyse(lv, b, b5[i - 1] if i else None, hist, ctx))
                 elif key not in self.final:
                     hist = b5[:i]
-                    self.final[key] = self._analyse(lv, b, b5[i - 1] if i else None, hist, ctx)
+                    self.final[key] = t_new = self._analyse(lv, b, b5[i - 1] if i else None, hist, ctx)
+                    self._grade(lid, t_new)
         touches = sorted(self.final.values(), key=lambda x: (x["start"], x["level"]))
         # volume against the previous touch of the same level
         last_v: dict[str, float] = {}
@@ -443,7 +498,14 @@ class TouchAnalyzer:
         price = _f(bars[-1].get("c")) if bars else None
         table = self._table(touches, live, bars, rows, basis, price, drawn)
         cur = next((r for r in table if r["current"]), None)
-        return {"timeframe": "5m", "touches": touches[-80:], "live": live, "levels": table,
+        for r in table:
+            st_ = r.get("strength") or {}
+            if st_.get("label"):
+                self.pred[str(r["id"])] = (str(st_["label"]), float(st_["p_hold"]))
+        right = sum(1 for g in self.graded if g["right"])
+        return {"timeframe": "5m",
+                "strength_record": {"graded": len(self.graded), "right": right, "last": self.graded[-10:]},
+                "touches": touches[-80:], "live": live, "levels": table,
                 "current_level": None if cur is None else cur["id"],
                 "favourable": self._favourable(cur, rows, price, basis), "weights": WEIGHTS}  # fmt: skip
 
@@ -461,7 +523,8 @@ class TouchAnalyzer:
             s_w = len(mine) - b_w
             tot = sum(float(t["S"]) for t in mine)
             dom = "BUYERS" if tot > 0 else "SELLERS" if tot < 0 else "—"
-            holds = sum(1 for t in mine if t["outcome"] in ("HELD", "FAILED_BREAKOUT", "FAILED_BREAKDOWN"))
+            holds = sum(1 for t in mine if t["outcome"] in HOLDS)
+            breaks = sum(1 for t in mine if t["outcome"] in BREAKS)
             first = mine[0]["t"] if mine else (lvl_live or {}).get("t")
             dsum = None
             if first is not None:
@@ -482,11 +545,12 @@ class TouchAnalyzer:
                 "last_rejected": bool(mine[-1]["rejected"]) if mine else None,
                 "delta_since_first_touch": None if dsum is None else round(dsum),
                 "first_touch": None if first is None or (t0f := _ist(first)) is None else t0f.strftime("%H:%M"),
-                "hold_probability": round((holds + 1) / (len(mine) + 2), 2),
+                "hold_probability": round((holds + 1) / (holds + breaks + 2), 2),
                 "live": None if lvl_live is None else {k: lvl_live[k] for k in ("winner", "score", "outcome")},
                 "writers": None if not rows else {
                     k: v for k, v in self._writers(float(lv["price"]), basis, rows).items() if k != "legs"},
                 "current": current, "dist": None if price is None else round(float(lv["price"]) - price, 1),
+                "strength": self._strength(lv, mine, lvl_live, bars, rows, basis, price),
             })  # fmt: skip
         if not any(r["current"] for r in out) and out and price is not None:
             px = price
@@ -494,6 +558,97 @@ class TouchAnalyzer:
             if abs(float(near.get("price") or 0.0) - px) <= 15:
                 near["current"] = True
         return sorted(out, key=lambda r: -float(r["price"] or 0.0))
+
+    def _grade(self, lid: str, t: Mapping[str, Any]) -> None:
+        """Check the strength call published before this touch against its outcome (TESTING and NEUTRAL are not
+        graded)."""
+        call = self.pred.get(lid)
+        if call is None or call[0] == "NEUTRAL" or t["outcome"] not in HOLDS + BREAKS:
+            return
+        held = t["outcome"] in HOLDS
+        self.graded.append({"level_id": lid, "t": t["t"], "call": call[0], "p_hold": call[1],
+                            "outcome": t["outcome"], "right": held == (call[0] == "STRONG")})  # fmt: skip
+
+    def _strength(  # noqa: PLR0917
+        self, lv: Mapping[str, Any], mine: Sequence[Mapping[str, Any]], live: Mapping[str, Any] | None,
+        bars: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], basis: float, price: float | None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Will the level hold the next test? Each factor in −1 … +1, + = strong (holds), weighted by STRENGTH_W
+        (renormalised over the factors available); p_hold = logistic(2.5 · score). STRONG ≥ 0.60, WEAK ≤ 0.40."""
+        px = float(lv["price"])
+        dfd = 1 if lv.get("role") == "SUPPORT" else -1  # the defender: buyers at a support, sellers at a resistance
+        f: dict[str, float] = {}
+        why: dict[str, str] = {}
+        # a TEST is an episode: consecutive touching candles (≤ 5 minutes apart) are one test, its outcome the last's
+        eps: list[list[Mapping[str, Any]]] = []
+        for t in mine:
+            if eps and int(t["start"]) - int(eps[-1][-1]["start"]) <= 5:  # start: minutes since midnight
+                eps[-1].append(t)
+            else:
+                eps.append([t])
+        outs = [e[-1]["outcome"] for e in eps]
+        holds, breaks = sum(1 for o in outs if o in HOLDS), sum(1 for o in outs if o in BREAKS)
+        if holds + breaks:
+            f["record"] = (holds - breaks) / (holds + breaks + 2)
+            why["record"] = f"{len(eps)} tests: held {holds}, broke {breaks}"
+        dv = [statistics.fmean(float(t["S"]) * (1 if t["approach"] == "FROM_ABOVE" else -1) for t in e)
+              for e in eps[-3:]]  # the defender's mean verdict per test  # fmt: skip
+        if dv:
+            f["recent"] = _clip(2 * statistics.fmean(dv))
+            why["recent"] = f"last {len(dv)} tests' verdicts {'for' if f['recent'] > 0 else 'against'} the defender"
+        if len(dv) >= 3:
+            f["trend"] = _clip(dv[-1] - dv[0])
+            why["trend"] = "defence " + ("strengthening" if f["trend"] > 0 else "weakening") + " over the last 3 tests"
+        # bounce decay: how far price got away from the level between tests (1-minute bars)
+        spans = [(_ist(e[0]["t"]), _ist(e[-1]["t"])) for e in eps]
+        bounces: list[float] = []
+        for (_a0, a1), (b0, _b1) in itertools.pairwise(spans):
+            if a1 is None or b0 is None:
+                continue
+            seg = [x for x in bars if (tt := _ist(x.get("t"))) is not None and a1 + dt.timedelta(minutes=5) <= tt < b0]
+            if seg:
+                ext = max(float(x["h"]) - px for x in seg) if dfd > 0 else max(px - float(x["l"]) for x in seg)
+                bounces.append(max(0.0, ext))
+        if len(bounces) >= 2 and statistics.fmean(bounces[:-1]) > 0:
+            ratio = bounces[-1] / statistics.fmean(bounces[:-1])
+            f["bounce"] = _clip(ratio - 1)
+            why["bounce"] = f"last bounce {bounces[-1]:.0f} pts vs {statistics.fmean(bounces[:-1]):.0f} before"
+        n = len(eps)
+        if n >= 3:
+            f["retests"] = -min(1.0, (n - 2) / 4)
+            why["retests"] = f"tested {n} times: each retest uses up resting orders"
+        if len(spans) >= 2 and spans[-1][0] is not None and spans[-2][1] is not None:
+            gap = (spans[-1][0] - spans[-2][1]).total_seconds() / 60 - 5
+            f["pace"] = _clip(-1 + gap / 20, -1.0, 0.5)
+            why["pace"] = f"{gap:.0f} min away before the latest test"
+        if rows:
+            w = self._writers(px, basis, rows)
+            if w["state"] != "NO_BASELINE":
+                f["writers"] = _clip(float(w["lean"]) * dfd)
+                why["writers"] = {"PUT_WRITERS_WINNING": "put writers winning", "CALL_WRITERS_WINNING":
+                                  "call writers winning", "BOTH_WRITING": "both sides writing"}.get(
+                                      w["state"], "no writer winning") + " at the strike"  # fmt: skip
+        wall = (lv.get("wall") or {}).get("state") if isinstance(lv.get("wall"), Mapping) else None
+        if wall:
+            f["wall"] = 0.7 if wall == "DEFENDED" else -0.7 if wall in ("UNWOUND", "PULLED", "BROKEN") else 0.0
+            why["wall"] = f"OI wall {str(wall).lower()}"
+        if self.i5 is not None and price is not None and abs(price - px) <= 15:
+            f["book"] = _clip(self.i5 * dfd)
+            why["book"] = f"order book leaning {'with' if f['book'] > 0 else 'against'} the defender"
+        if live is not None:
+            f["live"] = _clip(2 * float(live["S"]) * (1 if live["approach"] == "FROM_ABOVE" else -1))
+            why["live"] = (
+                "the candle testing it now " + ("favours" if f["live"] > 0 else "goes against") + " the defender"
+            )
+        wsum = sum(STRENGTH_W[k] for k in f)
+        score = sum(STRENGTH_W[k] * f[k] for k in f) / wsum if wsum else 0.0
+        p_hold = 1 / (1 + math.exp(-2.5 * score))
+        label = "STRONG" if p_hold >= 0.6 else "WEAK" if p_hold <= 0.4 else "NEUTRAL"
+        top = sorted(f, key=lambda k: -abs(STRENGTH_W[k] * f[k]))[:3]
+        return {"label": label, "p_hold": round(p_hold, 2), "score": round(score, 3),
+                "coverage": round(wsum / sum(STRENGTH_W.values()), 2),
+                "factors": {k: round(x, 3) for k, x in f.items()},
+                "reasons": [("+ " if f[k] > 0 else "− ") + why[k] for k in top if abs(f[k]) > 0.05]}  # fmt: skip
 
     @staticmethod
     def _favourable(cur: Mapping[str, Any] | None, rows: Sequence[Mapping[str, Any]], price: float | None,

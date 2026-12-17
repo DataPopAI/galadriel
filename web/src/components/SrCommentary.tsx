@@ -32,12 +32,20 @@ export function SrCommentary({
 }): React.JSX.Element {
   const lv = [...drawnLevels(eod)].sort((a, b) => b.price - a.price);
   const px = eod?.orderbook?.last_price ?? null;
-  const cur = new Set(
-    (eod?.touches?.levels ?? []).filter((r) => r.current).map((r) => r.id),
-  );
+  const rows = eod?.touches?.levels ?? [];
+  const cur = new Set(rows.filter((r) => r.current).map((r) => r.id));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const rec = eod?.touches?.strength_record;
   return (
     <div className="card position sys-card sr-comm">
       <h3>S/R levels commentary</h3>
+      <div className="muted sr-rec">
+        Hold / break calls graded against the next test today:{" "}
+        {rec && rec.graded > 0
+          ? `${String(rec.right)} of ${String(rec.graded)} right`
+          : "none graded yet"}{" "}
+        · weights are research priors, not yet fitted
+      </div>
       {lv.length === 0 ? (
         <div className="muted">No support / resistance levels drawn yet.</div>
       ) : (
@@ -46,6 +54,8 @@ export function SrCommentary({
             const res = z.role === "RESISTANCE";
             const flipped = (z.flips ?? 0) > 0 || z.state === "FLIPPED";
             const dist = px === null ? null : z.price - px;
+            const st =
+              z.id !== undefined ? byId.get(z.id)?.strength : undefined;
             return (
               <li
                 key={z.id ?? String(z.price)}
@@ -59,6 +69,20 @@ export function SrCommentary({
                   ? ""
                   : ` (${dist > 0 ? "+" : ""}${dist.toFixed(0)} from price)`}{" "}
                 — {srHoverText(z)}
+                {st ? (
+                  <div className={`sr-str ${st.label.toLowerCase()}`}>
+                    <b>
+                      {st.label === "STRONG"
+                        ? "Strong · likely to hold"
+                        : st.label === "WEAK"
+                          ? "Weak · at risk of breaking"
+                          : "Neutral"}
+                    </b>{" "}
+                    (p hold {String(Math.round(st.p_hold * 100))}%
+                    {st.coverage < 0.5 ? ", little evidence yet" : ""})
+                    {st.reasons.length > 0 ? ` — ${st.reasons.join("; ")}` : ""}
+                  </div>
+                ) : null}
               </li>
             );
           })}

@@ -2825,3 +2825,19 @@ table.health td {
 .sr-comm li.cur {
   background: rgba(250, 204, 21, 0.08);
 }
+.sr-comm .sr-rec {
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.sr-comm .sr-str {
+  margin-top: 2px;
+}
+.sr-comm .sr-str.strong b {
+  color: #4ade80;
+}
+.sr-comm .sr-str.weak b {
+  color: #f87171;
+}
+.sr-comm .sr-str.neutral b {
+  color: #cbd5e1;
+}
