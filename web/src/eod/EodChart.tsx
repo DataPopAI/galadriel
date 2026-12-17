@@ -1584,7 +1584,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         <text x={x(i)} y={yTop + 13} textAnchor="middle">
                           {label}
                         </text>
-                        <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · score ${String(t.score)} — click for details`}</title>
+                        <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · ${(t.touch_type ?? "").replaceAll("_", " ").toLowerCase()} · score ${String(t.score)} — click for details`}</title>
                       </g>
                     );
                   })

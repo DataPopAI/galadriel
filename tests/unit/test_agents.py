@@ -88,7 +88,7 @@ def runtime(tmp_path: Path, responder: Any = brief_reply, budget: float = 5.0,
             market: str | None = "BULLISH") -> AgentRuntime:  # fmt: skip
     # the mechanics tests read the Strategies agent's answer in the same cycle (production asks it in the
     # background: tests/unit/test_fast_decisions.py)
-    s = Settings(strategies_sync=True)
+    s = Settings(strategies_sync=True, paper_trading=True)  # the arming mechanics (owner 2026-12-17: off in production)
     gate = LlmGate(FakeClient(responder), CostMeter(tmp_path / "spend.json", budget, 50.0), tmp_path / "calls.jsonl")
     book = PaperBook(tmp_path / "book.json", tmp_path / "journal.jsonl", float(CFG.risk.PAPER_CAPITAL))
     rt = AgentRuntime(CFG, s, gate, book)

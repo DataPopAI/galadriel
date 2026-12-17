@@ -11,6 +11,8 @@ export interface Touch {
   readonly t: string;
   readonly start: number;
   readonly approach: string;
+  /** WICK · BODY_ON_LEVEL · CROSS · NEAR (owner 2026-12-17 08:45: bodies lying on the level count too). */
+  readonly touch_type?: string;
   readonly outcome: string;
   readonly rejected: boolean;
   readonly winner: "BUYERS" | "SELLERS";
@@ -192,7 +194,7 @@ export function TouchCard({
       <div className="muted">
         {t.t.slice(11, 16)} IST 5-minute candle · {t.role.toLowerCase()}{" "}
         {t.level.toFixed(1)} ({t.band[0].toFixed(1)}–{t.band[1].toFixed(1)}) ·{" "}
-        {words(t.approach)} · {words(t.outcome)}
+        {words(t.touch_type)} · {words(t.approach)} · {words(t.outcome)}
         {t.rejected ? " · rejection" : ""}
       </div>
       <table>
@@ -311,95 +313,97 @@ export function LevelsCard({
   return (
     <div className="card lt-card">
       <b>Support / resistance touches (5-minute)</b>
-      {rows.length === 0 ? (
-        <div className="muted">
-          No levels yet — the level map builds at the first bar.
-        </div>
-      ) : (
-        <table className="lt-table">
-          <thead>
-            <tr>
-              <th>Level</th>
-              <th>Role</th>
-              <th>Touches</th>
-              <th>B / S won</th>
-              <th>Dominant</th>
-              <th>Score</th>
-              <th>Rejection</th>
-              <th>Δ since 1st touch</th>
-              <th>Writers</th>
-              <th>Hold p</th>
-              <th>Now</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr
-                key={r.id}
-                className={`${r.current ? "cur" : ""} ${r.flipped ? "flip" : r.role === "SUPPORT" ? "sup" : "res"}`}
-                title={`${r.id} · ${r.low.toFixed(1)}–${r.high.toFixed(1)} · ${r.state ?? ""}${r.flipped ? ` · flipped ${String(r.flips)}×` : ""}`}
-              >
-                <td>
-                  {r.label} {r.price.toFixed(0)}
-                </td>
-                <td>
-                  {r.role === "SUPPORT" ? "S" : "R"}
-                  {r.flipped ? " (flipped)" : ""}
-                </td>
-                <td>{String(r.touches)}</td>
-                <td>
-                  {String(r.buyers_won)} / {String(r.sellers_won)}
-                </td>
-                <td
-                  className={
-                    r.dominant === "BUYERS"
-                      ? "up"
-                      : r.dominant === "SELLERS"
-                        ? "down"
-                        : ""
-                  }
-                >
-                  {r.dominant === "—"
-                    ? "—"
-                    : `♛ ${r.dominant === "BUYERS" ? "Buyers" : "Sellers"}`}
-                </td>
-                <td>{r.score === null ? "—" : String(r.score)}</td>
-                <td>
-                  {r.last_rejected === null
-                    ? "—"
-                    : r.last_rejected
-                      ? "yes"
-                      : "no"}
-                </td>
-                <td
-                  className={
-                    (r.delta_since_first_touch ?? 0) > 0
-                      ? "up"
-                      : (r.delta_since_first_touch ?? 0) < 0
-                        ? "down"
-                        : ""
-                  }
-                >
-                  {r.delta_since_first_touch === null
-                    ? "—"
-                    : `${r.delta_since_first_touch > 0 ? "+" : ""}${big(r.delta_since_first_touch)}`}
-                </td>
-                <td>{writersText(r.writers)}</td>
-                <td>{`${String(Math.round(r.hold_probability * 100))}%`}</td>
-                <td>
-                  {r.live
-                    ? `live: ${r.live.winner === "BUYERS" ? "buyers" : "sellers"} ${String(r.live.score)}`
-                    : r.current
-                      ? "at level"
-                      : r.dist === null
-                        ? ""
-                        : `${r.dist > 0 ? "+" : ""}${r.dist.toFixed(0)}`}
-                </td>
+      <div className="lt-scroll">
+        {rows.length === 0 ? (
+          <div className="muted">
+            No levels yet — the level map builds at the first bar.
+          </div>
+        ) : (
+          <table className="lt-table">
+            <thead>
+              <tr>
+                <th>Level</th>
+                <th>Role</th>
+                <th>Touches</th>
+                <th>B / S won</th>
+                <th>Dominant</th>
+                <th>Score</th>
+                <th>Rejection</th>
+                <th>Δ since 1st touch</th>
+                <th>Writers</th>
+                <th>Hold p</th>
+                <th>Now</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr
+                  key={r.id}
+                  className={`${r.current ? "cur" : ""} ${r.flipped ? "flip" : r.role === "SUPPORT" ? "sup" : "res"}`}
+                  title={`${r.id} · ${r.low.toFixed(1)}–${r.high.toFixed(1)} · ${r.state ?? ""}${r.flipped ? ` · flipped ${String(r.flips)}×` : ""}`}
+                >
+                  <td>
+                    {r.label} {r.price.toFixed(0)}
+                  </td>
+                  <td>
+                    {r.role === "SUPPORT" ? "S" : "R"}
+                    {r.flipped ? " (flipped)" : ""}
+                  </td>
+                  <td>{String(r.touches)}</td>
+                  <td>
+                    {String(r.buyers_won)} / {String(r.sellers_won)}
+                  </td>
+                  <td
+                    className={
+                      r.dominant === "BUYERS"
+                        ? "up"
+                        : r.dominant === "SELLERS"
+                          ? "down"
+                          : ""
+                    }
+                  >
+                    {r.dominant === "—"
+                      ? "—"
+                      : `♛ ${r.dominant === "BUYERS" ? "Buyers" : "Sellers"}`}
+                  </td>
+                  <td>{r.score === null ? "—" : String(r.score)}</td>
+                  <td>
+                    {r.last_rejected === null
+                      ? "—"
+                      : r.last_rejected
+                        ? "yes"
+                        : "no"}
+                  </td>
+                  <td
+                    className={
+                      (r.delta_since_first_touch ?? 0) > 0
+                        ? "up"
+                        : (r.delta_since_first_touch ?? 0) < 0
+                          ? "down"
+                          : ""
+                    }
+                  >
+                    {r.delta_since_first_touch === null
+                      ? "—"
+                      : `${r.delta_since_first_touch > 0 ? "+" : ""}${big(r.delta_since_first_touch)}`}
+                  </td>
+                  <td>{writersText(r.writers)}</td>
+                  <td>{`${String(Math.round(r.hold_probability * 100))}%`}</td>
+                  <td>
+                    {r.live
+                      ? `live: ${r.live.winner === "BUYERS" ? "buyers" : "sellers"} ${String(r.live.score)}`
+                      : r.current
+                        ? "at level"
+                        : r.dist === null
+                          ? ""
+                          : `${r.dist > 0 ? "+" : ""}${r.dist.toFixed(0)}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }
@@ -414,64 +418,66 @@ export function FavourableCard({
   return (
     <div className="card lt-card">
       <b>Favourable options at the current level</b>
-      {!f ? (
-        <div className="muted">
-          Price is not at or near a level, or the chain is not in yet.
-        </div>
-      ) : f.side === null ? (
-        <div className="muted">
-          {f.label ?? f.level}: {f.why}
-        </div>
-      ) : (
-        <>
-          <div className={f.side === "CE" ? "up" : "down"}>
-            {f.side} at {f.label ?? f.level} — {f.why} · system pick: delta{" "}
-            {(f.delta_band ?? []).join("–")}, tightest spread
+      <div className="lt-scroll">
+        {!f ? (
+          <div className="muted">
+            Price is not at or near a level, or the chain is not in yet.
           </div>
-          <table className="lt-table">
-            <thead>
-              <tr>
-                <th>Strike</th>
-                <th>LTP</th>
-                <th>Bid / Ask</th>
-                <th>Spread</th>
-                <th>OI</th>
-                <th>OI chg</th>
-                <th>IV</th>
-                <th>Δ</th>
-                <th>θ</th>
-                <th>Today</th>
-              </tr>
-            </thead>
-            <tbody>
-              {f.rows.map((r) => (
-                <tr key={r.symbol} className={r.system_pick ? "cur" : ""}>
-                  <td>
-                    {String(r.strike)} {f.side}
-                    {r.system_pick ? " ★" : ""}
-                  </td>
-                  <td>{n(r.ltp)}</td>
-                  <td>
-                    {n(r.bid)} / {n(r.ask)}
-                  </td>
-                  <td>
-                    {r.spread_pct === null
-                      ? "—"
-                      : `${r.spread_pct.toFixed(2)}%`}
-                  </td>
-                  <td>{big(r.oi)}</td>
-                  <td>{big(r.oi_change)}</td>
-                  <td>{n(r.iv)}</td>
-                  <td>{n(r.delta, 2)}</td>
-                  <td>{n(r.theta, 1)}</td>
-                  <td>{r.today_meaning}</td>
+        ) : f.side === null ? (
+          <div className="muted">
+            {f.label ?? f.level}: {f.why}
+          </div>
+        ) : (
+          <>
+            <div className={f.side === "CE" ? "up" : "down"}>
+              {f.side} at {f.label ?? f.level} — {f.why} · system pick: delta{" "}
+              {(f.delta_band ?? []).join("–")}, tightest spread
+            </div>
+            <table className="lt-table">
+              <thead>
+                <tr>
+                  <th>Strike</th>
+                  <th>LTP</th>
+                  <th>Bid / Ask</th>
+                  <th>Spread</th>
+                  <th>OI</th>
+                  <th>OI chg</th>
+                  <th>IV</th>
+                  <th>Δ</th>
+                  <th>θ</th>
+                  <th>Today</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="muted">{f.note ?? ""}</div>
-        </>
-      )}
+              </thead>
+              <tbody>
+                {f.rows.map((r) => (
+                  <tr key={r.symbol} className={r.system_pick ? "cur" : ""}>
+                    <td>
+                      {String(r.strike)} {f.side}
+                      {r.system_pick ? " ★" : ""}
+                    </td>
+                    <td>{n(r.ltp)}</td>
+                    <td>
+                      {n(r.bid)} / {n(r.ask)}
+                    </td>
+                    <td>
+                      {r.spread_pct === null
+                        ? "—"
+                        : `${r.spread_pct.toFixed(2)}%`}
+                    </td>
+                    <td>{big(r.oi)}</td>
+                    <td>{big(r.oi_change)}</td>
+                    <td>{n(r.iv)}</td>
+                    <td>{n(r.delta, 2)}</td>
+                    <td>{n(r.theta, 1)}</td>
+                    <td>{r.today_meaning}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="muted">{f.note ?? ""}</div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -75,3 +75,16 @@ def test_flipped_level_and_option_writers() -> None:
     row = out["levels"][0]
     assert row["flipped"] is True
     assert row["writers"]["state"] == "PUT_WRITERS_WINNING"
+
+
+def test_body_on_level_and_near_candles_count_as_touches() -> None:
+    bars = [_bar(i, 25950 - i, 25952 - i, 25945 - i, 25948 - i, 20) for i in range(20)]
+    # 09:35: a candle whose body sits on the 25900 level (open 25903, close 25899, wicks inside ±3)
+    bars += [_bar(20 + k, 25903 - k, 25904 - k, 25898 - k, 25902 - k, -10) for k in range(5)]
+    # 09:40: a candle 1.5 points above the band without reaching it (NEAR)
+    bars += [_bar(25 + k, 25906, 25910, 25904, 25907, 10) for k in range(5)]
+    bars += [_bar(30, 25907, 25909, 25905, 25908, 5, forming=True)]
+    out = TouchAnalyzer().update(T0 + dt.timedelta(minutes=31), bars, [SUP], None, None, None)
+    types = {t["t"][11:16]: t["touch_type"] for t in out["touches"]}
+    assert types["09:35"] == "BODY_ON_LEVEL"
+    assert types["09:40"] == "NEAR"

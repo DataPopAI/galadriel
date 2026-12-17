@@ -5,8 +5,14 @@ Display only: it trades nothing and changes no existing calculation. Levels come
 chart already shows them. Order-book imbalance comes from the Orderbook desk, the chain from the options view, and
 the buildup classes from engine/opt/buildup.py. All of these are read as they are.
 
-A TOUCH is a 5-minute candle (09:15, 09:20 … IST, built from the 1-minute bars) whose high–low range reaches a level's
-band. The touching candle is analysed while it forms; the verdict is FINAL when the candle has closed, i.e. once the
+A TOUCH is a 5-minute candle (09:15, 09:20 … IST, built from the 1-minute bars) that reaches a level's band, widened
+by ``NEAR_PTS`` on each side (owner 2026-12-17 08:45: candles whose body lies on the level count too). Each touch
+records its type:
+* ``WICK`` — only a wick reaches the band (the classic touch / probe);
+* ``BODY_ON_LEVEL`` — the open–close body overlaps the band (price sat on the level);
+* ``CROSS`` — the body opens on one side of the band and closes on the other (a break through it in one candle);
+* ``NEAR`` — within ``NEAR_PTS`` of the band without reaching it (the level was tested from just outside).
+The touching candle is analysed while it forms; the verdict is FINAL when the candle has closed, i.e. once the
 next 5-minute candle has started. Only final touches are drawn as bubbles; the forming one is reported as ``live``.
 
 Factors, + = buyers, each in −1 … +1 (weights are research priors, not measured; a missing input is left out and the
@@ -63,6 +69,7 @@ OPEN_MIN = 9 * 60 + 15
 WEIGHTS = {"outcome": 0.20, "close_location": 0.10, "rejection": 0.10, "delta": 0.15, "cvd": 0.05,
            "footprint": 0.15, "volume": 0.05, "orderbook": 0.05, "options": 0.15, "futures": 0.05}  # fmt: skip
 TIE = 0.05
+NEAR_PTS = 2.0  # a candle within 2 index points of a band counts as testing it (NEAR)
 CELL = 5.0  # footprint rows are 5 index points (the chart draws [p, p + 5))
 STEP = 50.0  # Nifty strike step
 SYSTEM_DELTA_BAND = (0.45, 0.65)  # the trend / ORB strategies' delta band (agents/trend.py, agents/orb.py)
@@ -183,6 +190,15 @@ class TouchAnalyzer:
                  hist: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any]) -> dict[str, Any]:  # fmt: skip
         lo_b, hi_b, px = float(lv["low"]), float(lv["high"]), float(lv["price"])
         o, h, lo, c, v = float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]), float(b["v"])
+        bt, bb = max(o, c), min(o, c)
+        if (o < lo_b and c > hi_b) or (o > hi_b and c < lo_b):
+            touch_type = "CROSS"
+        elif bb <= hi_b and bt >= lo_b:
+            touch_type = "BODY_ON_LEVEL"
+        elif lo <= hi_b and h >= lo_b:
+            touch_type = "WICK"
+        else:
+            touch_type = "NEAR"
         rng = max(h - lo, 1e-9)
         from_above = o >= px if prev is None else float(prev["c"]) >= px
         side = 1 if from_above else -1  # +1: price came down to the level (a support test) — the defender is buyers
@@ -306,7 +322,8 @@ class TouchAnalyzer:
         return {
             "level_id": lv.get("id"), "level": px, "band": [lo_b, hi_b], "role": lv.get("role"),
             "level_state": lv.get("state"), "t": b["t"], "start": b["start"],
-            "approach": "FROM_ABOVE" if from_above else "FROM_BELOW", "outcome": outcome, "rejected": rejected,
+            "approach": "FROM_ABOVE" if from_above else "FROM_BELOW",
+            "touch_type": touch_type, "outcome": outcome, "rejected": rejected,
             "winner": "BUYERS" if buyers else "SELLERS", "marginal": marginal, "score": round(100 * abs(total)),
             "S": round(total, 3), "coverage": round(wsum / sum(WEIGHTS.values()), 2),
             "factors": {k: round(x, 3) for k, x in s.items()}, "weights": WEIGHTS,
@@ -361,8 +378,8 @@ class TouchAnalyzer:
             for lid, lv in self.levels.items():
                 if (
                     lv.get("state") == "RETIRED"
-                    or float(b["l"]) > float(lv["high"])
-                    or float(b["h"]) < float(lv["low"])
+                    or float(b["l"]) > float(lv["high"]) + NEAR_PTS
+                    or float(b["h"]) < float(lv["low"]) - NEAR_PTS
                 ):
                     continue
                 key = f"{lid}@{b['start']}"

@@ -186,6 +186,13 @@ class AgentRuntime:
         """START arms; STOP disarms and flattens (the dashboard's STOP asks "Flatten everything?"): an open
         PAPER position is sold at the live bid at once, through the broker. ``None`` (the command queue could not be
         read) disarms new entries only: no flatten, because the owner did not ask for one."""
+        if armed and not getattr(self.s, "paper_trading", True):
+            # owner 2026-12-17 08:30: paper trading is stopped — START no longer arms entries (data runs as before)
+            if not getattr(self, "_paper_off_noted", False):
+                self._paper_off_noted = True
+                self.alert(now, "PAPER_TRADING_OFF", "START received: paper trading is stopped by the owner; "
+                           "data, chart and level analysis run as before, no entries")  # fmt: skip
+            armed = False
         if armed is None:
             if self.armed:
                 self.armed = False

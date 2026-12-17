@@ -2699,28 +2699,53 @@ table.health td {
 }
 .lt-cards {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  /* the levels table is the wider of the two; both cards share one row and one fixed height */
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
   gap: 8px;
+  height: 232px;
+  flex: none;
 }
 .lt-card {
-  overflow: auto;
-  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+.lt-card > b {
+  flex: none;
   font-size: 12px;
+}
+.lt-card > .lt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.lt-card .up {
+  color: var(--buy);
+}
+.lt-card .down {
+  color: var(--sell);
 }
 .lt-table {
   width: 100%;
   border-collapse: collapse;
-  margin-top: 4px;
+  margin-top: 2px;
   font-variant-numeric: tabular-nums;
 }
 .lt-table th,
 .lt-table td {
-  padding: 2px 6px;
+  padding: 2px 5px;
   text-align: left;
   white-space: nowrap;
   border-bottom: 1px solid var(--line);
 }
-.lt-table th {
+.lt-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
   color: var(--muted);
   font-weight: 500;
 }
@@ -2736,18 +2761,20 @@ table.health td {
 }
 .lt-table tr.cur {
   background: rgba(250, 204, 21, 0.12);
-  outline: 1px solid rgba(250, 204, 21, 0.55);
+  box-shadow: inset 3px 0 0 #facc15;
 }
-.lt-table td.up,
-.lt-card .up {
+.lt-table td.up {
   color: var(--buy);
 }
-.lt-table td.down,
-.lt-card .down {
+.lt-table td.down {
   color: var(--sell);
 }
 @media (max-width: 1100px) {
   .lt-cards {
     grid-template-columns: 1fr;
+    height: auto;
+  }
+  .lt-card {
+    max-height: 260px;
   }
 }
