@@ -30,6 +30,7 @@ from engine.ind.desk import IndicatorsDesk
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ind.level_map import LevelMap
 from engine.ind.sr_zones import sr_zones as sr_zones_calc
+from engine.ind.touch_analysis import TouchAnalyzer
 from engine.ob.desk import OrderbookDesk
 from engine.opt.buildup import futures_buildup
 from engine.opt.chain import parse_chain
@@ -274,6 +275,8 @@ class LiveView:
         # the session's frozen support / resistance map (engine/ind/level_map.py, owner 2026-12-15): ONE source
         # of truth for the chart, the trade plans and the agents — levels with ids and states that never move
         self.lmap = LevelMap()
+        # who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only
+        self.touch = TouchAnalyzer()
         self.opps = OpportunityTracker(cfg, self.reg, self.day, self.t_open, self.t_close, self.lot)
         self.derived = DerivedInputs(float(fut["tick"]))  # inputs no desk published (engine/strat/derived.py)
         self.next_eval: int | None = None
@@ -1046,6 +1049,14 @@ class LiveView:
             options["stalled_reason"] = od.get("reason") or None
         hist = list(self.static.get("history") or [])
         self._refresh_levels(bars, today, profile, options)
+        touches: dict[str, Any] | None = None
+        try:
+            fut_oi = None
+            if self.xoi and last is not None:
+                fut_oi = (float(last), float(self.xoi[max(self.xoi)]))
+            touches = self.touch.update(now, bars, self.sr_zones, options, self.last_ob, today, fut_oi)
+        except Exception:
+            log.exception("touch analysis failed")
         for z in self.sr:
             z["role"] = "SUPPORT" if last is not None and z["price"] < last else "RESISTANCE"
         snap = self.last_ob
@@ -1108,6 +1119,7 @@ class LiveView:
             "fast_zones": self.fast_lv,
             "sr_zones": self.sr_zones,
             "level_map": self.lmap.summary(),
+            "touches": touches,
             "fut_buildup": futures_buildup({t: v[3] for t, v in self.xc.items()}, self.xoi, self.last_ob.get("atr_1m")),
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),

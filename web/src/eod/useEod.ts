@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { Touches } from "../components/LevelTouch";
 
 /** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
 export interface EodBar {
@@ -496,6 +497,8 @@ export interface Eod {
   readonly key_levels?: readonly KeyLevel[];
   /** The 3 supports + 3 resistances by weighted confluence (owner 2026-12-12): drawn in place of key_levels. */
   readonly sr_zones?: readonly KeyLevel[];
+  /** Who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only. */
+  readonly touches?: Touches | null;
   /** The level map's summary: live level count and the options walls (engine/ind/level_map.py). */
   readonly level_map?: {
     levels: number;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TouchCard, type Touch } from "../components/LevelTouch";
 import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
@@ -494,6 +495,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [showSr, setShowSr] = useState(true);
   const [sigOn, setSigOn] = useState(true);
   const [picked, setPicked] = useState<Signal | null>(null);
+  // the touch bubble whose popover is open (owner 2026-12-17: any click on the chart closes it)
+  const [touchPicked, setTouchPicked] = useState<Touch | null>(null);
   const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
@@ -727,6 +730,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   };
 
   const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
+    setTouchPicked(null);
     if (e.button !== 0) return;
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
@@ -1506,10 +1510,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 const top = y(z.high);
                 const h = Math.max(3, y(z.low) - top);
                 const res = z.role === "RESISTANCE";
+                // owner 2026-12-17: a level whose role flipped (support ↔ resistance) is drawn yellow
+                const flipped = (z.flips ?? 0) > 0 || z.state === "FLIPPED";
                 return (
                   <g
                     key={`kl${z.id ?? String(z.price)}`}
-                    className={`sr ${res ? "res" : "sup"}`}
+                    className={`sr ${res ? "res" : "sup"}${flipped ? " flip" : ""}`}
                   >
                     <rect
                       x={0}
@@ -1548,6 +1554,41 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   </g>
                 );
               })}
+              {/* who won each closed 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17):
+                  drawn on the 5-minute chart only, and only once the touching candle has closed */}
+              {tf === 5
+                ? (eod.touches?.touches ?? []).map((t) => {
+                    const i = barAt(t.t);
+                    if (i === undefined || i < i0 || i >= i1) return null;
+                    const buy = t.winner === "BUYERS";
+                    const below = t.approach === "FROM_ABOVE";
+                    const label = `♛ ${buy ? "Buyers" : "Sellers"}`;
+                    const wB = 12 + label.length * 6.4;
+                    const yTop = below ? y(t.candle.l) + 6 : y(t.candle.h) - 24;
+                    return (
+                      <g
+                        key={`tb${t.level_id}@${String(t.start)}`}
+                        className={`touch-bub ${buy ? "buy" : "sell"}`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setTouchPicked(t);
+                        }}
+                      >
+                        <rect
+                          x={x(i) - wB / 2}
+                          y={yTop}
+                          width={wB}
+                          height={18}
+                          rx={3}
+                        />
+                        <text x={x(i)} y={yTop + 13} textAnchor="middle">
+                          {label}
+                        </text>
+                        <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · score ${String(t.score)} — click for details`}</title>
+                      </g>
+                    );
+                  })
+                : null}
               {seps.map((sp) => (
                 <g key={`sep${sp.day}`} className="sess-sep">
                   <line
@@ -2152,6 +2193,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               </text>
             </g>
           </svg>
+          {touchPicked ? (
+            <TouchCard
+              t={touchPicked}
+              onClose={() => {
+                setTouchPicked(null);
+              }}
+            />
+          ) : null}
           {picked ? (
             <SignalCard
               s={picked}

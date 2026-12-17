@@ -12,29 +12,13 @@ import { EodChart } from "../eod/EodChart";
 import { OrderbookLadder } from "../eod/OrderbookLadder";
 import { num, type Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
+import { FavourableCard, LevelsCard } from "../components/LevelTouch";
 
 /**
  * UI_SPEC §1: legend + stats strip, footprint chart, position card, ladder strip, terminal and the agent
  * network. Every cell shows "—" with a reason when its value is null; nothing is simulated (M11).
  * The footprint chart and ladder render from the engine snapshot once Phase 10's engine publishes it.
  */
-
-const STATS: readonly [string, string][] = [
-  ["Imb L1", "I1"],
-  ["Imb L5", "I5"],
-  ["Imb L10", "I10"],
-  ["Flow FI 60s", "flow_FI_60s"],
-  ["CVD session", "cvd_session"],
-  ["CVD 5m", "cvd_rolling"],
-  ["CVD slope", "cvd_slope"],
-  ["Divergence", "divergence"],
-  ["POC", "poc"],
-  ["VAH", "vah"],
-  ["VAL", "val"],
-  ["Price vs VA", "price_vs_va"],
-  ["Buy magnet", "buy_magnet"],
-  ["Sell magnet", "sell_magnet"],
-];
 
 function fmt(v: number | string | null | undefined): string {
   if (v === null || v === undefined) return "—";
@@ -45,70 +29,7 @@ function fmt(v: number | string | null | undefined): string {
   return v;
 }
 
-function tone(v: number | string | null | undefined): string {
-  if (typeof v !== "number") return "";
-  return v > 0 ? "up" : v < 0 ? "down" : "";
-}
-
-/** In session the stats strip reads the Orderbook desk's own §12.1 snapshot from the live view (§11). */
-function liveStats(
-  eod: Eod | null,
-): Record<string, number | string | null> | null {
-  const ob = eod?.orderbook;
-  if (!ob) return null;
-  const im = ob.imbalance;
-  const pp = ob.profile_passthrough;
-  const last = ob.last_price;
-  const va =
-    last === null || pp.vah === null || pp.val === null
-      ? null
-      : last > pp.vah
-        ? "ABOVE_VA"
-        : last < pp.val
-          ? "BELOW_VA"
-          : "INSIDE_VA";
-  const div = ob.cvd?.divergence;
-  return {
-    I1: im?.I1 ?? null,
-    I5: im?.I5 ?? null,
-    I10: im?.I10 ?? null,
-    flow_FI_60s: im?.flow_FI_60s ?? null,
-    cvd_session: ob.cvd?.session ?? null,
-    cvd_rolling: ob.cvd?.rolling ?? null,
-    cvd_slope: ob.cvd?.slope ?? null,
-    divergence:
-      div === null || div === undefined
-        ? null
-        : typeof div === "string"
-          ? div
-          : JSON.stringify(div),
-    poc: pp.poc,
-    vah: pp.vah,
-    val: pp.val,
-    price_vs_va: va,
-    buy_magnet: ob.magnets?.buy
-      ? `${ob.magnets.buy.price.toLocaleString("en-IN")} · ${ob.magnets.buy.score.toFixed(2)}`
-      : null,
-    sell_magnet: ob.magnets?.sell
-      ? `${ob.magnets.sell.price.toLocaleString("en-IN")} · ${ob.magnets.sell.score.toFixed(2)}`
-      : null,
-  };
-}
-
 /** CVD_QUALITY_LOW greys the CVD cells; POC/VAH/VAL are hollow while the profile is still developing (UI_SPEC §1.0). */
-function statClass(eod: Eod | null, key: string): string {
-  const ob = eod?.orderbook;
-  if (!ob) return "";
-  if (key.startsWith("cvd") && ob.cvd?.quality === "LOW") return " dim";
-  if (
-    ["poc", "vah", "val"].includes(key) &&
-    (ob.data_quality_flags ?? []).includes("PROFILE_DEVELOPING")
-  )
-    return " hollow";
-  if (["poc", "vah", "val"].includes(key) && !ob.profile_passthrough.available)
-    return " dim";
-  return "";
-}
 
 /** One thin dashed line from the chart's current-price tag to the ladder's last-price row (Orderbook §10). */
 function LinkLine({ dep }: { dep: unknown }): React.JSX.Element | null {
@@ -145,34 +66,6 @@ function LinkLine({ dep }: { dep: unknown }): React.JSX.Element | null {
       {seg ? <line x1={seg[0]} y1={seg[1]} x2={seg[2]} y2={seg[3]} /> : null}
     </svg>
   );
-}
-
-/** With the engine stopped, the stats strip shows the archived session's own levels (labelled EOD). */
-function eodStats(eod: Eod | null): Record<string, number | string | null> {
-  const i = eod?.indicators;
-  const last = eod?.bars.at(-1);
-  if (!i && !last) return {};
-  const vaPos =
-    i?.close === null ||
-    i?.close === undefined ||
-    i.vah === null ||
-    i.val === null
-      ? null
-      : i.close > i.vah
-        ? "ABOVE_VA"
-        : i.close < i.val
-          ? "BELOW_VA"
-          : "INSIDE_VA";
-  const delta = eod?.bars.some((b) => b.delta !== null)
-    ? eod.bars.reduce((s, b) => s + (b.delta ?? 0), 0)
-    : null;
-  return {
-    poc: i?.poc ?? null,
-    vah: i?.vah ?? null,
-    val: i?.val ?? null,
-    price_vs_va: vaPos,
-    cvd_session: delta,
-  };
 }
 
 /** Session context beside the position: today's levels, previous sessions, naked POCs, major S/R. */
@@ -282,8 +175,6 @@ export function Dashboard({
 }): React.JSX.Element {
   const eng = frame?.engine ?? null;
   const agents = useAgents();
-  const stats = eng?.stats ?? liveStats(eod) ?? eodStats(eod);
-  const live = eod?.orderbook !== undefined;
   const pos = eng?.positions ?? [];
   const lines = eng?.terminal ?? eod?.terminal ?? [];
   // the terminal has a fixed height (owner 2026-12-12 10:18) and scrolls inside: it follows the newest line
@@ -319,23 +210,11 @@ export function Dashboard({
           <i className="c-sell" /> sell magnet
         </span>
       </div>
-      <div className="stats">
-        {STATS.map(([label, key]) => (
-          <div
-            key={key}
-            className={`stat${statClass(eod, key)}`}
-            title={
-              eng
-                ? ""
-                : live
-                  ? "Orderbook desk, live view"
-                  : "engine not running: archived session"
-            }
-          >
-            <div className="k">{label}</div>
-            <div className={`v ${tone(stats[key])}`}>{fmt(stats[key])}</div>
-          </div>
-        ))}
+      {/* owner 2026-12-17: the Imb / Flow / CVD / POC / VA / magnet strip is replaced by the support / resistance
+          touch cards (engine/ind/touch_analysis.py): every level's touches and winner, and the favourable options */}
+      <div className="lt-cards">
+        <LevelsCard tc={eod?.touches} />
+        <FavourableCard tc={eod?.touches} />
       </div>
       <div className="main-grid">
         <LinkLine dep={eod?.live?.ts} />

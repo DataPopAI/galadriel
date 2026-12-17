@@ -2657,3 +2657,97 @@ table.health td {
 .st-rules {
   max-width: none;
 }
+/* support / resistance touches (owner 2026-12-17): who won each closed 5-minute touch; flipped levels yellow */
+.eod-chart .sr.flip rect {
+  fill: #facc15;
+}
+.eod-chart .sr.flip line {
+  stroke: #facc15;
+}
+.eod-chart .sr.flip .sr-label {
+  fill: #fde047;
+}
+.eod-chart .touch-bub {
+  cursor: pointer;
+}
+.eod-chart .touch-bub rect {
+  stroke: rgba(0, 0, 0, 0.35);
+  stroke-width: 1;
+}
+.eod-chart .touch-bub.buy rect {
+  fill: #16a34a;
+}
+.eod-chart .touch-bub.sell rect {
+  fill: #dc2626;
+}
+.eod-chart .touch-bub text {
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: #ffffff;
+  pointer-events: none;
+}
+.touch-card {
+  max-width: 440px;
+  max-height: 560px;
+  overflow: auto;
+}
+.touch-card .up {
+  color: var(--buy);
+}
+.touch-card .down {
+  color: var(--sell);
+}
+.lt-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 8px;
+}
+.lt-card {
+  overflow: auto;
+  max-height: 300px;
+  font-size: 12px;
+}
+.lt-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.lt-table th,
+.lt-table td {
+  padding: 2px 6px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.lt-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.lt-table tr.sup td:first-child {
+  color: #34d399;
+}
+.lt-table tr.res td:first-child {
+  color: #f472b6;
+}
+.lt-table tr.flip td:first-child,
+.lt-table tr.flip td:nth-child(2) {
+  color: #facc15;
+}
+.lt-table tr.cur {
+  background: rgba(250, 204, 21, 0.12);
+  outline: 1px solid rgba(250, 204, 21, 0.55);
+}
+.lt-table td.up,
+.lt-card .up {
+  color: var(--buy);
+}
+.lt-table td.down,
+.lt-card .down {
+  color: var(--sell);
+}
+@media (max-width: 1100px) {
+  .lt-cards {
+    grid-template-columns: 1fr;
+  }
+}
