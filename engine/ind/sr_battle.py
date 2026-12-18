@@ -150,6 +150,7 @@ TRAP_MAX_WICK = 0.5  # a confirmation candle with a ≥ 50 % wick back toward th
 # 1-minute close beyond the high (low) of the bar that made the pullback's extreme, with delta the breakout's way,
 # is the entry. Shallower than 38.2 % is chasing (no pullback yet), deeper than 61.8 % is a failing break.
 PB_MIN, PB_MAX = 0.382, 0.618
+REVERSAL_WINDOW = 2  # a failed break must close through the band's other side within 2 candles of the failure
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
 
@@ -208,6 +209,7 @@ class SrBattle:
         self.day_ctx: dict[str, Any] = {}
         self.noise_rule: dict[str, Any] | None = None
         self.pullbacks: dict[str, dict[str, Any]] = {}  # level id → the 1-minute pullback setup being watched
+        self.reversals: dict[str, dict[str, Any]] = {}  # level id → the failed-break reversal setup being watched
         self.vol_slots: dict[str, float] = {}  # "HH:MM" → mean 5-minute volume of the stored sessions
         self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
@@ -385,6 +387,12 @@ class SrBattle:
                                 quality.get(lid), live_now)  # fmt: skip
             if pb is not None:
                 self.pullbacks[lid] = pb
+            rv = self._reversal(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid),
+                                live_now)  # fmt: skip
+            if rv is not None:
+                self.reversals[lid] = rv
+            else:
+                self.reversals.pop(lid, None)
         self._lifecycle(closed, bars)
         self._check_verdicts(closed)
         # forming candle: the provisional reading and any setup waiting for the close
@@ -786,6 +794,7 @@ class SrBattle:
         return {
             "level_id": t["level_id"], "level": px, "band": [lo_b, hi_b], "role": t.get("role"), "t": t["t"],
             "start": st, "approach": t.get("approach"), "touch_type": t.get("touch_type"),
+            "near_gap": t.get("near_gap"),
             "outcome": t.get("outcome"), "candle": {"o": o, "h": h, "l": lo, "c": c, "volume": c_.get("volume"),
                                                      "delta": d, "delta_z": None if dz is None else round(dz, 2)},
             "groups": g, "buyer": round(bs, 1), "seller": round(ss_, 1), "D": round(bs - ss_, 1),
@@ -1061,8 +1070,10 @@ class SrBattle:
         # 1 location
         lo_b, hi_b = float(rec["band"][0]), float(rec["band"][1])
         loc_ok = (c >= float(rec["level"])) if side > 0 else (c <= float(rec["level"]))
-        gate(1, "Location", loc_ok, "closed on the defended side of the level" if loc_ok
-             else "closed on the attacker's side of the level")  # fmt: skip
+        near_txt = (f"; NEAR retest ({float(rec['near_gap']):.1f} pts short of the band)"
+                    if rec.get("touch_type") == "NEAR" and rec.get("near_gap") is not None else "")  # fmt: skip
+        gate(1, "Location", loc_ok, ("closed on the defended side of the level" if loc_ok
+             else "closed on the attacker's side of the level") + near_txt)  # fmt: skip
         # 2 valid level
         q = float((quality or {}).get("score") or 0.0)
         lv_ok = lv.get("state") not in ("RETIRED",) and q >= QUALITY_MIN
@@ -1330,6 +1341,92 @@ class SrBattle:
                 "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
                         f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
 
+    def _reversal(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
+        closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
+        rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, live_now: bool,
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families G (failed breakdown → BUY) / H (failed breakout → SELL), owner 2026-12-18 10:13: after a break
+        attempt fails, a 5-minute close beyond the band's OTHER side within REVERSAL_WINDOW candles of the failure is
+        the reversal. It passes the same anti-trap test as a breakout (displacement, delta z, RVol ≥ 1.2, confirmation
+        delta ≥ +5 %, wick, CVD — not loosened), then level quality, context, live data and R:R ≥ 1.5 with the stop
+        beyond the failed attempt's extreme. One signal per failure; display only."""
+        fail = next((e for e in reversed(events) if e["kind"] in ("FAILED_BREAKOUT", "FAILED_BREAKDOWN")), None)
+        if fail is None or not closed:
+            return None
+        buy = fail["kind"] == "FAILED_BREAKDOWN"
+        fam = "G_FAILED_BREAKDOWN_BUY" if buy else "H_FAILED_BREAKOUT_SELL"
+        direction = "BUY" if buy else "SELL"
+        sid = f"{fam}:{lid}:{str(fail['t'])[11:16]}"
+        if sid in self.signals:
+            return None
+        idx = {str(b["t"]): i for i, b in enumerate(closed)}
+        ia, i_att = idx.get(str(fail["t"])), idx.get(str(fail.get("attempt_t")))
+        if ia is None or i_att is None:
+            return None
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        ic = next((i for i in range(ia, min(len(closed), ia + REVERSAL_WINDOW + 1))
+                   if (float(closed[i]["c"]) > hi_b if buy else float(closed[i]["c"]) < lo_b)), None)  # fmt: skip
+        if ic is None:
+            if len(closed) - 1 >= ia + REVERSAL_WINDOW:
+                return None  # the failure never closed through the other side: no reversal
+            return {"family": fam, "status": f"WATCHING THE FAILED {'BREAKDOWN' if buy else 'BREAKOUT'} FOR A "
+                    "REVERSAL", "why": [f"failed at {str(fail['t'])[11:16]}; needs a 5-minute close "
+                                        f"{'above' if buy else 'below'} {hi_b if buy else lo_b:.1f}"]}  # fmt: skip
+        trap = self._trap_check(closed, ia, ic, buy, lo_b, hi_b, self.vol_slots)
+        cf = closed[ic]
+        aa = range5(closed[: ic + 1]) or 5.0
+        ext = (min(float(b["l"]) for b in closed[i_att : ic + 1]) if buy
+               else max(float(b["h"]) for b in closed[i_att : ic + 1]))  # fmt: skip
+        entry = float(cf["c"])
+        stop = ext - 0.1 * aa if buy else ext + 0.1 * aa
+        opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                      and str(z.get("id")) != lid) if buy else sorted(
+            (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+             and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+        target = opp[0] if opp else None
+        risk = abs(entry - stop)
+        rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+        econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+        q = float((quality or {}).get("score") or 0.0)
+        bias = ctx.get("bias")
+        counter = (bias == "BEARISH" and buy) or (bias == "BULLISH" and not buy)
+        gates = [
+            {"n": 16, "gate": "Failed break", "pass": True,
+             "why": f"{fail['kind'].replace('_', ' ').lower()} at {str(fail['t'])[11:16]} (attempt "
+                    f"{str(fail.get('attempt_t'))[11:16]})"},
+            {"n": 11, "gate": "Reversal clean, no trap", "pass": bool(trap["clean"]),
+             "why": "; ".join(trap["trap_signs"]) or (
+                 f"displacement {trap['displacement_atr']} ATR5, delta z {trap['delta_z']}, RVol {trap.get('rvol')}, "
+                 f"confirmation delta {trap.get('conf_delta_share')}")},
+            {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+            {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+             "why": f"market bias {bias}" + ("; countertrend" if counter else "")},
+            {"n": 6, "gate": "Data quality", "pass": live_now,
+             "why": "live" if live_now else "decided in a catch-up after a restart"},
+            {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+             and (econ is None or bool(econ.get("edge_ok"))),
+             "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
+            {"n": 9, "gate": "Risk controls", "pass": True,
+             "why": "display only — not routed to the Risk Desk or Execution"},
+        ]  # fmt: skip
+        if not all(g["pass"] for g in gates):
+            return {"family": fam, "status": "NO TRADE — REVERSAL NOT CONFIRMED", "gates": gates,
+                    "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
+        self.signals[sid] = {
+            "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+            "band": [lo_b, hi_b],
+            "t": cf["t"], "entry": round(entry, 2), "invalidation": round(stop, 2),
+            "option": self._contract(rows, direction, entry, stop, target),
+            "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+            "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+            "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+            "history": [{"t": cf["t"], "state": f"{direction}_CONFIRMED",
+                         "why": f"failed {'breakdown' if buy else 'breakout'} reversed through the band"}],
+        }  # fmt: skip
+        self.dirty = True
+        return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+
     def _setup_score(  # noqa: PLR0917
         self, rec: Mapping[str, Any], q: float, rr: float | None, econ: Mapping[str, Any] | None, counter: bool,
         dom: Mapping[str, Any], want: str,
@@ -1557,6 +1654,8 @@ class SrBattle:
             signal = str(lv_live["decision"]["status"])
         elif sig is not None and sig["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
             signal = sig["direction"]
+        elif (rv := self.reversals.get(lid)) and str(rv.get("status", "")).startswith("WATCHING"):
+            signal = str(rv["status"])
         elif (pb := self.pullbacks.get(lid)) and str(pb.get("status", "")).startswith(("WATCHING", "PULLBACK")):
             signal = str(pb["status"])
         elif brk and brk[-1]["kind"].endswith("_UNCONFIRMED"):
@@ -1568,7 +1667,8 @@ class SrBattle:
             "id": lid, "price": lv["price"], "low": lv["low"], "high": lv["high"], "role": role, "flipped": flipped,
             "map_state": lv.get("state"), "quality": quality, "dominance": dom,
             "last_touch": None if last is None else {"t": last["t"], "verdict": last["verdict"]["side"],
-                                                      "D": last["D"], "outcome": last.get("outcome")},
+                                                      "D": last["D"], "outcome": last.get("outcome"),
+                                                      "near_gap": last.get("near_gap")},
             "rejection": None if last is None else (last["groups"].get("price_action") or {}).get("detail", {}).get(
                 "rejection_buy" if role == "SUPPORT" else "rejection_sell"),
             "fakeouts": len(fake), "fakeout_last": fake[-1]["kind"] if fake else None,
@@ -1576,6 +1676,7 @@ class SrBattle:
             "live": None if lv_live is None else {"verdict": lv_live["verdict"]["side"], "D": lv_live["D"],
                                                    "status": lv_live["decision"]["status"]},
             "pullback": self.pullbacks.get(lid),
+            "reversal": self.reversals.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],
             "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,

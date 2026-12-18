@@ -369,3 +369,47 @@ def test_signal_option_contract_is_ce_for_buy_pe_for_sell() -> None:
     assert (pe["type"], pe["strike"]) == ("PE", 25700)
     assert pe["est_at_target"] > pe["buy_at"] > pe["est_at_stop"]
     assert sb._contract(rows[1:2], "BUY", 25685.0, 25670.0, 25740.0) is None  # no contract in the delta band
+
+
+def _k(i: int, o: float, h: float, lo: float, c: float, d: float, v: float) -> dict[str, Any]:  # noqa: PLR0917
+    t = (T0 + dt.timedelta(minutes=5 * i)).isoformat()
+    return {"t": t, "start": 555 + 5 * i, "o": o, "h": h, "l": lo, "c": c, "v": v, "delta": d, "delta_known": True,
+            "minutes": 5, "forming": False}  # fmt: skip
+
+
+def test_failed_breakdown_reversal_buy_with_unloosened_filters() -> None:
+    """Owner 2026-12-18 10:13: a failed breakdown that closes back through the band's top is a reversal BUY — with
+    the same RVol ≥ 1.2 and confirmation-delta ≥ +5 % limits as a breakout."""
+    lv = {"id": "S100", "price": 100.0, "low": 98.0, "high": 102.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R135", "price": 135.0, "low": 134.0, "high": 136.0}]
+    closed = [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(12)]
+    closed += [_k(12, 104, 104.5, 94, 95, -900, 1500),  # breakdown attempt
+               _k(13, 95, 101.5, 94.5, 101, 1500, 1500),  # back above the level: failed breakdown
+               _k(14, 101, 106.5, 100.8, 106, 1200, 4000)]  # fmt: skip  # closes above the band, buyers +30 %
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in closed}
+    ev = SrBattle._breaks(lv, closed, sb.vol_slots)
+    assert [e["kind"] for e in ev][-2:] == ["BREAKDOWN_ATTEMPT", "FAILED_BREAKDOWN"]
+    out = sb._reversal("S100", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True)
+    assert out is not None
+    assert out["status"] == "BUY CONFIRMED"
+    s = sb.signals[out["signal_id"]]
+    assert (s["family"], s["entry"], s["target"]) == ("G_FAILED_BREAKDOWN_BUY", 106.0, 134.0)
+    assert s["invalidation"] < 94.0
+    # the same reversal on light volume (RVol < 1.2) is refused — the limits are not loosened for reversals
+    sb2 = SrBattle()
+    sb2.vol_slots = {str(x["t"])[11:16]: 5000.0 for x in closed}
+    out2 = sb2._reversal("S100", lv, SrBattle._breaks(lv, closed, sb2.vol_slots), closed, {}, tgt, [],
+                         {"score": 100.0}, True)  # fmt: skip
+    assert out2 is not None
+    assert out2["status"] == "NO TRADE — REVERSAL NOT CONFIRMED"
+    assert any("relative volume" in w for w in out2["why"])
+    assert not sb2.signals
+
+
+def test_near_allowance_scales_with_volatility() -> None:
+    """Owner 2026-12-18 10:13: a candle a few points short of a level counts as a NEAR test (max(2, 0.15 × ATR5))."""
+    from engine.ind.touch_analysis import NEAR_ATR_FRAC, NEAR_PTS
+
+    assert NEAR_PTS == 2.0
+    assert NEAR_ATR_FRAC == 0.15

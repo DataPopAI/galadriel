@@ -96,6 +96,7 @@ export interface BattleLevel {
     verdict: string;
     D: number;
     outcome: string | null;
+    near_gap?: number | null;
   } | null;
   readonly rejection: number | null;
   readonly fakeouts: number;
@@ -104,6 +105,11 @@ export interface BattleLevel {
   readonly events: readonly BattleEvent[];
   readonly live: { verdict: string; D: number; status: string } | null;
   readonly signal: string;
+  readonly reversal?: {
+    family: string;
+    status: string;
+    why?: readonly string[];
+  } | null;
   readonly pullback?: {
     family: string;
     status: string;
@@ -261,6 +267,8 @@ const FAMILY: Record<string, string> = {
   D_BREAKDOWN_RETEST_SELL: "Breakdown-retest SELL",
   E_BREAKOUT_PULLBACK_BUY: "Breakout 1-min pullback BUY",
   F_BREAKDOWN_PULLBACK_SELL: "Breakdown 1-min pullback SELL",
+  G_FAILED_BREAKDOWN_BUY: "Failed-breakdown reversal BUY",
+  H_FAILED_BREAKOUT_SELL: "Failed-breakout reversal SELL",
 };
 export const familyName = (f: string | null | undefined): string =>
   f ? (FAMILY[f] ?? f) : "—";
@@ -377,7 +385,7 @@ export function BattleLevelsCard({
                       {r.live
                         ? `live: ${sideWord(r.live.verdict)} ${r.live.D > 0 ? "+" : ""}${n0(r.live.D)}`
                         : r.last_touch
-                          ? `${sideWord(r.last_touch.verdict)} ${r.last_touch.t.slice(11, 16)}`
+                          ? `${sideWord(r.last_touch.verdict)} ${r.last_touch.t.slice(11, 16)}${r.last_touch.near_gap === null || r.last_touch.near_gap === undefined ? "" : ` · NEAR (${r.last_touch.near_gap.toFixed(1)} pts short)`}`
                           : "—"}
                     </td>
                     <td
@@ -423,7 +431,12 @@ export function BattleLevelsCard({
                             : "muted"
                       }
                     >
-                      <span title={r.pullback?.why?.join("\n") ?? undefined}>
+                      <span
+                        title={
+                          (r.reversal?.why ?? r.pullback?.why)?.join("\n") ??
+                          undefined
+                        }
+                      >
                         {r.signal === "NONE" ? "—" : r.signal}
                       </span>
                     </td>

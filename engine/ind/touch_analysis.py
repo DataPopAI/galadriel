@@ -100,7 +100,10 @@ BREAKS = ("BROKE_DOWN", "BROKE_UP")
 STRENGTH_W = {"record": 0.20, "recent": 0.15, "trend": 0.10, "bounce": 0.15, "retests": 0.10, "pace": 0.05,
               "writers": 0.10, "wall": 0.05, "book": 0.05, "live": 0.05}  # fmt: skip
 DELTA_WINDOW = 24  # the last 2 hours of 5-minute deltas set the delta scale
-NEAR_PTS = 2.0  # a candle within 2 index points of a band counts as testing it (NEAR)
+NEAR_PTS = 2.0  # the floor: a candle within 2 index points of a band counts as testing it (NEAR)
+# owner 2026-12-18 10:13: the about-to-touch allowance scales with volatility — max(NEAR_PTS, 0.15 × ATR5 known at
+# that candle's start), so a level tested from a few points outside is not missed on a volatile day
+NEAR_ATR_FRAC = 0.15
 CELL = 5.0  # footprint rows are 5 index points (the chart draws [p, p + 5))
 STEP = 50.0  # Nifty strike step
 SYSTEM_DELTA_BAND = (0.45, 0.65)  # the trend / ORB strategies' delta band (agents/trend.py, agents/orb.py)
@@ -405,6 +408,7 @@ class TouchAnalyzer:
             "level_state": lv.get("state"), "t": b["t"], "start": b["start"],
             "approach": "FROM_ABOVE" if from_above else "FROM_BELOW",
             "touch_type": touch_type, "outcome": outcome, "rejected": rejected,
+            "near_gap": round(max(lo - hi_b, lo_b - h), 1) if touch_type == "NEAR" else None,
             "winner": "BUYERS" if buyers else "SELLERS", "marginal": marginal, "contested": contested,
             "groups": grp, "score": round(100 * abs(total)),
             "S": round(total, 3), "coverage": round(wsum / sum(WEIGHTS.values()), 2),
@@ -467,13 +471,16 @@ class TouchAnalyzer:
         ctx = {"rows": rows, "basis": basis, "profile": profile or {}, "fut_now": fut_oi}
         closed = [x for x in b5 if x is not forming]
         live: list[dict[str, Any]] = []
+        from engine.ind.sr_battle import range5  # noqa: PLC0415  (sr_battle imports this module)
+
         for i, b in enumerate(b5):
+            near_pts = max(NEAR_PTS, NEAR_ATR_FRAC * (range5(b5[:i]) or 0.0))
             for lid, lv in self.levels.items():
                 if (
                     lid not in drawn  # a level no longer drawn gets no new touches; its history is kept
                     or lv.get("state") == "RETIRED"
-                    or float(b["l"]) > float(lv["high"]) + NEAR_PTS
-                    or float(b["h"]) < float(lv["low"]) - NEAR_PTS
+                    or float(b["l"]) > float(lv["high"]) + near_pts
+                    or float(b["h"]) < float(lv["low"]) - near_pts
                 ):
                     continue
                 key = f"{lid}@{b['start']}"

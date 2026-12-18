@@ -1,16 +1,6 @@
 import { srHoverText } from "../components/SrCommentary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  TouchGroupCard,
-  groupTouches,
-  type BattleCtx,
-  type TouchGroup,
-} from "../components/LevelTouch";
-import {
-  BattleSignalCard,
-  touchKey,
-  type BattleSignal,
-} from "../components/Battle";
+import { BattleSignalCard, type BattleSignal } from "../components/Battle";
 import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
@@ -506,37 +496,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [showSr, setShowSr] = useState(true);
   const [sigOn, setSigOn] = useState(true);
   const [picked, setPicked] = useState<Signal | null>(null);
-  // the touch bubble whose popover is open (owner 2026-12-17: any click on the chart closes it)
-  const [touchPicked, setTouchPicked] = useState<TouchGroup | null>(null);
-  // the battle engine's verdicts colour the bubbles (green buyers, red sellers, amber inconclusive)
-  const battleCtx = useMemo<BattleCtx | undefined>(() => {
-    const b = eod.battle;
-    if (!b) return undefined;
-    return {
-      touches: new Map(
-        b.touches.map((t) => [touchKey(t.level_id, t.start), t]),
-      ),
-      levels: new Map(b.levels.map((l) => [l.id, l])),
-      names: b.group_names,
-    };
-  }, [eod.battle]);
   const [sigPicked, setSigPicked] = useState<BattleSignal | null>(null);
-  const touchGroups = useMemo(
-    () =>
-      groupTouches(
-        // bubbles only for the six drawn levels (owner 2026-12-18 00:41), and only decisive verdicts: an
-        // inconclusive touch stays in the table and the popover, off the chart (owner 2026-12-18 07:27)
-        (eod.touches?.touches ?? []).filter(
-          (t) =>
-            (eod.sr_zones ?? []).some((z) => z.id === t.level_id) &&
-            battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict
-              .side !== "INCONCLUSIVE",
-        ),
-        (t) =>
-          battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict.side,
-      ),
-    [eod.touches, eod.sr_zones, battleCtx],
-  );
   const [bubOn, setBubOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
@@ -770,7 +730,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   };
 
   const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
-    setTouchPicked(null);
     setSigPicked(null);
     if (e.button !== 0) return;
     const r = e.currentTarget.getBoundingClientRect();
@@ -1595,92 +1554,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   </g>
                 );
               })}
-              {/* who won each closed 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17):
-                  drawn on the 5-minute chart only, and only once the touching candle has closed */}
-              {tf === 5
-                ? (() => {
-                    // one bubble per side per cluster (owner 2026-12-17 09:01), anchored at that side's latest
-                    // touch; bubbles that would overlap are stacked away from the candles, never drawn on top
-                    const placed: {
-                      x0: number;
-                      x1: number;
-                      y0: number;
-                      y1: number;
-                    }[] = [];
-                    const H_B = 18;
-                    const items = touchGroups
-                      .map((g) => {
-                        const t = g.touches.at(-1);
-                        if (!t) return null;
-                        const i = barAt(t.t);
-                        if (i === undefined || i < i0 || i >= i1) return null;
-                        return { g, t, i };
-                      })
-                      .filter(
-                        (
-                          v,
-                        ): v is {
-                          g: TouchGroup;
-                          t: (typeof touchGroups)[number]["touches"][number];
-                          i: number;
-                        } => v !== null,
-                      )
-                      .sort((a, b) => a.i - b.i);
-                    return items.map(({ g, t, i }) => {
-                      const buy = g.winner === "BUYERS";
-                      const mixed = g.winner === "INCONCLUSIVE";
-                      const below = t.approach === "FROM_ABOVE";
-                      const n = g.touches.length;
-                      const label = `${mixed ? "Mixed" : `♛ ${buy ? "Buyers" : "Sellers"}`}${n > 1 ? ` ×${String(n)}` : ""}`;
-                      const wB = 12 + label.length * 6.4;
-                      const lowest = Math.min(
-                        ...g.touches.map((u) => u.candle.l),
-                      );
-                      const highest = Math.max(
-                        ...g.touches.map((u) => u.candle.h),
-                      );
-                      let yTop = below ? y(lowest) + 6 : y(highest) - 6 - H_B;
-                      const x0 = x(i) - wB / 2;
-                      const x1 = x0 + wB;
-                      for (let k = 0; k < 12; k += 1) {
-                        const hit = placed.some(
-                          (p) =>
-                            x0 < p.x1 + 2 &&
-                            x1 > p.x0 - 2 &&
-                            yTop < p.y1 + 2 &&
-                            yTop + H_B > p.y0 - 2,
-                        );
-                        if (!hit) break;
-                        yTop += below ? H_B + 3 : -(H_B + 3);
-                      }
-                      placed.push({ x0, x1, y0: yTop, y1: yTop + H_B });
-                      return (
-                        <g
-                          key={`tb${g.key}`}
-                          className={`touch-bub ${mixed ? "mixed" : buy ? "buy" : "sell"}`}
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            setTouchPicked(g);
-                          }}
-                        >
-                          <rect
-                            x={x0}
-                            y={yTop}
-                            width={wB}
-                            height={H_B}
-                            rx={3}
-                          />
-                          <text x={x(i)} y={yTop + 13} textAnchor="middle">
-                            {label}
-                          </text>
-                          <title>{`${label} · ${t.role.toLowerCase()} ${t.level.toFixed(0)} · ${String(n)} of ${String(g.cluster.length)} touches in this cluster — click for details`}</title>
-                        </g>
-                      );
-                    });
-                  })()
-                : null}
               {/* BUY / SELL setups that passed every gate (engine/ind/sr_battle.py): a pointed tag at the signal
-                  candle, distinct from the touch bubbles; display only */}
+                  candle, display only */}
               {tf === 5
                 ? (eod.battle?.signals ?? []).map((sg) => {
                     const i = barAt(sg.t);
@@ -2331,16 +2206,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               </text>
             </g>
           </svg>
-          {touchPicked ? (
-            <TouchGroupCard
-              key={touchPicked.key}
-              g={touchPicked}
-              battle={battleCtx}
-              onClose={() => {
-                setTouchPicked(null);
-              }}
-            />
-          ) : null}
           {sigPicked ? (
             <BattleSignalCard
               key={sigPicked.id}
