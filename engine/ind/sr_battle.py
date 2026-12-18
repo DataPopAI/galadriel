@@ -132,6 +132,14 @@ TRACK_UNTIL = dt.time(15, 15)
 # through the level. If that next candle closes back on the trade's side, the strike is withdrawn as a retracement.
 EXIT1_DELTA_SHARE = 0.20  # the strike candle's delta ≥ 20 % of its volume against the trade
 EXIT1_REL_VOLUME = 1.0  # and its volume ≥ the median of the 10 minutes before
+# 1-minute exit PRESSURE (owner 2026-12-18 12:49 / 12:52): order flow and options evidence on each closed 1-minute
+# candle, + = pressure against the trade. High pressure on a close beyond the entry exits at once; low pressure
+# (absorption, bids refilling) lets a dip through the level stand. Weights and thresholds are priors.
+PRESSURE_W = {"flow": 0.25, "cvd": 0.15, "footprint": 0.15, "big_prints": 0.10, "book": 0.15, "options": 0.10,
+              "structure": 0.10}  # fmt: skip
+PRESSURE_EXIT = 0.6  # a 1-minute close beyond the entry with pressure ≥ 0.6 exits immediately
+PRESSURE_HOLD = 0.2  # a 1-minute strike through the level with pressure ≤ 0.2 is an absorbed dip: no strike
+PRESSURE_MIN_PARTS = 3
 QUALITY_MIN = 40.0
 SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
@@ -243,7 +251,9 @@ class SrBattle:
         self.fast: dict[
             str, dict[str, Any]
         ] = {}  # level id → the latest fast-entry decision  # level id → the failed-break reversal setup being watched
-        self.vol_slots: dict[str, float] = {}  # "HH:MM" → mean 5-minute volume of the stored sessions
+        self.vol_slots: dict[str, float] = {}
+        # "HH:MM" → order-book / option readings sampled during that minute (first, last), for the exit pressure
+        self.min_samples: dict[str, dict[str, Any]] = {}  # "HH:MM" → mean 5-minute volume of the stored sessions
         self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
 
@@ -258,6 +268,7 @@ class SrBattle:
         if body.get("day") == (self.day.isoformat() if self.day else None):
             self.records = dict(body.get("records") or {})
             self.signals = dict(body.get("signals") or {})
+            self.min_samples = dict(body.get("min_samples") or {})
             for r in self.records.values():
                 r["restored"] = True
 
@@ -267,7 +278,8 @@ class SrBattle:
         tmp = self.path.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps({"day": self.day.isoformat(), "records": self.records,
-                                       "signals": self.signals}, default=str))  # fmt: skip
+                                       "signals": self.signals, "min_samples": self.min_samples},
+                                      default=str))  # fmt: skip
             os.replace(tmp, self.path)
             self.dirty = False
         except OSError:
@@ -358,6 +370,8 @@ class SrBattle:
                 "role": t["role"], "state": "UNLISTED"})  # fmt: skip
         opts = options or {}
         rows = [r for r in opts.get("rows") or [] if r.get("expiry") in (None, opts.get("expiry"))]
+        if live_now and bars and bars[-1].get("forming"):
+            self._sample_minute(str(bars[-1]["t"])[11:16], ob, rows, _f(bars[-1].get("c")))
         ctx = self._context(
             closed,
             a,
@@ -1777,6 +1791,9 @@ class SrBattle:
                     s["exit"] = {"t": x1["t"], "price": round(float(x1["price"]), 2), "result": "EXIT_1MIN"}
                     s["history"].append({"t": x1["t"], "state": "SIGNAL_CLOSED", "why": "; ".join(x1["why"]),
                                          "price": round(float(x1["price"]), 2)})  # fmt: skip
+                    if x1.get("pressure"):
+                        s["result"] = "EXIT_PRESSURE"
+                        s["exit"]["result"] = "EXIT_PRESSURE"
                     self.dirty = True
                     break
                 if hit:
@@ -1799,6 +1816,101 @@ class SrBattle:
                 self.dirty = True
                 break
 
+    def _sample_minute(
+        self, key: str, ob: Mapping[str, Any] | None, rows: Sequence[Mapping[str, Any]], fut: float | None
+    ) -> None:
+        """First and last readings of the forming minute: book imbalance, bid-side pulls / ask-side icebergs and the
+        reverse, and the open signals' option premium and OI (owner 2026-12-18 12:52)."""
+        rd: dict[str, Any] = {"fut": fut}
+        if ob:
+            rd["I5"] = _f((ob.get("imbalance") or {}).get("I5"))
+            cnt = {"pull_bid": 0, "pull_ask": 0, "ice_bid": 0.0, "ice_ask": 0.0}
+            for r in ob.get("per_row") or []:
+                side = str(r.get("side") or "")
+                if side in ("BID", "ASK"):
+                    cnt["pull_" + side.lower()] += 1 if r.get("pulled_est") else 0
+                    cnt["ice_" + side.lower()] = max(cnt["ice_" + side.lower()], _f(r.get("iceberg_score")) or 0.0)
+            rd.update(cnt)
+        syms = {str((x.get("option") or {}).get("symbol")) for x in self.signals.values()
+                if x.get("state") in ("BUY_CONFIRMED", "SELL_CONFIRMED") and x.get("option")}  # fmt: skip
+        rd["opt"] = {str(r.get("symbol")): [_f(r.get("ltp")), _f(r.get("oi"))] for r in rows
+                     if str(r.get("symbol")) in syms}  # fmt: skip
+        d = self.min_samples.setdefault(key, {})
+        d.setdefault("first", rd)
+        d["last"] = rd
+        if len(self.min_samples) > 400:
+            for k in sorted(self.min_samples)[:-400]:
+                self.min_samples.pop(k, None)
+
+    def _pressure(
+        self, s: Mapping[str, Any], m: Mapping[str, Any], allm: Sequence[Mapping[str, Any]], i: int
+    ) -> dict[str, Any]:
+        """Exit pressure of one closed 1-minute candle against an open signal (owner 2026-12-18 12:49): delta share,
+        CVD acceleration, footprint (stacked imbalances against vs absorption at the extreme), large prints against,
+        the book (imbalance and pulls / icebergs), the option's premium against what its delta implies and its OI,
+        and the 1-minute structure. Each part in [−1, 1] (+ = against the trade); missing data is left out."""
+        up = s["direction"] == "BUY"
+        sgn = 1 if up else -1
+        parts: dict[str, float] = {}
+        c, h, lo, v = float(m["c"]), float(m["h"]), float(m["l"]), float(m.get("v") or 0)
+        d = _f(m.get("delta"))
+        if d is not None and v > 0:
+            parts["flow"] = _clip(-sgn * d / v / 0.3)
+        ds = [_f(x.get("delta")) for x in allm[max(0, i - 30) : i + 1]]
+        dk = [x for x in ds if x is not None]
+        if len(dk) >= 8 and d is not None:
+            scale = 1.4826 * statistics.median([abs(x) for x in dk]) or 1.0
+            d3 = sum(x for x in dk[-3:])
+            parts["cvd"] = math.tanh(-sgn * d3 / (3 * scale))
+        cells = [x for x in (m.get("cells") or []) if isinstance(x, list | tuple) and len(x) >= 3]
+        if cells:
+            cells = sorted(cells, key=lambda x: float(x[0]))
+            against = [float(x[1] if up else x[2]) for x in cells]  # sold at the bid (BUY) / bought at the ask (SELL)
+            withv = [float(x[2] if up else x[1]) for x in cells]
+            run = best = 0
+            for a_, w_ in zip(against, withv, strict=True):
+                run = run + 1 if a_ >= 3 * max(w_, 1.0) else 0
+                best = max(best, run)
+            ext = against[:2] if up else against[-2:]
+            med = statistics.median(against) or 1.0
+            rng = max(h - lo, 1e-9)
+            held = ((c - lo) if up else (h - c)) / rng >= 0.5
+            absorbed = max(ext) >= 2 * med and held
+            parts["footprint"] = 1.0 if best >= 3 else (-1.0 if absorbed else 0.0)
+            day_cells = [float(x[1] if up else x[2]) for y in allm[: i + 1] for x in (y.get("cells") or [])
+                         if isinstance(x, list | tuple) and len(x) >= 3]  # fmt: skip
+            if len(day_cells) >= 50:
+                p90 = sorted(day_cells)[int(0.9 * (len(day_cells) - 1))]
+                parts["big_prints"] = 1.0 if max(against) >= p90 > 0 else 0.0
+        smp = self.min_samples.get(str(m.get("t"))[11:16]) or {}
+        f0, f1 = smp.get("first") or {}, smp.get("last") or {}
+        if f1.get("I5") is not None:
+            i5 = float(f1["I5"])
+            di = i5 - float(f0.get("I5") or i5)
+            pulls = (f1.get("pull_bid", 0) - f1.get("pull_ask", 0)) * (1 if up else -1)
+            ice = (float(f1.get("ice_ask", 0.0)) - float(f1.get("ice_bid", 0.0))) * (1 if up else -1)
+            parts["book"] = _clip(-sgn * i5 / 0.5 * 0.5 - sgn * di / 0.5 * 0.3 + math.tanh(pulls / 3) * 0.1
+                                  + _clip(ice) * 0.1)  # fmt: skip
+        opt = s.get("option") or {}
+        sym = str(opt.get("symbol"))
+        o0, o1 = (f0.get("opt") or {}).get(sym), (f1.get("opt") or {}).get(sym)
+        if o0 and o1 and None not in (o0[0], o1[0], f0.get("fut"), f1.get("fut")) and opt.get("delta") is not None:
+            dprem = float(o1[0]) - float(o0[0])
+            implied = float(opt["delta"]) * (float(f1["fut"]) - float(f0["fut"]))
+            e_opt = math.tanh(-(dprem - implied) / 2.0)  # premium below what delta implies = sellers of the option
+            if o0[1] is not None and o1[1] is not None and float(o1[1]) > float(o0[1]) and dprem < 0:
+                e_opt = min(1.0, e_opt + 0.3)  # writers adding as the premium falls
+            parts["options"] = e_opt
+        prev = allm[max(0, i - 5) : i]
+        if prev:
+            swing = min(float(x["l"]) for x in prev) if up else max(float(x["h"]) for x in prev)
+            parts["structure"] = 1.0 if ((c < swing) if up else (c > swing)) else 0.0
+        if len(parts) < PRESSURE_MIN_PARTS:
+            return {"score": None, "parts": parts}
+        wsum = sum(PRESSURE_W[k] for k in parts)
+        return {"score": round(sum(PRESSURE_W[k] * x for k, x in parts.items()) / wsum, 3),
+                "parts": {k: round(x, 2) for k, x in parts.items()}}  # fmt: skip
+
     def _exit_1m(
         self, s: dict[str, Any], mins: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]]
     ) -> dict[str, Any] | None:
@@ -1816,10 +1928,22 @@ class SrBattle:
         pos = {str(m.get("t")): i for i, m in enumerate(allm)}
         strike: Mapping[str, Any] | None = None
         withdrawn: list[str] = []
+        entry = float(s["entry"])
+        absorbed: list[str] = []
         for m in mins:
             c, v = float(m["c"]), float(m.get("v") or 0)
             d = float(m["delta"]) if m.get("delta") is not None else None
             through = (c < lvl) if up else (c > lvl)
+            pr = self._pressure(s, m, allm, pos.get(str(m.get("t")), 0))
+            score = pr["score"]
+            if score is not None and score >= PRESSURE_EXIT and ((c < entry) if up else (c > entry)):
+                s["warning_1m"] = None
+                s["withdrawn_1m"] = withdrawn
+                s["absorbed_1m"] = absorbed
+                return {"t": m["t"], "at": _ist(m["t"]), "price": c, "pressure": pr,
+                        "why": [f"1-minute exit on heavy {'selling' if up else 'buying'}: {str(m['t'])[11:16]} closed "
+                                f"{c:.1f} beyond the entry {entry:.1f}, pressure {score:.2f} "
+                                f"({', '.join(f'{k} {x:+.1f}' for k, x in pr['parts'].items())})"]}  # fmt: skip
             if strike is not None:
                 if through:
                     s["warning_1m"] = None
@@ -1839,12 +1963,16 @@ class SrBattle:
             strong = d is not None and v > 0 and -sgn * d / v >= EXIT1_DELTA_SHARE
             heavy = med > 0 and v / med >= EXIT1_REL_VOLUME
             if through and strong and heavy:
-                strike = m
+                if score is not None and score <= PRESSURE_HOLD:
+                    absorbed.append(str(m["t"]))  # flow says the dip is being absorbed: no strike
+                else:
+                    strike = m
         s["warning_1m"] = None if strike is None else {
             "t": strike["t"], "price": float(strike["c"]),
             "why": f"1-minute close through the level {lvl:.1f} with strong opposite flow — closing if the next "
                    "1-minute candle also closes through it"}  # fmt: skip
         s["withdrawn_1m"] = withdrawn
+        s["absorbed_1m"] = absorbed
         return None
 
     def _warn(self, s: dict[str, Any], after: Sequence[Mapping[str, Any]], aa: float) -> None:
