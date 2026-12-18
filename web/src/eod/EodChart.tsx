@@ -1565,6 +1565,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 if (i === undefined) return null;
                 const iw = sg.warning?.t ? barAt(sg.warning.t) : undefined;
                 const ix = sg.exit?.t ? barAt(sg.exit.t) : undefined;
+                const ip = sg.warning_pressure?.t
+                  ? barAt(sg.warning_pressure.t)
+                  : undefined;
                 const iEnd =
                   ix ?? (sg.state.endsWith("CONFIRMED") ? i1 - 1 : i);
                 if (iEnd < i0 || i >= i1) return null;
@@ -1664,6 +1667,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       >
                         ⚠
                         <title>{`Exit warning ${sg.warning.t.slice(11, 16)}: ${sg.warning.why.join("; ")}`}</title>
+                      </text>
+                    ) : null}
+                    {ip !== undefined &&
+                    ip >= i0 &&
+                    ip < i1 &&
+                    sg.warning_pressure ? (
+                      <text
+                        className="sig-warn press"
+                        x={x(ip)}
+                        y={y(sg.warning_pressure.price) - 8}
+                        textAnchor="middle"
+                      >
+                        ⚠
+                        <title>{`Pressure building ${sg.warning_pressure.t.slice(11, 16)}: ${sg.warning_pressure.why}`}</title>
                       </text>
                     ) : null}
                     {ix !== undefined &&

@@ -2894,3 +2894,4 @@ table.health td {
 .sr-sig text.sig-lbl.sl { fill: #d9534f; }
 .sr-sig text.sig-warn { font-size: 14px; fill: #e0a800; stroke: none; }
 .sr-sig text.sig-exit { font-size: 13px; font-weight: 700; fill: var(--fg, #ccc); stroke: none; }
+.sr-sig text.sig-warn.press { fill: #f28c28; }

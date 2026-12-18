@@ -161,6 +161,12 @@ export interface BattleSignal {
   readonly warning_1m?: { t: string; price: number; why: string } | null;
   readonly withdrawn_1m?: readonly string[];
   readonly absorbed_1m?: readonly string[];
+  readonly warning_pressure?: {
+    t: string;
+    price: number;
+    score: number;
+    why: string;
+  } | null;
   readonly past?: boolean;
   readonly exit?: {
     t: string | null;
@@ -753,6 +759,15 @@ export function BattleSignalCard({
               <td>
                 {s.warning_1m.t.slice(11, 16)} at{" "}
                 {s.warning_1m.price.toFixed(1)}: {s.warning_1m.why}
+              </td>
+            </tr>
+          ) : null}
+          {s.warning_pressure ? (
+            <tr className="sr-warn">
+              <td>⚠ Pressure building</td>
+              <td>
+                {s.warning_pressure.t.slice(11, 16)} at{" "}
+                {s.warning_pressure.price.toFixed(1)}: {s.warning_pressure.why}
               </td>
             </tr>
           ) : null}

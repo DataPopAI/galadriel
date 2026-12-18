@@ -140,6 +140,8 @@ PRESSURE_W = {"flow": 0.25, "cvd": 0.15, "footprint": 0.15, "big_prints": 0.10, 
 PRESSURE_EXIT = 0.6  # a 1-minute close beyond the entry with pressure ≥ 0.6 exits immediately
 PRESSURE_HOLD = 0.2  # a 1-minute strike through the level with pressure ≤ 0.2 is an absorbed dip: no strike
 PRESSURE_MIN_PARTS = 3
+PRESSURE_ENTRY_MAX = 0.0  # a fast / 1-minute pullback entry needs pressure ≤ 0 (in the trade's favour) on its minute
+PRESSURE_WARN = 0.4  # 2 consecutive minutes ≥ 0.4 while the trade is in profit: "pressure building" warning
 QUALITY_MIN = 40.0
 SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
@@ -434,7 +436,9 @@ class SrBattle:
                                 quality.get(lid), live_now)  # fmt: skip
             if pb is not None:
                 self.pullbacks[lid] = pb
-            fe = self._fast(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid), live_now)
+            fe = self._fast(
+                lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid), live_now, bars
+            )
             if fe is not None:
                 self.fast[lid] = fe
             rv = self._reversal(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid),
@@ -1374,6 +1378,8 @@ class SrBattle:
                             + ("" if pv <= iv else ": selling into the pullback is heavier than the break")},
                     {"n": 15, "gate": "1-minute trigger", "pass": True,
                      "why": f"{b['t'][11:16]} closed {c:.1f} past the pullback bar's {ref:.1f} with delta {d1:+.0f}"},
+                    self._entry_pressure_gate(direction, self._contract(rows, direction, entry, stop, target), bars,
+                                              str(b["t"])),
                     {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
                     {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
                      "why": f"market bias {bias}" + ("; countertrend" if counter else "")
@@ -1468,6 +1474,7 @@ class SrBattle:
         self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
         closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
         rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, live_now: bool,
+        bars: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any] | None:  # fmt: skip
         """Families I (fast breakout BUY) / J (fast breakdown SELL), owner 2026-12-18 11:40: the entry at the close of
         the breakout candle when that candle alone is clean (``_fast_check``), else at the close of the confirmation
@@ -1512,7 +1519,17 @@ class SrBattle:
         q = float((quality or {}).get("score") or 0.0)
         bias = ctx.get("bias")
         counter = (bias == "BEARISH" and up) or (bias == "BULLISH" and not up)
+        cf_t = _ist(cf["t"])
+        last_min = None if cf_t is None else cf_t + dt.timedelta(minutes=4)
+        pgate = (
+            self._entry_pressure_gate(
+                direction, self._contract(rows, direction, entry, stop, target), bars, last_min.isoformat()
+            )
+            if bars and last_min is not None
+            else {"n": 18, "gate": "1-minute pressure", "pass": True, "why": "no 1-minute bars: not judged"}
+        )
         gates = [
+            pgate,
             {"n": 17, "gate": f"Clean {trigger.lower()}", "pass": clean,
              "why": "; ".join(signs) or ", ".join(f"{k} {v}" for k, v in chk.items() if k != "open" and v is not None)},
             {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
@@ -1911,6 +1928,26 @@ class SrBattle:
         return {"score": round(sum(PRESSURE_W[k] * x for k, x in parts.items()) / wsum, 3),
                 "parts": {k: round(x, 2) for k, x in parts.items()}}  # fmt: skip
 
+    def _entry_pressure_gate(
+        self, direction: str, option: Mapping[str, Any] | None, bars: Sequence[Mapping[str, Any]], t: str
+    ) -> dict[str, Any]:
+        """Gate 18 (owner 2026-12-18 13:04): the exit pressure of the entry minute, read for the trade's side, must be
+        ≤ 0 — buyers absorbing, bids building, the option firm. Too few readings → passes, flagged."""
+        allm = [m for m in bars if not m.get("forming")]
+        i = next((k for k, m in enumerate(allm) if str(m.get("t")) == t), None)
+        if i is None:
+            return {"n": 18, "gate": "1-minute pressure", "pass": True, "why": "entry minute not found: not judged"}
+        pr = self._pressure({"direction": direction, "option": option or {}}, allm[i], allm, i)
+        sc = pr["score"]
+        if sc is None:
+            return {"n": 18, "gate": "1-minute pressure", "pass": True,
+                    "why": f"too few readings ({', '.join(pr['parts']) or 'none'}): not judged"}  # fmt: skip
+        ok = sc <= PRESSURE_ENTRY_MAX
+        return {"n": 18, "gate": "1-minute pressure", "pass": ok,
+                "why": f"pressure {sc:+.2f} on {t[11:16]} ("
+                + ", ".join(f"{k} {x:+.1f}" for k, x in pr["parts"].items()) + ")"
+                + ("" if ok else f" — against the trade (needs ≤ {PRESSURE_ENTRY_MAX:+.1f})")}  # fmt: skip
+
     def _exit_1m(
         self, s: dict[str, Any], mins: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]]
     ) -> dict[str, Any] | None:
@@ -1930,12 +1967,25 @@ class SrBattle:
         withdrawn: list[str] = []
         entry = float(s["entry"])
         absorbed: list[str] = []
+        prev_sc: float | None = None
+        s["warning_pressure"] = None
         for m in mins:
             c, v = float(m["c"]), float(m.get("v") or 0)
             d = float(m["delta"]) if m.get("delta") is not None else None
             through = (c < lvl) if up else (c > lvl)
             pr = self._pressure(s, m, allm, pos.get(str(m.get("t")), 0))
             score = pr["score"]
+            in_profit = (c > entry) if up else (c < entry)
+            if (s["warning_pressure"] is None and score is not None and prev_sc is not None and in_profit
+                    and score >= PRESSURE_WARN and prev_sc >= PRESSURE_WARN):  # fmt: skip
+                pw_why = (f"pressure building against the trade ({prev_sc:+.2f}, {score:+.2f} on two minutes) while "
+                          f"{abs(c - entry):.1f} pts in profit — consider taking profit")  # fmt: skip
+                s["warning_pressure"] = {"t": m["t"], "price": c, "score": score, "why": pw_why}
+                if not any(h.get("state") == "PRESSURE_WARNING" for h in s.get("history") or []):
+                    s.setdefault("history", []).append({"t": m["t"], "state": "PRESSURE_WARNING", "price": c,
+                                                        "why": pw_why})  # fmt: skip
+                    self.dirty = True
+            prev_sc = score
             if score is not None and score >= PRESSURE_EXIT and ((c < entry) if up else (c > entry)):
                 s["warning_1m"] = None
                 s["withdrawn_1m"] = withdrawn

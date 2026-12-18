@@ -526,3 +526,26 @@ def test_range5_series_matches_range5_on_every_prefix() -> None:
 
     b5 = [_k(i, 100 + i % 7, 104 + i % 5, 96 - i % 3, 100 + i % 4, 0, 1000) for i in range(40)]
     assert range5_series(b5) == [range5(b5[: i + 1]) for i in range(len(b5))]
+
+
+def test_entry_pressure_gate_and_pressure_warning() -> None:
+    """Owner 2026-12-18 13:04: entries need 1-minute pressure in their favour; two minutes of building pressure while
+    in profit raise a 'consider taking profit' warning."""
+    sb = SrBattle()
+    quiet = [_m1(k, 100 + (k % 2), 100) for k in range(0, 20)]
+    selling = {**_m1(20, 100.5, -700, 2000), "cells": [[100.0, 600, 50, 0], [100.5, 600, 50, 0], [101.0, 600, 50, 0]]}
+    buying = {**_m1(20, 101.5, 700, 2000), "cells": [[101.0, 50, 600, 0], [101.5, 50, 600, 0]]}
+    g_bad = sb._entry_pressure_gate("BUY", None, [*quiet, selling], selling["t"])
+    g_ok = sb._entry_pressure_gate("BUY", None, [*quiet, buying], buying["t"])
+    assert (g_bad["n"], g_bad["pass"], g_ok["pass"]) == (18, False, True)
+    # the warning: in profit (entry 95), two minutes of heavy selling pressure
+    sig = {"id": "w", "family": "I_FAST_BREAKOUT_BUY", "direction": "BUY", "level": 90.0, "entry": 95.0,
+           "invalidation": 88.0, "target": 140.0, "rr": 6.0, "state": "BUY_CONFIRMED", "t": T0.isoformat(),
+           "history": []}  # fmt: skip
+    two = [*quiet, selling, {**selling, "t": _m1(21, 0, 0)["t"], "c": 100.2, "l": 99.2, "h": 101.2}]
+    sb.signals = {"w": sig}
+    sb._lifecycle([], two)
+    w = sb.signals["w"]["warning_pressure"]
+    assert w is not None
+    assert "consider taking profit" in w["why"]
+    assert sb.signals["w"]["state"] == "BUY_CONFIRMED"  # a warning, not an exit (still above the entry)
