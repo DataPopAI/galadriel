@@ -1099,6 +1099,8 @@ class LiveView:
                     options, today, float(vnow) if isinstance(vnow, int | float) else None,
                     list(self.static.get("naked_pocs") or []), lag_sec, pool, self.battle_ctx, self.noise_rule,
                     self.static.get("battle_record") or {})  # fmt: skip
+                # earlier sessions' signals stay on the chart (owner 2026-12-18 11:40: "keep the signals forever")
+                battle["past_signals"] = list(self.static.get("battle_past") or [])
             except Exception:
                 log.exception("S/R battle engine failed")
         for z in self.sr:
@@ -1231,6 +1233,7 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             # area, and the earlier sessions' signal / verdict grading
             "battle_days": _safe(lambda: history_bars(conn, day, 14), []),
             "battle_record": _safe(lambda: _battle_record(conn, day), {}),
+            "battle_past": _safe(lambda: _battle_past(conn, day), []),
         }  # fmt: skip
 
 
@@ -1255,6 +1258,36 @@ def _battle_record(conn: Any, day: dt.date) -> dict[str, Any]:
         "SELECT verdict_check->>'result', count(*) FROM galadriel.sr_battle_touches WHERE session_date < %s "
         "AND verdict_check ? 'result' GROUP BY 1", (day,)).fetchall())  # fmt: skip
     return {"by_family": fam, "verdicts": chk}
+
+
+def _num(v: Any) -> float | None:
+    return None if v is None else float(v)
+
+
+def _battle_past(conn: Any, day: dt.date, sessions: int = 30) -> list[dict[str, Any]]:
+    """The S/R battle signals of the earlier sessions (galadriel.sr_battle_signals), with their entry, stop, target,
+    exit and exit warning read from the stored history, for the chart (owner 2026-12-18 11:40)."""
+    rows = conn.execute(
+        "SELECT signal_id, family, direction, level_id, candle_ts, entry, invalidation, target, rr, score, state, "
+        "result, r_multiple, history FROM galadriel.sr_battle_signals WHERE session_date < %s AND session_date >= %s "
+        "ORDER BY candle_ts", (day, day - dt.timedelta(days=int(sessions * 1.5)))).fetchall()  # fmt: skip
+    out = []
+    for sid, fam, dirn, lid, ts, en, inv, tg, rr, sc, st, res, rm, hist in rows:
+        h = list(hist or [])
+        close = next((x for x in reversed(h) if x.get("state") in (
+            "SETUP_EXPIRED", "SIGNAL_INVALIDATED", "SIGNAL_CLOSED")), None)  # fmt: skip
+        warn = next((x for x in h if x.get("state") == "EXIT_WARNING"), None)
+        out.append({
+            "id": sid, "family": fam, "direction": dirn, "level_id": lid, "level": None,
+            "t": ts.astimezone(IST).isoformat(), "entry": _num(en), "invalidation": _num(inv), "target": _num(tg),
+            "rr": _num(rr),
+            "score": _num(sc) or 0.0, "state": st, "result": res, "r_multiple": _num(rm), "history": h, "past": True,
+            "exit": None if close is None else {"t": close.get("t"), "price": close.get("price"), "result": res},
+            "warning": None if warn is None else {"t": warn.get("t"), "action": "CLOSE / TAKE PROFIT",
+                                                  "why": [warn.get("why")], "price": warn.get("price"),
+                                                  "open_gain_pts": None},
+        })  # fmt: skip
+    return out
 
 
 def _noise_rule() -> dict[str, Any]:

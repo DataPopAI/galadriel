@@ -128,3 +128,28 @@ def test_battle_file_is_upserted(db: psycopg.Connection, tmp_path: Path) -> None
         "TARGET_REACHED",
         2.5,
     )
+
+
+def test_past_signals_for_the_chart(db: psycopg.Connection, tmp_path: Path) -> None:
+    """Owner 2026-12-18 11:40: earlier sessions' signals stay on the chart with entry, stop, exit and exit warning."""
+    from engine.plumbing.live_view import _battle_past
+
+    hist = [
+        {"t": "2026-12-17T10:05:00+05:30", "state": "BUY_CONFIRMED", "price": 25910, "why": "x"},
+        {"t": "2026-12-17T10:20:00+05:30", "state": "EXIT_WARNING", "price": 25930, "why": "momentum flipped"},
+        {"t": "2026-12-17T10:20:00+05:30", "state": "SIGNAL_CLOSED", "price": 25930, "why": "EXIT_WARNING"},
+    ]
+    body = {"day": DAY, "records": {}, "signals": {"I:S-2:605": {
+        "family": "I_FAST_BREAKOUT_BUY", "direction": "BUY", "level_id": "S-2", "t": "2026-12-17T10:05:00+05:30",
+        "entry": 25910, "invalidation": 25890, "target": 25960, "rr": 2.5, "score": 70, "state": "SIGNAL_CLOSED",
+        "result": "EXIT_WARNING", "r_multiple": 1.0, "history": hist}}}  # fmt: skip
+    p = tmp_path / "sr_battle2.json"
+    p.write_text(json.dumps(body))
+    ca.sync_battle(db, p)
+    past = {s["id"]: s for s in _battle_past(db, dt.date(2026, 12, 18))}
+    s = past["I:S-2:605"]
+    assert (s["entry"], s["invalidation"], s["result"]) == (25910.0, 25890.0, "EXIT_WARNING")
+    assert s["exit"]["price"] == 25930
+    assert s["warning"]["t"][11:16] == "10:20"
+    assert s["past"] is True
+    assert "I:S-2:605" not in {x["id"] for x in _battle_past(db, dt.date(2026, 12, 17))}  # only earlier sessions

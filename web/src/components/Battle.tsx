@@ -156,6 +156,14 @@ export interface BattleSignal {
   readonly state: string;
   readonly result?: string;
   readonly option?: SignalOption | null;
+  readonly trigger?: string;
+  readonly r_multiple?: number | null;
+  readonly past?: boolean;
+  readonly exit?: {
+    t: string | null;
+    price: number | null;
+    result: string | null;
+  } | null;
   readonly warning?: {
     t: string;
     action: string;
@@ -198,6 +206,7 @@ export interface Battle {
   readonly levels: readonly BattleLevel[];
   readonly signals: readonly BattleSignal[];
   readonly active_signals: readonly BattleSignal[];
+  readonly past_signals?: readonly BattleSignal[];
   readonly favourable: {
     rows: readonly FavRow2[];
     for: string | null;
@@ -268,6 +277,8 @@ const FAMILY: Record<string, string> = {
   E_BREAKOUT_PULLBACK_BUY: "Breakout 1-min pullback BUY",
   F_BREAKDOWN_PULLBACK_SELL: "Breakdown 1-min pullback SELL",
   G_FAILED_BREAKDOWN_BUY: "Failed-breakdown reversal BUY",
+  I_FAST_BREAKOUT_BUY: "Fast breakout BUY",
+  J_FAST_BREAKDOWN_SELL: "Fast breakdown SELL",
   H_FAILED_BREAKOUT_SELL: "Failed-breakout reversal SELL",
 };
 export const familyName = (f: string | null | undefined): string =>

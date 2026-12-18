@@ -1554,28 +1554,70 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   </g>
                 );
               })}
-              {/* BUY / SELL setups that passed every gate (engine/ind/sr_battle.py): a pointed tag at the signal
-                  candle, display only */}
-              {tf === 5
-                ? (eod.battle?.signals ?? []).map((sg) => {
-                    const i = barAt(sg.t);
-                    if (i === undefined || i < i0 || i >= i1) return null;
-                    const buy = sg.direction === "BUY";
-                    const bar = bars[i];
-                    const yy = buy
-                      ? y(Math.min(bar?.l ?? sg.entry, sg.entry)) + 30
-                      : y(Math.max(bar?.h ?? sg.entry, sg.entry)) - 30;
-                    const xc = x(i);
-                    const off = sg.state.endsWith("CONFIRMED") ? "" : " done";
-                    return (
-                      <g
-                        key={`bs${sg.id}`}
-                        className={`sr-sig ${buy ? "buy" : "sell"}${off}`}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          setSigPicked(sg);
-                        }}
-                      >
+              {/* BUY / SELL signals (engine/ind/sr_battle.py), kept on the chart for good (owner 2026-12-18 11:40):
+                  a tag at the signal candle, the entry (solid), stop (red dashed) and target (green dotted) from the
+                  signal to its exit, a ⚠ at the exit warning and an ✕ at the exit; display only */}
+              {[
+                ...(eod.battle?.past_signals ?? []),
+                ...(eod.battle?.signals ?? []),
+              ].map((sg) => {
+                const i = barAt(sg.t);
+                if (i === undefined) return null;
+                const iw = sg.warning?.t ? barAt(sg.warning.t) : undefined;
+                const ix = sg.exit?.t ? barAt(sg.exit.t) : undefined;
+                const iEnd =
+                  ix ?? (sg.state.endsWith("CONFIRMED") ? i1 - 1 : i);
+                if (iEnd < i0 || i >= i1) return null;
+                const buy = sg.direction === "BUY";
+                const bar = bars[i];
+                const yy = buy
+                  ? y(Math.min(bar?.l ?? sg.entry, sg.entry)) + 30
+                  : y(Math.max(bar?.h ?? sg.entry, sg.entry)) - 30;
+                const xc = x(i);
+                const xa = x(Math.max(i, i0));
+                const xb = x(Math.min(iEnd, i1 - 1)) + 4;
+                const off = sg.state.endsWith("CONFIRMED") ? "" : " done";
+                const res = sg.result
+                  ? sg.result.replaceAll("_", " ").toLowerCase()
+                  : "";
+                const rm =
+                  sg.r_multiple === null || sg.r_multiple === undefined
+                    ? ""
+                    : ` ${sg.r_multiple >= 0 ? "+" : ""}${sg.r_multiple.toFixed(2)}R`;
+                return (
+                  <g
+                    key={`bs${sg.id}`}
+                    className={`sr-sig ${buy ? "buy" : "sell"}${off}`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setSigPicked(sg);
+                    }}
+                  >
+                    <line
+                      className="sig-entry"
+                      x1={xa}
+                      x2={xb}
+                      y1={y(sg.entry)}
+                      y2={y(sg.entry)}
+                    />
+                    <line
+                      className="sig-sl"
+                      x1={xa}
+                      x2={xb}
+                      y1={y(sg.invalidation)}
+                      y2={y(sg.invalidation)}
+                    />
+                    {sg.target !== null ? (
+                      <line
+                        className="sig-tg"
+                        x1={xa}
+                        x2={xb}
+                        y1={y(sg.target)}
+                        y2={y(sg.target)}
+                      />
+                    ) : null}
+                    {i >= i0 ? (
+                      <>
                         <path
                           d={
                             buy
@@ -1597,11 +1639,52 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         >
                           {buy ? "BUY" : "SELL"}
                         </text>
-                        <title>{`${buy ? "BUY" : "SELL"} · ${sg.family.replaceAll("_", " ").toLowerCase()} · level ${sg.level.toFixed(0)} · score ${sg.score.toFixed(0)} · entry ${sg.entry.toFixed(1)} · invalidation ${sg.invalidation.toFixed(1)} · target ${sg.target === null ? "—" : sg.target.toFixed(1)} · ${sg.state.replaceAll("_", " ").toLowerCase()} — display only`}</title>
-                      </g>
-                    );
-                  })
-                : null}
+                        <text
+                          className="sig-lbl"
+                          x={xc + 8}
+                          y={y(sg.entry) - 3}
+                        >
+                          {`E ${sg.entry.toFixed(1)}`}
+                        </text>
+                        <text
+                          className="sig-lbl sl"
+                          x={xc + 8}
+                          y={y(sg.invalidation) + 11}
+                        >
+                          {`SL ${sg.invalidation.toFixed(1)}`}
+                        </text>
+                      </>
+                    ) : null}
+                    {iw !== undefined && iw >= i0 && iw < i1 && sg.warning ? (
+                      <text
+                        className="sig-warn"
+                        x={x(iw)}
+                        y={y(sg.warning.price) - 8}
+                        textAnchor="middle"
+                      >
+                        ⚠
+                        <title>{`Exit warning ${sg.warning.t.slice(11, 16)}: ${sg.warning.why.join("; ")}`}</title>
+                      </text>
+                    ) : null}
+                    {ix !== undefined &&
+                    ix >= i0 &&
+                    ix < i1 &&
+                    sg.exit?.price !== null &&
+                    sg.exit?.price !== undefined ? (
+                      <text
+                        className="sig-exit"
+                        x={x(ix)}
+                        y={y(sg.exit.price) + 4}
+                        textAnchor="middle"
+                      >
+                        ✕
+                        <title>{`Exit ${sg.exit.t?.slice(11, 16) ?? ""} at ${sg.exit.price.toFixed(1)} · ${res}${rm}`}</title>
+                      </text>
+                    ) : null}
+                    <title>{`${buy ? "BUY" : "SELL"} · ${sg.family.replaceAll("_", " ").toLowerCase()} · ${sg.t.slice(0, 16).replace("T", " ")} · entry ${sg.entry.toFixed(1)} · stop ${sg.invalidation.toFixed(1)} · target ${sg.target === null ? "—" : sg.target.toFixed(1)} · ${sg.state.replaceAll("_", " ").toLowerCase()}${res ? ` (${res}${rm})` : ""} — display only`}</title>
+                  </g>
+                );
+              })}
               {seps.map((sp) => (
                 <g key={`sep${sp.day}`} className="sess-sep">
                   <line

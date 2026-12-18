@@ -2886,3 +2886,11 @@ table.health td {
   margin: 2px 0 4px;
 }
 .sr-warn td { color: var(--neg, #d9534f); font-weight: 600; }
+
+.sr-sig .sig-entry { stroke: var(--fg, #ccc); stroke-width: 1.2; }
+.sr-sig .sig-sl { stroke: #d9534f; stroke-width: 1.2; stroke-dasharray: 4 3; }
+.sr-sig .sig-tg { stroke: #2e9e5b; stroke-width: 1; stroke-dasharray: 1 3; }
+.sr-sig text.sig-lbl { font-size: 10px; fill: var(--fg, #ccc); stroke: none; }
+.sr-sig text.sig-lbl.sl { fill: #d9534f; }
+.sr-sig text.sig-warn { font-size: 14px; fill: #e0a800; stroke: none; }
+.sr-sig text.sig-exit { font-size: 13px; font-weight: 700; fill: var(--fg, #ccc); stroke: none; }

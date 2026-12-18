@@ -451,3 +451,32 @@ def test_signal_tracked_until_15_15_or_exit_warning() -> None:
     sb._lifecycle(warn, [])
     assert sb.signals["b"]["result"] == "EXIT_WARNING"
     assert sb.signals["b"]["state"] == "SIGNAL_CLOSED"
+
+
+def test_fast_entry_on_a_clean_breakout_candle() -> None:
+    """Owner 2026-12-18 11:40: enter at the close of the breakout candle itself when it alone shows a clean break."""
+    lv = {"id": "R100", "price": 100.0, "low": 98.0, "high": 102.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R130", "price": 130.0, "low": 129.0, "high": 131.0}]
+    base = [_k(i, 95, 97, 93, 95 + (i % 2), (-1) ** i * 300, 1000) for i in range(12)]
+    strong = _k(12, 97, 106.5, 96.8, 106, 1500, 3000)
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, strong]}
+    closed = [*base, strong]
+    ev = SrBattle._breaks(lv, closed, sb.vol_slots)
+    out = sb._fast("R100", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True)
+    assert out is not None
+    assert out["status"] == "BUY CONFIRMED"
+    s = sb.signals[out["signal_id"]]
+    assert (s["family"], s["trigger"], s["entry"], s["target"]) == ("I_FAST_BREAKOUT_BUY", "BREAKOUT CANDLE", 106.0,
+                                                                   129.0)  # fmt: skip
+    assert s["invalidation"] < 98.0
+    assert sb._fast_for("R100", strong["t"])  # the retest / pullback entries stand aside for this break
+    # a weak breakout candle (thin delta, closing mid-range) is no fast entry
+    weak = _k(12, 97, 106.5, 96.8, 102.5, 100, 3000)
+    sb2 = SrBattle()
+    sb2.vol_slots = sb.vol_slots
+    out2 = sb2._fast("R100", lv, SrBattle._breaks(lv, [*base, weak], sb2.vol_slots), [*base, weak], {}, tgt, [],
+                     {"score": 100.0}, True)  # fmt: skip
+    assert out2 is not None
+    assert out2["status"] == "NO FAST ENTRY ON THE BREAKOUT CANDLE"
+    assert not sb2.signals

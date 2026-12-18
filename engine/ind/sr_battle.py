@@ -152,6 +152,13 @@ TRAP_MAX_WICK = 0.5  # a confirmation candle with a ≥ 50 % wick back toward th
 # 1-minute close beyond the high (low) of the bar that made the pullback's extreme, with delta the breakout's way,
 # is the entry. Shallower than 38.2 % is chasing (no pullback yet), deeper than 61.8 % is a failing break.
 PB_MIN, PB_MAX = 0.382, 0.618
+# fast entry (owner 2026-12-18 11:40): enter at the close of the breakout candle itself when that one candle already
+# shows a clean break — stricter than the two-candle test because it stands alone — else at the confirmation
+# candle's close when the confirmed break is clean. Never on a forming candle (it could repaint).
+FAST_MIN_DISP_ATR = 0.5  # the close ≥ 0.5 ATR5 beyond the band
+FAST_MIN_DELTA_Z = 1.0  # that candle's delta z ≥ 1.0 the break's way
+FAST_MIN_DELTA_SHARE = 0.10  # delta ≥ 10 % of its volume the break's way
+FAST_MIN_CLOSE_LOC = 0.75  # closes in the top (bottom) quarter of its range
 REVERSAL_WINDOW = 2  # a failed break must close through the band's other side within 2 candles of the failure
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
@@ -211,7 +218,10 @@ class SrBattle:
         self.day_ctx: dict[str, Any] = {}
         self.noise_rule: dict[str, Any] | None = None
         self.pullbacks: dict[str, dict[str, Any]] = {}  # level id → the 1-minute pullback setup being watched
-        self.reversals: dict[str, dict[str, Any]] = {}  # level id → the failed-break reversal setup being watched
+        self.reversals: dict[str, dict[str, Any]] = {}
+        self.fast: dict[
+            str, dict[str, Any]
+        ] = {}  # level id → the latest fast-entry decision  # level id → the failed-break reversal setup being watched
         self.vol_slots: dict[str, float] = {}  # "HH:MM" → mean 5-minute volume of the stored sessions
         self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
@@ -389,6 +399,9 @@ class SrBattle:
                                 quality.get(lid), live_now)  # fmt: skip
             if pb is not None:
                 self.pullbacks[lid] = pb
+            fe = self._fast(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid), live_now)
+            if fe is not None:
+                self.fast[lid] = fe
             rv = self._reversal(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid),
                                 live_now)  # fmt: skip
             if rv is not None:
@@ -1196,6 +1209,15 @@ class SrBattle:
                "breakout": None if brk is None else {k: brk.get(k) for k in (
                    "t", "attempt_t", "displacement_atr", "delta_z", "rel_volume", "wick", "cvd_divergence", "clean",
                    "trap_signs")}}  # fmt: skip
+        if (
+            ok
+            and not provisional
+            and nxt is not None
+            and brk is not None
+            and self._fast_for(str(rec["level_id"]), brk.get("attempt_t"))
+        ):
+            out["status"] = "NO TRADE — ALREADY ENTERED ON THE BREAKOUT CANDLE"
+            ok = False
         if ok and not provisional and nxt is not None:
             sid = f"{fam}:{rec['level_id']}:{rec['start']}"
             self.signals[sid] = {
@@ -1233,6 +1255,8 @@ class SrBattle:
         if conf is None or att is None:
             return None
         sid = f"{fam}:{lid}:{brk['t'][11:16]}"
+        if self._fast_for(lid, brk.get("attempt_t")):
+            return {"family": fam, "status": "ALREADY ENTERED ON THE BREAKOUT CANDLE", "why": []}
         if sid in self.signals:
             return None
         lo_b, hi_b = float(lv["low"]), float(lv["high"])
@@ -1345,6 +1369,144 @@ class SrBattle:
                 else "PULLBACK IN THE ZONE — WAITING FOR THE 1-MINUTE TRIGGER",
                 "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
                         f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
+
+    def _fast_for(self, lid: str, attempt_t: Any) -> bool:
+        """Whether a fast-entry signal was already taken for this level's break (one entry per break)."""
+        tag = str(attempt_t or "")[11:16]
+        return bool(tag) and any(
+            str(x.get("family", "")).startswith(("I_", "J_")) and str(x.get("level_id")) == lid
+            and str(x.get("attempt_t", ""))[11:16] == tag for x in self.signals.values()
+        )  # fmt: skip
+
+    @staticmethod
+    def _fast_check(  # noqa: PLR0917
+        closed: Sequence[Mapping[str, Any]], i: int, up: bool, lo_b: float, hi_b: float,
+        slots: Mapping[str, float] | None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """The breakout candle alone (owner 2026-12-18 11:40): close ≥ 0.5 ATR5 beyond the band, delta z ≥ 1.0 and
+        delta ≥ 10 % of its volume the break's way, RVol ≥ the breakout limit, a close in the top (bottom) quarter of
+        its range, and no CVD divergence. Each failure is a named sign."""
+        x = closed[i]
+        aa = range5(closed[: i + 1]) or 5.0
+        sgn = 1 if up else -1
+        o, h, lo, c, v = (float(x[k]) for k in ("o", "h", "l", "c", "v"))
+        d = float(x["delta"]) if x.get("delta_known") else None
+        disp = ((c - hi_b) if up else (lo_b - c)) / aa
+        prior = [float(y["delta"]) for y in closed[max(0, i - 24) : i] if y.get("delta_known")]
+        scale = 1.4826 * statistics.median([abs(y) for y in prior]) if len(prior) >= 3 else None
+        dz = None if d is None or not scale else sgn * d / scale
+        share = None if d is None or v <= 0 else sgn * d / v
+        rvol = rvol_of((x,), slots)
+        if rvol is None:
+            vols = [float(y.get("v") or 0) for y in closed[max(0, i - 12) : i]]
+            med = statistics.median(vols) if len(vols) >= 3 else 0.0
+            rvol_txt, rv_ok = ("recent-median volume", med > 0 and v / med >= TRAP_MIN_REL_VOLUME)
+        else:
+            rvol_txt, rv_ok = (f"RVol {rvol:.2f}", rvol >= TRAP_MIN_RVOL)
+        loc = ((c - lo) if up else (h - c)) / max(h - lo, 1e-9)
+        ext = [float(y["h"] if up else y["l"]) for y in closed[max(0, i - 12) : i]]
+        new_ext = bool(ext) and ((h > max(ext)) if up else (lo < min(ext)))
+        d3 = [float(y["delta"]) for y in closed[max(0, i - 2) : i + 1] if y.get("delta_known")]
+        div = new_ext and bool(d3) and sgn * sum(d3) <= 0
+        signs = []
+        if disp < FAST_MIN_DISP_ATR:
+            signs.append(f"closed only {disp:.2f} ATR5 beyond the band (fast entry needs {FAST_MIN_DISP_ATR})")
+        if dz is None or dz < FAST_MIN_DELTA_Z:
+            signs.append("delta unknown" if dz is None else f"delta z {dz:+.2f} (needs ≥ {FAST_MIN_DELTA_Z})")
+        if share is None or share < FAST_MIN_DELTA_SHARE:
+            signs.append("delta share unknown" if share is None else
+                         f"delta {share:+.0%} of volume (needs ≥ +{FAST_MIN_DELTA_SHARE:.0%})")  # fmt: skip
+        if not rv_ok:
+            signs.append(f"low participation ({rvol_txt}; needs ≥ {TRAP_MIN_RVOL})")
+        if loc < FAST_MIN_CLOSE_LOC:
+            signs.append(f"closed {loc:.0%} up its range (needs ≥ {FAST_MIN_CLOSE_LOC:.0%})" if up
+                         else f"closed {loc:.0%} down its range (needs ≥ {FAST_MIN_CLOSE_LOC:.0%})")  # fmt: skip
+        if div:
+            signs.append("CVD divergence: a new extreme without the flow behind it")
+        return {"clean": not signs, "signs": signs, "displacement_atr": round(disp, 2),
+                "delta_z": None if dz is None else round(dz, 2), "delta_share": None if share is None else round(
+                    share, 3), "rvol": None if rvol is None else round(rvol, 2), "close_loc": round(loc, 2),
+                "open": o}  # fmt: skip
+
+    def _fast(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
+        closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
+        rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, live_now: bool,
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families I (fast breakout BUY) / J (fast breakdown SELL), owner 2026-12-18 11:40: the entry at the close of
+        the breakout candle when that candle alone is clean (``_fast_check``), else at the close of the confirmation
+        candle when the confirmed break passes the anti-trap test. Only on the candle that just closed (no late
+        entry); stop = the band's far side ∓ 0.1 ATR5; the same quality / context / live-data / R:R ≥ 1.5 gates.
+        One entry per break; the retest (C/D) and pullback (E/F) entries then stand aside for that break."""
+        if not closed:
+            return None
+        att = next((e for e in reversed(events) if e["kind"] in ("BREAKOUT_ATTEMPT", "BREAKDOWN_ATTEMPT")), None)
+        if att is None:
+            return None
+        up = att["kind"] == "BREAKOUT_ATTEMPT"
+        fam = "I_FAST_BREAKOUT_BUY" if up else "J_FAST_BREAKDOWN_SELL"
+        direction = "BUY" if up else "SELL"
+        if self._fast_for(lid, att["t"]):
+            return {"family": fam, "status": f"{direction} TAKEN ON THE BREAKOUT", "why": []}
+        last = str(closed[-1]["t"])
+        idx = {str(b["t"]): i for i, b in enumerate(closed)}
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        conf = next((e for e in events if e["kind"] == ("BREAKOUT_CONFIRMED" if up else "BREAKDOWN_CONFIRMED")
+                     and str(e.get("attempt_t")) == str(att["t"])), None)  # fmt: skip
+        if str(att["t"]) == last:
+            chk = self._fast_check(closed, idx[last], up, lo_b, hi_b, self.vol_slots)
+            trigger, clean, signs = "BREAKOUT CANDLE", bool(chk["clean"]), list(chk["signs"])
+        elif conf is not None and str(conf["t"]) == last:
+            chk = {k: conf.get(k) for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share")}
+            trigger, clean, signs = "CONFIRMATION CANDLE", bool(conf.get("clean")), list(conf.get("trap_signs") or [])
+        else:
+            return None  # only the candle that just closed can be the entry: no late chasing
+        cf = closed[-1]
+        aa = range5(closed) or 5.0
+        entry = float(cf["c"])
+        stop = lo_b - 0.1 * aa if up else hi_b + 0.1 * aa
+        opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                      and str(z.get("id")) != lid) if up else sorted(
+            (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+             and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+        target = opp[0] if opp else None
+        risk = abs(entry - stop)
+        rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+        econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+        q = float((quality or {}).get("score") or 0.0)
+        bias = ctx.get("bias")
+        counter = (bias == "BEARISH" and up) or (bias == "BULLISH" and not up)
+        gates = [
+            {"n": 17, "gate": f"Clean {trigger.lower()}", "pass": clean,
+             "why": "; ".join(signs) or ", ".join(f"{k} {v}" for k, v in chk.items() if k != "open" and v is not None)},
+            {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+            {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+             "why": f"market bias {bias}" + ("; countertrend" if counter else "")},
+            {"n": 6, "gate": "Data quality", "pass": live_now,
+             "why": "live" if live_now else "decided in a catch-up after a restart"},
+            {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+             and (econ is None or bool(econ.get("edge_ok"))),
+             "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
+            {"n": 9, "gate": "Risk controls", "pass": True,
+             "why": "display only — not routed to the Risk Desk or Execution"},
+        ]  # fmt: skip
+        if not all(g["pass"] for g in gates):
+            return {"family": fam, "status": f"NO FAST ENTRY ON THE {trigger}", "gates": gates,
+                    "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
+        sid = f"{fam}:{lid}:{str(att['t'])[11:16]}"
+        option = self._contract(rows, direction, entry, stop, target)
+        self.signals[sid] = {
+            "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+            "band": [lo_b, hi_b], "t": cf["t"], "attempt_t": att["t"], "trigger": trigger,
+            "entry": round(entry, 2), "invalidation": round(stop, 2), "option": option,
+            "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+            "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+            "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+            "history": [{"t": cf["t"], "state": f"{direction}_CONFIRMED", "price": round(entry, 2),
+                         "why": f"fast entry at the close of the {trigger.lower()}", "option": option}],
+        }  # fmt: skip
+        self.dirty = True
+        return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
 
     def _reversal(  # noqa: PLR0917
         self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
@@ -1592,7 +1754,9 @@ class SrBattle:
                     s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
                 else:
                     continue
-                s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"]})
+                px = float(s["target"]) if s["result"] == "TARGET_REACHED" else float(b["c"])
+                s["exit"] = {"t": b["t"], "price": round(px, 2), "result": s["result"]}
+                s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"], "price": round(px, 2)})
                 self.dirty = True
                 break
 
@@ -1639,7 +1803,7 @@ class SrBattle:
             if why:
                 s["warning"] = {"t": b["t"], "action": "CLOSE / TAKE PROFIT", "why": why,
                                 "price": c, "open_gain_pts": round(gain, 1)}  # fmt: skip
-                s["history"].append({"t": b["t"], "state": "EXIT_WARNING", "why": "; ".join(why)})
+                s["history"].append({"t": b["t"], "state": "EXIT_WARNING", "why": "; ".join(why), "price": c})
                 self.dirty = True
                 return
 
