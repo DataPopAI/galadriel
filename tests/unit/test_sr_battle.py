@@ -137,11 +137,10 @@ def test_signal_invalidated_by_a_close_beyond_its_invalidation() -> None:
     bars += candle(k + 1, 25958, 25959, 25915, 25918, -4000)  # closes below the invalidation
     res, _ = _run([*bars, *candle(k + 2, 25918, 25920, 25915, 25916, 0, forming=True)], [S2, R2], 5 * k + 11)
     s = next(x for x in res["signals"] if x["family"] == "C_BREAKOUT_RETEST_BUY")
-    assert s["state"] == "SIGNAL_INVALIDATED"
-    # the close back inside the broken level warns first (display only), then the stop is hit
-    assert [h["state"] for h in s["history"]] == ["BUY_CONFIRMED", "EXIT_WARNING", "SIGNAL_INVALIDATED"]
-    assert s["warning"]["action"] == "CLOSE / TAKE PROFIT"
-    assert "back inside the broken level" in s["warning"]["why"][0]
+    # owner 2026-12-18 12:27: the 1-minute exit check closes it inside the collapsing candle, before its 5-minute
+    # close beyond the invalidation
+    assert (s["state"], s["result"]) == ("SIGNAL_CLOSED", "EXIT_1MIN")
+    assert s["exit"]["price"] >= 25918.0
 
 
 def test_inconclusive_when_the_evidence_is_thin_and_missing_data_is_not_evidence() -> None:
@@ -480,3 +479,41 @@ def test_fast_entry_on_a_clean_breakout_candle() -> None:
     assert out2 is not None
     assert out2["status"] == "NO FAST ENTRY ON THE BREAKOUT CANDLE"
     assert not sb2.signals
+
+
+def _m1(k: int, c: float, d: float, v: float = 1000.0) -> dict[str, Any]:
+    return {"t": (T0 + dt.timedelta(minutes=k)).isoformat(), "o": c, "h": c + 1, "l": c - 1, "c": c, "v": v,
+            "delta": d, "forming": False}  # fmt: skip
+
+
+def test_1_minute_exit_needs_a_second_close_and_a_retracement_is_withdrawn() -> None:
+    """Owner 2026-12-18 12:27: one 1-minute close through the level with heavy selling is only a strike; the next
+    1-minute close decides — back above the level is a retracement (the trade stays open), still below closes it."""
+    sig = {"id": "s", "family": "I_FAST_BREAKOUT_BUY", "direction": "BUY", "level": 100.0, "entry": 106.0,
+           "invalidation": 97.0, "target": 140.0, "rr": 3.8, "band": [98.0, 102.0], "state": "BUY_CONFIRMED",
+           "t": T0.isoformat(), "history": []}  # fmt: skip
+    quiet = [_m1(k, 106 + (k % 2), 100) for k in range(5, 20)]
+    # a retracement: 20th minute closes 99.5 with heavy selling, the 21st closes back at 101
+    retr = [*quiet, _m1(20, 99.5, -800, 2000), _m1(21, 101.0, 300)]
+    sb = SrBattle()
+    sb.signals = {"s": {**sig, "history": []}}
+    sb._lifecycle([], retr)
+    s = sb.signals["s"]
+    assert s["state"] == "BUY_CONFIRMED"
+    assert s["withdrawn_1m"] == [retr[-2]["t"]]
+    # a real failure: two closes through the level
+    fail = [*quiet, _m1(20, 99.5, -800, 2000), _m1(21, 99.0, -200)]
+    five = [_k(i, 106, 107, 105, 106, 0, 3000) for i in range(1, 5)]
+    sb2 = SrBattle()
+    sb2.signals = {"s": {**sig, "history": []}}
+    sb2._lifecycle(five, fail)
+    s2 = sb2.signals["s"]
+    assert (s2["result"], s2["exit"]["price"], s2["exit"]["t"]) == ("EXIT_1MIN", 99.0, fail[-1]["t"])
+
+
+def test_range5_series_matches_range5_on_every_prefix() -> None:
+    """The replay speed-up keeps the same ATR values as before."""
+    from engine.ind.sr_battle import range5, range5_series
+
+    b5 = [_k(i, 100 + i % 7, 104 + i % 5, 96 - i % 3, 100 + i % 4, 0, 1000) for i in range(40)]
+    assert range5_series(b5) == [range5(b5[: i + 1]) for i in range(len(b5))]

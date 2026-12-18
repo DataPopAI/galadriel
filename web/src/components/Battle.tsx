@@ -158,6 +158,8 @@ export interface BattleSignal {
   readonly option?: SignalOption | null;
   readonly trigger?: string;
   readonly r_multiple?: number | null;
+  readonly warning_1m?: { t: string; price: number; why: string } | null;
+  readonly withdrawn_1m?: readonly string[];
   readonly past?: boolean;
   readonly exit?: {
     t: string | null;
@@ -744,6 +746,24 @@ export function BattleSignalCard({
               {s.result ? ` (${words(s.result)})` : ""}
             </td>
           </tr>
+          {s.warning_1m ? (
+            <tr className="sr-warn">
+              <td>⚠ 1-minute strike</td>
+              <td>
+                {s.warning_1m.t.slice(11, 16)} at{" "}
+                {s.warning_1m.price.toFixed(1)}: {s.warning_1m.why}
+              </td>
+            </tr>
+          ) : null}
+          {s.withdrawn_1m && s.withdrawn_1m.length > 0 ? (
+            <tr>
+              <td>Retracements held</td>
+              <td>
+                1-minute strikes withdrawn at{" "}
+                {s.withdrawn_1m.map((t) => t.slice(11, 16)).join(", ")}
+              </td>
+            </tr>
+          ) : null}
           {s.warning ? (
             <tr className="sr-warn">
               <td>⚠ {s.warning.action}</td>

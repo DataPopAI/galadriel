@@ -471,10 +471,11 @@ class TouchAnalyzer:
         ctx = {"rows": rows, "basis": basis, "profile": profile or {}, "fut_now": fut_oi}
         closed = [x for x in b5 if x is not forming]
         live: list[dict[str, Any]] = []
-        from engine.ind.sr_battle import range5  # noqa: PLC0415  (sr_battle imports this module)
+        from engine.ind.sr_battle import range5_series  # noqa: PLC0415  (sr_battle imports this module)
 
+        r5 = range5_series(b5)
         for i, b in enumerate(b5):
-            near_pts = max(NEAR_PTS, NEAR_ATR_FRAC * (range5(b5[:i]) or 0.0))
+            near_pts = max(NEAR_PTS, NEAR_ATR_FRAC * ((r5[i - 1] if i > 0 else None) or 0.0))
             for lid, lv in self.levels.items():
                 if (
                     lid not in drawn  # a level no longer drawn gets no new touches; its history is kept

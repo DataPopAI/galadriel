@@ -127,6 +127,11 @@ COST_MULT = 2.0
 # owner 2026-12-18 11:32: a signal is tracked until the target, the stop, an exit warning, or the 15:15 IST close of
 # the day's tracking — no longer a fixed 6 candles (30 minutes)
 TRACK_UNTIL = dt.time(15, 15)
+# 1-minute exit check (owner 2026-12-18 12:27): a 1-minute close back through the broken level (its price, not just
+# the band's edge) with strong opposite flow is a STRIKE; the trade closes only if the NEXT 1-minute candle also closes
+# through the level. If that next candle closes back on the trade's side, the strike is withdrawn as a retracement.
+EXIT1_DELTA_SHARE = 0.20  # the strike candle's delta ≥ 20 % of its volume against the trade
+EXIT1_REL_VOLUME = 1.0  # and its volume ≥ the median of the 10 minutes before
 QUALITY_MIN = 40.0
 SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
@@ -196,6 +201,22 @@ def range5(b5: Sequence[Mapping[str, Any]], n: int = 14) -> float | None:
     if w.value is not None:
         return w.value
     return statistics.median(trs) if len(trs) >= 3 else None
+
+
+def range5_series(b5: Sequence[Mapping[str, Any]], n: int = 14) -> list[float | None]:
+    """``range5`` of every prefix in one pass: out[i] == range5(b5[: i + 1]). The replay after a restart called
+    range5 on each prefix per level per update (quadratic); this keeps the same values at linear cost."""
+    w = WilderAtr(n)
+    trs: list[float] = []
+    prev: float | None = None
+    out: list[float | None] = []
+    for b in b5:
+        h, lo, c = float(b["h"]), float(b["l"]), float(b["c"])
+        trs.append(true_range(h, lo, prev))
+        prev = c
+        w.update(h, lo, c)
+        out.append(w.value if w.value is not None else (statistics.median(trs) if len(trs) >= 3 else None))
+    return out
 
 
 class SrBattle:
@@ -858,8 +879,9 @@ class SrBattle:
         ev: list[dict[str, Any]] = []
         side = None  # where price was last decisively: ABOVE / BELOW
         pend: dict[str, Any] | None = None
+        series = range5_series(closed)
         for i, b in enumerate(closed):
-            aa = range5(closed[: i + 1]) or 5.0
+            aa = series[i] or 5.0
             h, lo, c = (float(b[k]) for k in ("h", "l", "c"))
             clv = (c - lo) / max(h - lo, 1e-9)
             if pend is None and side == "ABOVE" and lo < lo_b - 0.25 * aa and c >= px and clv >= 0.67:
@@ -1732,6 +1754,14 @@ class SrBattle:
             mins = [b for b in bars if (tt := _ist(b.get("t"))) is not None and t0 is not None
                     and tt >= t0 + dt.timedelta(minutes=5)]  # fmt: skip
             self._warn(s, after, range5(closed) or 5.0)
+            fam = str(s.get("family", ""))
+            e_end = None if t0 is None else t0 + dt.timedelta(minutes=1 if fam.startswith(("E_", "F_")) else 5)
+            closed_mins = [m for m in bars if not m.get("forming") and (mt := _ist(m.get("t"))) is not None
+                           and e_end is not None and mt >= e_end]  # fmt: skip
+            x1 = self._exit_1m(s, closed_mins, bars)
+            t_tgt = next((mt for m in closed_mins if s["target"] is not None and (
+                (float(m["h"]) >= s["target"]) if up else (float(m["l"]) <= s["target"]))
+                and (mt := _ist(m.get("t"))) is not None), None)  # fmt: skip
             for b in after:
                 end = _ist(b["t"])
                 hit = s["target"] is not None and any(
@@ -1740,6 +1770,15 @@ class SrBattle:
                     and mt < end + dt.timedelta(minutes=5))  # fmt: skip
                 risk = abs(float(s["entry"]) - float(s["invalidation"])) or 1.0
                 sgn = 1 if up else -1
+                x1_here = x1 is not None and end is not None and x1["at"] < end + dt.timedelta(minutes=5)
+                if x1_here and x1 is not None and not (hit and t_tgt is not None and t_tgt <= x1["at"]):
+                    s["state"], s["result"] = "SIGNAL_CLOSED", "EXIT_1MIN"
+                    s["r_multiple"] = round(sgn * (float(x1["price"]) - float(s["entry"])) / risk, 2)
+                    s["exit"] = {"t": x1["t"], "price": round(float(x1["price"]), 2), "result": "EXIT_1MIN"}
+                    s["history"].append({"t": x1["t"], "state": "SIGNAL_CLOSED", "why": "; ".join(x1["why"]),
+                                         "price": round(float(x1["price"]), 2)})  # fmt: skip
+                    self.dirty = True
+                    break
                 if hit:
                     s["state"], s["result"] = "SETUP_EXPIRED", "TARGET_REACHED"
                     s["r_multiple"] = s.get("rr")
@@ -1759,6 +1798,54 @@ class SrBattle:
                 s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"], "price": round(px, 2)})
                 self.dirty = True
                 break
+
+    def _exit_1m(
+        self, s: dict[str, Any], mins: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any] | None:
+        """The 1-minute exit check (owner 2026-12-18 12:27). A STRIKE: a closed 1-minute candle closes through the
+        broken level's price against the trade with delta ≥ 20 % of its volume against it and volume ≥ the median of
+        the 10 minutes before. The next 1-minute candle decides: a close still through the level closes the trade at
+        that close (EXIT_1MIN); a close back on the trade's side withdraws the strike as a retracement and the trade
+        stays open. Recomputed in full on every update (no state carried), so a replay gives the same answer."""
+        lvl = _f(s.get("level"))
+        if lvl is None:
+            return None
+        up = s["direction"] == "BUY"
+        sgn = 1 if up else -1
+        allm = [m for m in bars if not m.get("forming")]
+        pos = {str(m.get("t")): i for i, m in enumerate(allm)}
+        strike: Mapping[str, Any] | None = None
+        withdrawn: list[str] = []
+        for m in mins:
+            c, v = float(m["c"]), float(m.get("v") or 0)
+            d = float(m["delta"]) if m.get("delta") is not None else None
+            through = (c < lvl) if up else (c > lvl)
+            if strike is not None:
+                if through:
+                    s["warning_1m"] = None
+                    s["withdrawn_1m"] = withdrawn
+                    return {"t": m["t"], "at": _ist(m["t"]), "price": c,
+                            "why": [f"1-minute exit: {str(strike['t'])[11:16]} closed {float(strike['c']):.1f} through "
+                                    f"the level {lvl:.1f} with selling" if up else
+                                    f"1-minute exit: {str(strike['t'])[11:16]} closed {float(strike['c']):.1f} through "
+                                    f"the level {lvl:.1f} with buying",
+                                    f"{str(m['t'])[11:16]} confirmed it, closing {c:.1f}"]}  # fmt: skip
+                withdrawn.append(str(strike["t"]))
+                strike = None
+                continue
+            i = pos.get(str(m.get("t")))
+            prev = [float(x.get("v") or 0) for x in allm[max(0, (i or 0) - 10) : i or 0]]
+            med = statistics.median(prev) if len(prev) >= 3 else 0.0
+            strong = d is not None and v > 0 and -sgn * d / v >= EXIT1_DELTA_SHARE
+            heavy = med > 0 and v / med >= EXIT1_REL_VOLUME
+            if through and strong and heavy:
+                strike = m
+        s["warning_1m"] = None if strike is None else {
+            "t": strike["t"], "price": float(strike["c"]),
+            "why": f"1-minute close through the level {lvl:.1f} with strong opposite flow — closing if the next "
+                   "1-minute candle also closes through it"}  # fmt: skip
+        s["withdrawn_1m"] = withdrawn
+        return None
 
     def _warn(self, s: dict[str, Any], after: Sequence[Mapping[str, Any]], aa: float) -> None:
         """Exit warnings on an open signal (owner 2026-12-18 08:43), judged on each closed 5-minute candle after the
