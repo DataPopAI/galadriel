@@ -136,8 +136,8 @@ TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles
 TRAP_MIN_REL_VOLUME = 1.0  # fallback (no history): participation at least the recent median on the breakout candles
 # owner 2026-12-18 08:48: time-of-day relative volume — the breakout and confirmation candles' volume over the mean
 # volume of the same 5-minute slots in the stored sessions (the intraday median under-reads breaks after the open and
-# over-reads midday ones); 1.2 = clearly above what is usual for that time of day
-TRAP_MIN_RVOL = 1.2
+# over-reads midday ones); owner 2026-12-18 11:07: 1.1 (was 1.2) — above what is usual for that time of day
+TRAP_MIN_RVOL = 1.1
 CONF_MIN_DELTA_SHARE = 0.05  # the confirmation candle's delta the break's way, ≥ 5 % of its volume
 # exit warnings after a signal (owner 2026-12-18 08:43): display only, never an order
 WARN_STRONG_DELTA_SHARE = 0.15  # a 5-minute candle with delta ≥ 15 % of its volume against the trade
@@ -922,7 +922,7 @@ class SrBattle:
         rv = None if len(vols) < 3 or statistics.median(vols) <= 0 else (
             (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
         # the stronger of the two candles (owner 2026-12-18 10:56): a quiet attempt candle must not hide a heavy
-        # confirmation candle (18 Dec 10:35 / 10:40 at 25697 averaged 0.76 while 10:40 alone was ~1.2)
+        # confirmation candle (18 Dec 10:35 / 10:40 at 25697 averaged 0.76 while 10:40 alone was 1.13)
         rv_each = [x for x in (rvol_of((a,), slots), rvol_of((cf,), slots)) if x is not None]
         rvol = max(rv_each) if rv_each else None
         cfv, cfd = float(cf.get("v") or 0), (float(cf["delta"]) if cf.get("delta_known") else None)
@@ -1351,7 +1351,7 @@ class SrBattle:
     ) -> dict[str, Any] | None:  # fmt: skip
         """Families G (failed breakdown → BUY) / H (failed breakout → SELL), owner 2026-12-18 10:13: after a break
         attempt fails, a 5-minute close beyond the band's OTHER side within REVERSAL_WINDOW candles of the failure is
-        the reversal. It passes the same anti-trap test as a breakout (displacement, delta z, RVol ≥ 1.2, confirmation
+        the reversal. It passes the same anti-trap test as a breakout (displacement, delta z, RVol ≥ 1.1, confirmation
         delta ≥ +5 %, wick, CVD — not loosened), then level quality, context, live data and R:R ≥ 1.5 with the stop
         beyond the failed attempt's extreme. One signal per failure; display only."""
         fail = next((e for e in reversed(events) if e["kind"] in ("FAILED_BREAKOUT", "FAILED_BREAKDOWN")), None)

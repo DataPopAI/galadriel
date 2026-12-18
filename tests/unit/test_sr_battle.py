@@ -305,7 +305,7 @@ def test_clean_breakout_without_retest_enters_on_the_1_minute_pullback() -> None
 
 
 def test_rvol_and_confirmation_delta_rules() -> None:
-    """Owner 2026-12-18 08:48: time-of-day RVol ≥ 1.2 and the confirmation candle's delta ≥ +5 % of its volume."""
+    """Owner 2026-12-18 08:48: time-of-day RVol ≥ 1.1 and the confirmation candle's delta ≥ +5 % of its volume."""
     from engine.ind.sr_battle import rvol_of, vol_slots
 
     hist = [{"t": f"2026-12-1{d}T10:0{m}:00+05:30", "v": 100.0, "session": f"2026-12-1{d}"} for d in (1, 2)
@@ -379,7 +379,7 @@ def _k(i: int, o: float, h: float, lo: float, c: float, d: float, v: float) -> d
 
 def test_failed_breakdown_reversal_buy_with_unloosened_filters() -> None:
     """Owner 2026-12-18 10:13: a failed breakdown that closes back through the band's top is a reversal BUY — with
-    the same RVol ≥ 1.2 and confirmation-delta ≥ +5 % limits as a breakout."""
+    the same RVol ≥ 1.1 and confirmation-delta ≥ +5 % limits as a breakout."""
     lv = {"id": "S100", "price": 100.0, "low": 98.0, "high": 102.0, "state": "ACTIVE"}
     tgt = [lv, {"id": "R135", "price": 135.0, "low": 134.0, "high": 136.0}]
     closed = [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(12)]
@@ -396,7 +396,7 @@ def test_failed_breakdown_reversal_buy_with_unloosened_filters() -> None:
     s = sb.signals[out["signal_id"]]
     assert (s["family"], s["entry"], s["target"]) == ("G_FAILED_BREAKDOWN_BUY", 106.0, 134.0)
     assert s["invalidation"] < 94.0
-    # the same reversal on light volume (RVol < 1.2) is refused — the limits are not loosened for reversals
+    # the same reversal on light volume (RVol < 1.1) is refused — the limits are not loosened for reversals
     sb2 = SrBattle()
     sb2.vol_slots = {str(x["t"])[11:16]: 5000.0 for x in closed}
     out2 = sb2._reversal("S100", lv, SrBattle._breaks(lv, closed, sb2.vol_slots), closed, {}, tgt, [],
@@ -424,3 +424,10 @@ def test_rvol_takes_the_stronger_candle() -> None:
     out = SrBattle._trap_check([*base, att, cf], 9, 10, True, 98.0, 102.0, slots)
     assert out["rvol"] == 1.4  # not the 0.9 average
     assert not any("relative volume" in x for x in out["trap_signs"])
+
+
+def test_rvol_limit_is_1_1() -> None:
+    """Owner 2026-12-18 11:07: the RVol limit is 1.1 (18 Dec 10:40 at 25697 was 1.13)."""
+    from engine.ind.sr_battle import TRAP_MIN_RVOL
+
+    assert TRAP_MIN_RVOL == 1.1
