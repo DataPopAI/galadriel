@@ -431,3 +431,23 @@ def test_rvol_limit_is_1_1() -> None:
     from engine.ind.sr_battle import TRAP_MIN_RVOL
 
     assert TRAP_MIN_RVOL == 1.1
+
+
+def test_signal_tracked_until_15_15_or_exit_warning() -> None:
+    """Owner 2026-12-18 11:32: no 30-minute expiry — target, stop, exit warning, or 15:15."""
+    sb = SrBattle()
+    base = {"direction": "BUY", "entry": 100.0, "invalidation": 90.0, "target": 200.0, "rr": 10.0,
+            "state": "BUY_CONFIRMED"}  # fmt: skip
+    closed = [_k(i, 101, 102, 100, 101, 0, 1000) for i in range(80)]
+    sb.signals = {"a": {**base, "id": "a", "t": closed[10]["t"], "history": []}}
+    sb._lifecycle(closed[:30], [])  # 19 candles later (95 minutes): still open
+    assert sb.signals["a"]["state"] == "BUY_CONFIRMED"
+    sb._lifecycle(closed, [])
+    s = sb.signals["a"]
+    assert (s["result"], s["history"][-1]["t"][11:16]) == ("CLOSED_AT_15_15", "15:10")
+    # an exit warning closes it at the warning candle
+    warn = [*closed[:12], _k(12, 101, 101, 99, 99, -300, 1000)]  # closes back inside the broken level
+    sb.signals = {"b": {**base, "id": "b", "t": closed[10]["t"], "band": [99.5, 100.5], "history": []}}
+    sb._lifecycle(warn, [])
+    assert sb.signals["b"]["result"] == "EXIT_WARNING"
+    assert sb.signals["b"]["state"] == "SIGNAL_CLOSED"

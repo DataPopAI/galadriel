@@ -124,7 +124,9 @@ DOM_DECAY = 0.75
 RHO_ASSUMED = 0.7
 RR_MIN = 1.5
 COST_MULT = 2.0
-EXPIRE_CANDLES = 6
+# owner 2026-12-18 11:32: a signal is tracked until the target, the stop, an exit warning, or the 15:15 IST close of
+# the day's tracking — no longer a fixed 6 candles (30 minutes)
+TRACK_UNTIL = dt.time(15, 15)
 QUALITY_MIN = 40.0
 SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
@@ -1547,11 +1549,12 @@ class SrBattle:
         done = [s for s in self.signals.values() if s.get("result")]
         fam: dict[str, dict[str, Any]] = {}
         for s in done:
-            f = fam.setdefault(str(s["family"]), {"n": 0, "target": 0, "stopped": 0, "time": 0, "r": 0.0})
+            f = fam.setdefault(str(s["family"]), {"n": 0, "target": 0, "stopped": 0, "time": 0, "warned": 0, "r": 0.0})
             f["n"] += 1
             f["target"] += s["result"] == "TARGET_REACHED"
             f["stopped"] += s["result"] == "CLOSED_BEYOND_INVALIDATION"
-            f["time"] += s["result"] == "TIME"
+            f["time"] += s["result"] in ("TIME", "CLOSED_AT_15_15")
+            f["warned"] = f.get("warned", 0) + (s["result"] == "EXIT_WARNING")
             f["r"] = round(f["r"] + float(s.get("r_multiple") or 0.0), 2)
         return {"today": {"verdicts_graded": len(chk), "right": chk.count("RIGHT"), "wrong": chk.count("WRONG"),
                           "flat": chk.count("FLAT"), "signals_done": len(done), "by_family": fam},
@@ -1567,7 +1570,7 @@ class SrBattle:
             mins = [b for b in bars if (tt := _ist(b.get("t"))) is not None and t0 is not None
                     and tt >= t0 + dt.timedelta(minutes=5)]  # fmt: skip
             self._warn(s, after, range5(closed) or 5.0)
-            for i, b in enumerate(after):
+            for b in after:
                 end = _ist(b["t"])
                 hit = s["target"] is not None and any(
                     (float(m["h"]) >= s["target"]) if up else (float(m["l"]) <= s["target"])
@@ -1581,8 +1584,11 @@ class SrBattle:
                 elif (float(b["c"]) < s["invalidation"]) if up else (float(b["c"]) > s["invalidation"]):
                     s["state"], s["result"] = "SIGNAL_INVALIDATED", "CLOSED_BEYOND_INVALIDATION"
                     s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
-                elif i + 1 >= EXPIRE_CANDLES:
-                    s["state"], s["result"] = "SETUP_EXPIRED", "TIME"
+                elif (w := s.get("warning")) and str(w.get("t")) == str(b["t"]):
+                    s["state"], s["result"] = "SIGNAL_CLOSED", "EXIT_WARNING"
+                    s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
+                elif end is not None and (end + dt.timedelta(minutes=5)).time() >= TRACK_UNTIL:
+                    s["state"], s["result"] = "SIGNAL_CLOSED", "CLOSED_AT_15_15"
                     s["r_multiple"] = round(sgn * (float(b["c"]) - float(s["entry"])) / risk, 2)
                 else:
                     continue
