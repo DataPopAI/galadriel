@@ -1186,6 +1186,8 @@ class SrBattle:
                 "id": sid, "family": fam, "direction": direction, "level_id": rec["level_id"], "level": rec["level"],
                 "band": [lo_b, hi_b], "t": nxt["t"], "touch_t": rec["t"], "entry": out["entry"],
                 "invalidation": out["invalidation"],
+                "option": self._contract(rows, str(direction), float(out["entry"]), float(out["invalidation"]),  # type: ignore[arg-type]
+                                        None if out["target"] is None else float(out["target"])),  # type: ignore[arg-type]
                 "target": out["target"],
                 "rr": out["rr"], "score": out["setup_score"], "D": rec["D"], "state": f"{direction}_CONFIRMED",
                 "history": [{"t": nxt["t"], "state": f"{direction}_CONFIRMED",
@@ -1314,6 +1316,7 @@ class SrBattle:
                 self.signals[sid] = {
                     "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
                     "band": [lo_b, hi_b], "t": b["t"], "entry": round(entry, 2), "invalidation": round(stop, 2),
+                    "option": self._contract(rows, direction, entry, stop, target),
                     "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
                     "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
                     "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
@@ -1373,6 +1376,32 @@ class SrBattle:
             if DELTA_BAND[0] <= abs(d) <= DELTA_BAND[1]:
                 cands.append((a_ - b, r))
         return min(cands, key=lambda x: x[0])[1] if cands else None
+
+    def _contract(
+        self, rows: Sequence[Mapping[str, Any]], direction: str, entry: float, stop: float, target: float | None
+    ) -> dict[str, Any] | None:
+        """The option to BUY for a signal, frozen when it fires: CE for BUY, PE for SELL, by the system's strike rule
+        (|delta| 0.45–0.65, tightest spread). Premium at stop / target ≈ mid + Δ·ΔS + ½·Γ·ΔS² (no time decay)."""
+        kind = "CE" if direction == "BUY" else "PE"
+        p = self._pick(rows, kind)
+        if p is None:
+            return None
+        b, a_ = float(p["bid"]), float(p["ask"])
+        mid = (b + a_) / 2
+        d, g = float(p["delta"]), _f(p.get("gamma")) or 0.0
+
+        def at(px: float | None) -> float | None:
+            if px is None:
+                return None
+            ds = px - entry
+            return round(max(0.05, mid + d * ds + 0.5 * g * ds * ds), 2)
+
+        return {"type": kind, "symbol": p.get("symbol"), "strike": p.get("strike"), "expiry": p.get("expiry"),
+                "bid": b, "ask": a_, "buy_at": a_, "delta": round(d, 3), "gamma": g, "iv": p.get("iv"),
+                "spread_pct": round(100 * (a_ - b) / mid, 2) if mid else None, "lot": self.lot,
+                "cost_per_lot": round(a_ * self.lot, 2) if self.lot else None,
+                "est_at_stop": at(stop), "est_at_target": at(target),
+                "reason": "|delta| 0.45–0.65, tightest spread (the system's strike rule)"}  # fmt: skip
 
     # -- dominance, lifecycle, table --------------------------------------------------------------------------------
     @staticmethod
@@ -1561,14 +1590,30 @@ class SrBattle:
         """The CE and PE the system's strike rule would use now, with greeks, liquidity and the setup they fit."""
         want = None
         why = "no active setup: both sides shown for reference"
-        waiting = next((x for x in live if x["decision"].get("direction")
-                        and x["decision"]["status"] == "WAITING FOR CONFIRMATION"), None)  # fmt: skip
+        waiting = next((x for x in live if x["decision"].get("direction") and str(x["decision"].get("status", ""))
+                        .startswith(("SETUP DETECTED", "WAITING"))), None)  # fmt: skip
+        pb = next(((lid, x) for lid, x in self.pullbacks.items()
+                   if str(x.get("status", "")).startswith(("WATCHING", "PULLBACK"))), None)  # fmt: skip
+        held = None
         if active:
-            want = "CE" if active[-1]["direction"] == "BUY" else "PE"
-            why = f"active {active[-1]['direction']} signal at {float(active[-1]['level']):.0f}"
+            sig = active[-1]
+            want = "CE" if sig["direction"] == "BUY" else "PE"
+            why = f"active {sig['direction']} signal at {float(sig['level']):.0f}: BUY {want}"
+            opt = sig.get("option")
+            if opt:
+                now = next((r for r in rows if r.get("symbol") == opt.get("symbol")), None)
+                bid = _f((now or {}).get("bid"))
+                held = {**opt, "signal_id": sig["id"], "bid_now": bid,
+                        "premium_change": None if bid is None else round(bid - float(opt["buy_at"]), 2)}  # fmt: skip
+        elif pb is not None:
+            want = "CE" if str(pb[1].get("family", "")).startswith("E") else "PE"
+            why = f"breakout pullback being watched at {pb[0]}: BUY {want} if it triggers"
         elif waiting is not None:
             want = "CE" if waiting["decision"]["direction"] == "BUY" else "PE"
-            why = f"{waiting['decision']['direction']} setup waiting for the candle close at {waiting['level']:.0f}"
+            why = (
+                f"{waiting['decision']['direction']} setup waiting for the candle close at {waiting['level']:.0f}: "
+                f"BUY {want} if it confirms"
+            )
         out = []
         for kind in ("CE", "PE"):
             p = self._pick(rows, kind)
@@ -1592,7 +1637,7 @@ class SrBattle:
                         <= 0.02 else "THIN",
                         "suits": want == kind,
                         "reason": "delta band 0.45–0.65, tightest spread (the system's strike rule)"})  # fmt: skip
-        return {"rows": out, "for": want, "why": why, "price": price}
+        return {"rows": out, "for": want, "why": why, "price": price, "held": held}
 
 
 def _vwap_until(bars: Sequence[Mapping[str, Any]], end: dt.datetime) -> float | None:

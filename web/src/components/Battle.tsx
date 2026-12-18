@@ -113,6 +113,27 @@ export interface BattleLevel {
   readonly current: boolean;
   readonly dist: number | null;
 }
+export interface SignalOption {
+  readonly type: "CE" | "PE";
+  readonly symbol: string | null;
+  readonly strike: number;
+  readonly buy_at: number;
+  readonly bid: number;
+  readonly delta: number;
+  readonly spread_pct: number | null;
+  readonly lot: number | null;
+  readonly cost_per_lot: number | null;
+  readonly est_at_stop: number | null;
+  readonly est_at_target: number | null;
+}
+const optLine = (o: SignalOption): string =>
+  `BUY ${o.strike.toFixed(0)} ${o.type} at ${o.buy_at.toFixed(2)} (ask, Δ ${o.delta.toFixed(2)}` +
+  `${o.spread_pct === null ? "" : `, spread ${o.spread_pct.toFixed(2)}%`})` +
+  (o.cost_per_lot === null
+    ? ""
+    : ` · ₹${o.cost_per_lot.toFixed(0)} per lot of ${String(o.lot)}`) +
+  ` · est. ${o.est_at_target === null ? "—" : o.est_at_target.toFixed(2)} at target, ` +
+  `${o.est_at_stop === null ? "—" : o.est_at_stop.toFixed(2)} at stop`;
 export interface BattleSignal {
   readonly id: string;
   readonly family: string;
@@ -128,6 +149,7 @@ export interface BattleSignal {
   readonly D: number;
   readonly state: string;
   readonly result?: string;
+  readonly option?: SignalOption | null;
   readonly warning?: {
     t: string;
     action: string;
@@ -174,6 +196,13 @@ export interface Battle {
     rows: readonly FavRow2[];
     for: string | null;
     why: string;
+    held?:
+      | (SignalOption & {
+          signal_id: string;
+          bid_now: number | null;
+          premium_change: number | null;
+        })
+      | null;
   };
   readonly display_only: string;
   readonly grading?: Grading;
@@ -435,6 +464,14 @@ export function BattleFavourableCard({
             >
               {f?.why} · analysis only, no order is placed
             </div>
+            {f?.held ? (
+              <div className={f.held.type === "CE" ? "up" : "down"}>
+                <b>Signal contract:</b> {optLine(f.held)}
+                {f.held.bid_now === null
+                  ? ""
+                  : ` · bid now ${f.held.bid_now.toFixed(2)} (${f.held.premium_change !== null && f.held.premium_change >= 0 ? "+" : ""}${f.held.premium_change?.toFixed(2) ?? "—"})`}
+              </div>
+            ) : null}
             <table className="lt-table">
               <thead>
                 <tr>
@@ -666,6 +703,14 @@ export function BattleSignalCard({
             <td>
               {s.target === null ? "—" : s.target.toFixed(1)} (the next opposing
               level) · R:R {s.rr === null ? "—" : s.rr.toFixed(2)}
+            </td>
+          </tr>
+          <tr>
+            <td>Option to buy</td>
+            <td className={s.direction === "BUY" ? "up" : "down"}>
+              {s.option
+                ? optLine(s.option)
+                : "no contract in the delta band when it fired"}
             </td>
           </tr>
           <tr>

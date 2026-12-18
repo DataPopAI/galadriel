@@ -349,3 +349,23 @@ def test_exit_warning_on_rejection_at_target() -> None:
     assert w["t"][11:16] == "12:10"
     assert w["open_gain_pts"] == 19.0
     assert any("momentum flipped" in x or "target zone" in x for x in w["why"])
+
+
+def test_signal_option_contract_is_ce_for_buy_pe_for_sell() -> None:
+    """Owner 2026-12-18 08:57: each signal names the option to BUY (CE for BUY, PE for SELL), frozen when it fires."""
+    sb = SrBattle(lot=65)
+    rows = [
+        {"type": "CE", "symbol": "NIFTY25700CE", "strike": 25700, "bid": 120.0, "ask": 121.0, "delta": 0.52,
+         "gamma": 0.001},
+        {"type": "CE", "symbol": "NIFTY25800CE", "strike": 25800, "bid": 70.0, "ask": 72.0, "delta": 0.30},
+        {"type": "PE", "symbol": "NIFTY25700PE", "strike": 25700, "bid": 110.0, "ask": 111.0, "delta": -0.48},
+    ]  # fmt: skip
+    ce = sb._contract(rows, "BUY", 25685.0, 25670.0, 25740.0)
+    assert ce is not None
+    assert (ce["type"], ce["strike"], ce["buy_at"], ce["cost_per_lot"]) == ("CE", 25700, 121.0, 7865.0)
+    assert ce["est_at_target"] > ce["buy_at"] > ce["est_at_stop"]
+    pe = sb._contract(rows, "SELL", 25685.0, 25700.0, 25640.0)
+    assert pe is not None
+    assert (pe["type"], pe["strike"]) == ("PE", 25700)
+    assert pe["est_at_target"] > pe["buy_at"] > pe["est_at_stop"]
+    assert sb._contract(rows[1:2], "BUY", 25685.0, 25670.0, 25740.0) is None  # no contract in the delta band
