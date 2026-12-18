@@ -51,12 +51,15 @@ def _support_story() -> tuple[list[dict[str, Any]], int]:
     return bars, k
 
 
-def _uptrend_retest() -> tuple[list[dict[str, Any]], int]:
-    """A rising session crosses 25930, pulls back and retests it from above with buying in the band."""
+def _uptrend_retest(clean: bool = True) -> tuple[list[dict[str, Any]], int]:
+    """A rising session crosses 25930 (with strong buying and volume when ``clean``; on thin, mixed flow otherwise),
+    pulls back and retests it from above with buying in the band."""
     bars: list[dict[str, Any]] = []
     for k in range(12):
         o = 25850 + 10 * k
-        bars += candle(k, o, o + 11, o - 3, o + 8, 2500 if k % 3 else -1500)
+        brk = k in (8, 9)  # the two candles that close above the 25930 band
+        d = (6000 if clean else 300) if brk else (2500 if k % 3 else -1500)
+        bars += candle(k, o, o + 11, o - 3, o + 8, d, 9000 if brk and clean else 5000)
     k = 12
     bars += candle(k, 25968, 25972, 25950, 25952, -1500)
     k += 1
@@ -84,33 +87,55 @@ def test_touch_verdicts_and_dominance_follow_the_whole_battle() -> None:
     # buyer dominance is not a BUY: the first two touches fight a falling market (countertrend gate)
     first = at[0]["decision"]
     assert first["family"] == "A_SUPPORT_REJECTION_BUY"
-    assert first["status"].startswith("NO TRADE")
-    assert any(g["gate"] == "Context" and not g["pass"] for g in first["gates"])
+    assert first["status"] == "NO TRADE — REJECTION SETUPS ARE OFF"  # owner 2026-12-18: confirmed breakouts only
     assert not res["signals"]
 
 
-def test_breakout_retest_buy_passes_every_gate_once() -> None:
+def test_breakout_retest_buy_waits_for_the_confirmation_candle_then_fires_once() -> None:
     bars, k = _uptrend_retest()
     res, sb = _run([*bars, *candle(k, 25945, 25950, 25943, 25948, 0, forming=True)], [S2, R2], 5 * k + 1)
+    assert not res["signals"]  # the retest closed, but its confirmation candle has not
+    assert res["touches"][-1]["decision"]["status"] == "SETUP DETECTED — WAITING FOR THE CONFIRMATION CANDLE"
+    bars += candle(k, 25945, 25960, 25943, 25958, 2500)  # closes above the band: accepted
+    res, sb = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 6, sb)
     sig = res["signals"]
     assert len(sig) == 1
     s = sig[0]
     assert (s["family"], s["direction"], s["state"]) == ("C_BREAKOUT_RETEST_BUY", "BUY", "BUY_CONFIRMED")
-    assert s["entry"] == 25945.0
+    assert s["entry"] == 25958.0  # the confirmation candle's close
     assert s["invalidation"] < 25927.5
     assert s["target"] == 26047.5
     assert s["rr"] >= 1.5
     t = next(x for x in res["touches"] if x.get("decision", {}).get("signal_id") == s["id"])
     assert all(g["pass"] for g in t["decision"]["gates"])
+    assert t["decision"]["breakout"]["clean"] is True
     # the same publish again (and again) issues no second signal
-    res2, _ = _run([*bars, *candle(k, 25945, 25950, 25943, 25948, 0, forming=True)], [S2, R2], 5 * k + 2, sb)
+    res2, _ = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 7, sb)
     assert len(res2["signals"]) == 1
+
+
+def test_fake_breakout_and_unconfirmed_retest_issue_no_signal() -> None:
+    """A break on thin flow and volume is a trap sign; a retest whose next candle falls back is not confirmed."""
+    bars, k = _uptrend_retest(clean=False)
+    bars += candle(k, 25945, 25960, 25943, 25958, 2500)
+    res, _ = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 6)
+    assert not res["signals"]
+    d = res["touches"][-1]["decision"]
+    assert d["status"] == "NO TRADE — POSSIBLE TRAP / FAKE BREAKOUT"
+    assert any("no aggressive flow" in x or "low participation" in x for x in d["breakout"]["trap_signs"])
+    bars, k = _uptrend_retest()
+    bars += candle(k, 25945, 25947, 25926, 25929, -2500)  # back into the band: the retest is not accepted
+    res, _ = _run([*bars, *candle(k + 1, 25929, 25931, 25925, 25928, 0, forming=True)], [S2, R2], 5 * k + 6)
+    assert not res["signals"]
+    retest = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")
+    assert any(g["gate"] == "Confirmation candle" and not g["pass"] for g in retest["decision"]["gates"])
 
 
 def test_signal_invalidated_by_a_close_beyond_its_invalidation() -> None:
     bars, k = _uptrend_retest()
-    bars += candle(k, 25945, 25946, 25915, 25918, -4000)  # closes below the invalidation
-    res, _ = _run([*bars, *candle(k + 1, 25918, 25920, 25915, 25916, 0, forming=True)], [S2, R2], 5 * k + 6)
+    bars += candle(k, 25945, 25960, 25943, 25958, 2500)  # confirmation
+    bars += candle(k + 1, 25958, 25959, 25915, 25918, -4000)  # closes below the invalidation
+    res, _ = _run([*bars, *candle(k + 2, 25918, 25920, 25915, 25916, 0, forming=True)], [S2, R2], 5 * k + 11)
     s = next(x for x in res["signals"] if x["family"] == "C_BREAKOUT_RETEST_BUY")
     assert s["state"] == "SIGNAL_INVALIDATED"
     assert [h["state"] for h in s["history"]] == ["BUY_CONFIRMED", "SIGNAL_INVALIDATED"]
@@ -163,10 +188,11 @@ def test_verdicts_are_not_repainted_and_survive_a_restart(tmp_path: Path) -> Non
     assert all(r.get("restored") for r in sb2.records.values())
     # a touch first finalised during a catch-up (the live view far behind) never yields a signal
     bars_u, ku = _uptrend_retest()
-    res3, _ = _run([*bars_u, *candle(ku, 25945, 25950, 25943, 25948, 0, forming=True)], [S2, R2], 5 * ku + 1,
+    bars_u += candle(ku, 25945, 25960, 25943, 25958, 2500)
+    res3, _ = _run([*bars_u, *candle(ku + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * ku + 6,
                    lag=900.0)  # fmt: skip
     assert not res3["signals"]
-    t3 = res3["touches"][-1]
+    t3 = next(x for x in res3["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")
     assert any(g["gate"] == "Data quality" and not g["pass"] for g in t3["decision"]["gates"])
 
 

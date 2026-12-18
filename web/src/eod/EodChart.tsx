@@ -524,9 +524,13 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const touchGroups = useMemo(
     () =>
       groupTouches(
-        // bubbles only for the six drawn levels (owner 2026-12-18 00:41)
-        (eod.touches?.touches ?? []).filter((t) =>
-          (eod.sr_zones ?? []).some((z) => z.id === t.level_id),
+        // bubbles only for the six drawn levels (owner 2026-12-18 00:41), and only decisive verdicts: an
+        // inconclusive touch stays in the table and the popover, off the chart (owner 2026-12-18 07:27)
+        (eod.touches?.touches ?? []).filter(
+          (t) =>
+            (eod.sr_zones ?? []).some((z) => z.id === t.level_id) &&
+            battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict
+              .side !== "INCONCLUSIVE",
         ),
         (t) =>
           battleCtx?.touches.get(touchKey(t.level_id, t.start))?.verdict.side,

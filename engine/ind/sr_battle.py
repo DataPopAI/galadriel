@@ -65,7 +65,14 @@ on closed 5-minute candles (before 14 exist: their median true range, an early r
   in the reversing third (CLV ≥ 0.67 / ≤ 0.33) — a liquidity grab, and a reversal only with that response;
 * FLIP: a confirmed break makes the level's battle role the opposite one (its id and history are kept).
 
-SETUPS (four families only): A support-rejection BUY, B resistance-rejection SELL, C breakout-retest BUY (a retest from
+SIGNALS ONLY ON CONFIRMED, CLEAN BREAKOUTS (owner 2026-12-18 07:27): the rejection families A and B are analysed
+but never signal (BREAKOUT_ONLY). A breakout-retest signal needs (gate 11) a CLEAN confirmed break — a close
+≥ 0.3 ATR5 beyond the band, aggressive delta with it (z ≥ 0.5 over the attempt and confirmation candles), volume
+≥ the recent median, a confirmation candle without a ≥ 50 % wick back, no CVD divergence — nothing undoing it before
+the retest (an opposite attempt, a sweep, a failed break), no liquidity sweep trapping the breakout side on the
+retest, and (gate 12) the candle AFTER the retest closing beyond the band; the entry is that candle's close.
+
+SETUPS (four families): A support-rejection BUY, B resistance-rejection SELL, C breakout-retest BUY (a retest from
 above of a level after a confirmed breakout, no failed breakout since), D breakdown-retest SELL. Each finalised touch
 is checked once; gates, all of which must pass:
 1 location (the touch is at the level, the right side for the family) · 2 valid level (not retired, quality ≥ 40) ·
@@ -121,6 +128,13 @@ EXPIRE_CANDLES = 6
 QUALITY_MIN = 40.0
 SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
+# owner 2026-12-18 07:27: signals ONLY on confirmed breakouts — never on fake breakouts or traps. The rejection
+# families (A, B) stay analysed and shown in the popover but never issue a signal.
+BREAKOUT_ONLY = True
+TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
+TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles (scale-only delta z)
+TRAP_MIN_REL_VOLUME = 1.0  # participation at least the recent median on the breakout candles
+TRAP_MAX_WICK = 0.5  # a confirmation candle with a ≥ 50 % wick back toward the level is a rejection, not acceptance
 
 
 def _sgn(x: float) -> int:
@@ -336,7 +350,7 @@ class SrBattle:
             by_level.setdefault(str(rec["level_id"]), []).append(rec)
         # setups, once per finalised touch, in time order
         for rec in sorted(self.records.values(), key=lambda r: (int(r["start"]), float(r["level"]))):
-            if "decision" in rec:
+            if "decision" in rec and not (rec["decision"] or {}).get("pending"):
                 continue
             lid = str(rec["level_id"])
             prior = [x for x in by_level.get(lid, []) if int(x["start"]) < int(rec["start"])]
@@ -813,9 +827,10 @@ class SrBattle:
                     pend = None
                     side = "BELOW" if up else "ABOVE"
                 elif beyond:
+                    trap = SrBattle._trap_check(closed, int(pend["i"]), i, up, lo_b, hi_b)
                     ev.append({"kind": "BREAKOUT_CONFIRMED" if up else "BREAKDOWN_CONFIRMED", "t": b["t"], "i": i,
                                "attempt_t": pend["t"], "bias": "BULLISH" if up else "BEARISH",
-                               "displacement_atr": pend["disp"], "flow": pend["flow"]})  # fmt: skip
+                               "displacement_atr": pend["disp"], "flow": pend["flow"], **trap})  # fmt: skip
                     ev.append({"kind": "FLIP", "t": b["t"], "i": i, "to": "SUPPORT" if up else "RESISTANCE"})
                     pend = None
                     side = "ABOVE" if up else "BELOW"
@@ -842,6 +857,50 @@ class SrBattle:
         for e in ev:
             e.pop("i", None)
         return ev
+
+    @staticmethod
+    def _trap_check(  # noqa: PLR0917
+        closed: Sequence[Mapping[str, Any]], ia: int, ic: int, up: bool, lo_b: float, hi_b: float
+    ) -> dict[str, Any]:
+        """The anti-trap test of a confirmed breakout (owner 2026-12-18 07:27): the break is CLEAN only when all of
+        displacement (a close ≥ 0.3 ATR5 beyond the band), aggressive flow with it (summed delta z ≥ 0.5 over the
+        attempt and confirmation candles), participation (their mean volume ≥ the median of the 12 candles before),
+        acceptance (the confirmation candle's wick back toward the level < 50 % of its range) and no CVD divergence
+        (a new 12-candle extreme with the 3-candle delta sum against it) hold. Each failure is a named trap sign."""
+        aa = range5(closed[: ic + 1]) or 5.0
+        a, cf = closed[ia], closed[ic]
+        sgn = 1 if up else -1
+        disp = max(((float(x["c"]) - hi_b) if up else (lo_b - float(x["c"]))) for x in (a, cf)) / aa
+        prior = [float(x["delta"]) for x in closed[max(0, ia - 24) : ia] if x.get("delta_known")]
+        scale = 1.4826 * statistics.median([abs(x) for x in prior]) if len(prior) >= 3 else None
+        dsum = sum(float(x["delta"]) for x in (a, cf) if x.get("delta_known"))
+        dz = None if not scale else sgn * dsum / scale
+        vols = [float(x.get("v") or 0) for x in closed[max(0, ia - 12) : ia]]
+        rv = None if len(vols) < 3 or statistics.median(vols) <= 0 else (
+            (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
+        h, lo, c, o = (float(cf[k]) for k in ("h", "l", "c", "o"))
+        rng = max(h - lo, 1e-9)
+        wick = ((min(o, c) - lo) if up else (h - max(o, c))) / rng
+        ext = [float(x["h"] if up else x["l"]) for x in closed[max(0, ia - 12) : ia]]
+        new_ext = bool(ext) and ((max(float(a["h"]), h) > max(ext)) if up else (min(float(a["l"]), lo) < min(ext)))
+        d3 = [float(x["delta"]) for x in closed[max(0, ic - 2) : ic + 1] if x.get("delta_known")]
+        div = new_ext and bool(d3) and sgn * sum(d3) <= 0
+        reasons = []
+        if disp < TRAP_MIN_DISPLACEMENT_ATR:
+            reasons.append(f"weak displacement ({disp:.2f} ATR5 beyond the band)")
+        if dz is None:
+            reasons.append("delta unknown on the breakout")
+        elif dz < TRAP_MIN_DELTA_Z:
+            reasons.append(f"no aggressive flow with the break (delta z {dz:+.2f})")
+        if rv is not None and rv < TRAP_MIN_REL_VOLUME:
+            reasons.append(f"low participation (volume {rv:.2f}× the recent median)")
+        if wick >= TRAP_MAX_WICK:
+            reasons.append(f"confirmation candle rejected back toward the level ({wick:.0%} wick)")
+        if div:
+            reasons.append("CVD divergence: a new extreme without the flow behind it")
+        return {"clean": not reasons, "trap_signs": reasons, "displacement_atr": round(disp, 2),
+                "delta_z": None if dz is None else round(dz, 2), "rel_volume": None if rv is None else round(rv, 2),
+                "wick": round(wick, 2), "cvd_divergence": div}  # fmt: skip
 
     @staticmethod
     def _role_at(lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]], t: str, approach: str | None,
@@ -928,6 +987,15 @@ class SrBattle:
             fam = "D_BREAKDOWN_RETEST_SELL" if conf_dn and conf_dn["kind"] == "BREAKDOWN_CONFIRMED" else (
                 "B_RESISTANCE_REJECTION_SELL" if role == "RESISTANCE" else None)  # fmt: skip
         direction = None if fam is None else ("BUY" if fam.endswith("BUY") else "SELL")
+        if BREAKOUT_ONLY and fam in ("A_SUPPORT_REJECTION_BUY", "B_RESISTANCE_REJECTION_SELL"):
+            return {
+                "status": "NO TRADE — REJECTION SETUPS ARE OFF",
+                "family": fam,
+                "direction": direction,
+                "gates": [],
+                "role": role,
+                "why": ["owner 2026-12-18: signals only on confirmed breakouts (breakout-retest setups)"],
+            }
         gates: list[dict[str, Any]] = []
 
         def gate(n: int, name: str, ok: bool, why: str) -> None:
@@ -955,6 +1023,20 @@ class SrBattle:
         ex = [k for k in agree if k in EXECUTED]
         ev_ok = v["side"] == want and len(agree) >= 2 and bool(ex)
         gate(3, "Evidence", ev_ok, f"verdict {v['side']}; {len(agree)} groups agree ({len(ex)} executed)")
+        # 3b breakout quality: the confirmed break was clean (no trap signs), nothing has undone it since, and the
+        # order book showed no liquidity sweep trapping the breakout side during the retest
+        brk = conf_up if side > 0 else conf_dn
+        after = [e for e in events if brk is not None and str(brk["t"]) < str(e["t"]) <= t
+                 and e["kind"] in (("BREAKDOWN_ATTEMPT", "SWEEP_ABOVE", "FAILED_BREAKOUT") if side > 0
+                                   else ("BREAKOUT_ATTEMPT", "SWEEP_BELOW", "FAILED_BREAKDOWN"))]  # fmt: skip
+        traps = [z for z in self.traps_seen.get(int(rec["start"]), [])
+                 if z.get("side") == ("TRAPPED_BUYERS" if side > 0 else "TRAPPED_SELLERS")]  # fmt: skip
+        signs = list((brk or {}).get("trap_signs") or []) if brk and "clean" in brk else ["breakout not trap-checked"]
+        signs += [f"{e['kind'].replace('_', ' ').lower()} at {str(e['t'])[11:16]} after the break" for e in after]
+        signs += ["order book: liquidity sweep trapped the breakout side on the retest" for _ in traps[:1]]
+        gate(11, "Breakout confirmed, no trap", not signs, "clean break: " + ", ".join(
+            f"{k} {brk.get(k)}" for k in ("displacement_atr", "delta_z", "rel_volume") if brk)
+            if not signs else "; ".join(signs))  # fmt: skip
         # 4 consistency with the level's cumulative dominance
         dom = self._dominance(prior)
         D = float(rec["D"])  # noqa: N806
@@ -979,15 +1061,26 @@ class SrBattle:
                                                   *([] if live_ok else ["decided in a catch-up after a restart"])])
              or f"coverage {float(rec['coverage']):.0%}" + (f"; missing {', '.join(rec['missing'])}"
                                                             if rec["missing"] else ""))  # fmt: skip
+        # 6b confirmation candle: the candle AFTER the retest must close beyond the band the breakout's way
+        nxt = next((b for b in closed if int(b["start"]) == int(rec["start"]) + 5), None)
+        pending = nxt is None and not provisional
+        if nxt is not None:
+            nc = float(nxt["c"])
+            conf_ok = nc > hi_b if side > 0 else nc < lo_b
+            verdict_txt = "beyond the band: accepted" if conf_ok else "back in / through the band: not confirmed"
+            gate(12, "Confirmation candle", conf_ok, f"{str(nxt['t'])[11:16]} closed {nc:.1f} {verdict_txt}")
+        elif not provisional:
+            gate(12, "Confirmation candle", False, "waiting for the next 5-minute candle to close")
         # 7 risk / reward
         aa = a or 5.0
-        entry = c
+        entry = float(nxt["c"]) if nxt is not None else c
         if side > 0:
-            stop = min(lo_b, float(rec["candle"]["l"])) - 0.25 * aa
+            stop = min(lo_b, float(rec["candle"]["l"]), float(nxt["l"]) if nxt is not None else lo_b) - 0.25 * aa
             opp = sorted(float(z["low"]) for z in all_lv if float(z["low"]) >= entry + 0.5 * aa
                          and str(z.get("id")) != str(rec["level_id"]) and z.get("state") != "RETIRED")  # fmt: skip
         else:
-            stop = max(hi_b, float(rec["candle"]["h"])) + 0.25 * aa
+            stop = max(hi_b, float(rec["candle"]["h"]), float(nxt["h"]) if nxt is not None else hi_b)
+            stop += 0.25 * aa
             opp = sorted((float(z["high"]) for z in all_lv if float(z["high"]) <= entry - 0.5 * aa
                           and str(z.get("id")) != str(rec["level_id"]) and z.get("state") != "RETIRED"),
                          reverse=True)  # fmt: skip
@@ -1013,8 +1106,13 @@ class SrBattle:
             gates.append({"n": 10, "gate": "Setup quality", "pass": False,
                           "why": f"setup score {quality_score:.0f} below {SETUP_MIN:.0f}"})  # fmt: skip
             ok = False
-        if open_break and not ok:
+        only_waiting = pending and all(g["pass"] for g in gates if g["gate"] != "Confirmation candle")
+        if only_waiting:
+            status = "SETUP DETECTED — WAITING FOR THE CONFIRMATION CANDLE"
+        elif open_break and not ok:
             status = "BREAKOUT UNCONFIRMED" if "BREAKOUT" in open_break["kind"] else "BREAKDOWN UNCONFIRMED"
+        elif any(g["gate"] == "Breakout confirmed, no trap" and not g["pass"] for g in gates):
+            status = "NO TRADE — POSSIBLE TRAP / FAKE BREAKOUT"
         elif not ok:
             status = "NO TRADE — INSUFFICIENT CONFIRMATION"
         else:
@@ -1023,14 +1121,19 @@ class SrBattle:
                "dominance_before": dom, "setup_score": round(quality_score, 1),
                "entry": round(entry, 2), "invalidation": round(stop, 2),
                "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
-               "economics": econ, "countertrend": counter}  # fmt: skip
-        if ok and not provisional:
+               "economics": econ, "countertrend": counter, "pending": only_waiting,
+               "breakout": None if brk is None else {k: brk.get(k) for k in (
+                   "t", "attempt_t", "displacement_atr", "delta_z", "rel_volume", "wick", "cvd_divergence", "clean",
+                   "trap_signs")}}  # fmt: skip
+        if ok and not provisional and nxt is not None:
             sid = f"{fam}:{rec['level_id']}:{rec['start']}"
             self.signals[sid] = {
                 "id": sid, "family": fam, "direction": direction, "level_id": rec["level_id"], "level": rec["level"],
-                "t": rec["t"], "entry": out["entry"], "invalidation": out["invalidation"], "target": out["target"],
+                "t": nxt["t"], "touch_t": rec["t"], "entry": out["entry"], "invalidation": out["invalidation"],
+                "target": out["target"],
                 "rr": out["rr"], "score": out["setup_score"], "D": rec["D"], "state": f"{direction}_CONFIRMED",
-                "history": [{"t": rec["t"], "state": f"{direction}_CONFIRMED", "why": "all gates passed"}],
+                "history": [{"t": nxt["t"], "state": f"{direction}_CONFIRMED",
+                             "why": "clean breakout, retest held, confirmation candle closed beyond the band"}],
                 "confidence": "HIGH" if quality_score >= 70 else "MEDIUM",
             }  # fmt: skip
             out["signal_id"] = sid
