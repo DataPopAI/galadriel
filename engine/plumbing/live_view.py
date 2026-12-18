@@ -1273,7 +1273,10 @@ def _battle_day_ctx(hist: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for b in hist:
         if b.get("session") and b.get("c") is not None:
             days.setdefault(str(b["session"]), []).append({**b, "t": dt.datetime.fromisoformat(str(b["t"]))})
-    return context_from_days([days[k] for k in sorted(days)], 14) if days else {}
+    from engine.ind.sr_battle import vol_slots  # noqa: PLC0415
+
+    ctx = context_from_days([days[k] for k in sorted(days)], 14) if days else {}
+    return {**ctx, "vol_slots": vol_slots(hist)}
 
 
 def _vol_history(conn: Any, day: dt.date) -> dict[str, list[float]]:

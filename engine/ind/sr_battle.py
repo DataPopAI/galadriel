@@ -133,7 +133,16 @@ DELTA_BAND = (0.45, 0.65)
 BREAKOUT_ONLY = True
 TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
 TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles (scale-only delta z)
-TRAP_MIN_REL_VOLUME = 1.0  # participation at least the recent median on the breakout candles
+TRAP_MIN_REL_VOLUME = 1.0  # fallback (no history): participation at least the recent median on the breakout candles
+# owner 2026-12-18 08:48: time-of-day relative volume — the breakout and confirmation candles' volume over the mean
+# volume of the same 5-minute slots in the stored sessions (the intraday median under-reads breaks after the open and
+# over-reads midday ones); 1.2 = clearly above what is usual for that time of day
+TRAP_MIN_RVOL = 1.2
+CONF_MIN_DELTA_SHARE = 0.05  # the confirmation candle's delta the break's way, ≥ 5 % of its volume
+# exit warnings after a signal (owner 2026-12-18 08:43): display only, never an order
+WARN_STRONG_DELTA_SHARE = 0.15  # a 5-minute candle with delta ≥ 15 % of its volume against the trade
+WARN_GIVEBACK = 0.5  # gives back ≥ half of the best open gain
+WARN_NEAR_TARGET_ATR = 0.25
 TRAP_MAX_WICK = 0.5  # a confirmation candle with a ≥ 50 % wick back toward the level is a rejection, not acceptance
 # owner 2026-12-18 07:43: a clean breakout that runs without a 5-minute retest — enter on the 1-minute pullback.
 # The impulse runs from the level band's far edge to the extreme since the break; a pullback that retraces into the
@@ -199,6 +208,7 @@ class SrBattle:
         self.day_ctx: dict[str, Any] = {}
         self.noise_rule: dict[str, Any] | None = None
         self.pullbacks: dict[str, dict[str, Any]] = {}  # level id → the 1-minute pullback setup being watched
+        self.vol_slots: dict[str, float] = {}  # "HH:MM" → mean 5-minute volume of the stored sessions
         self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
 
@@ -298,6 +308,7 @@ class SrBattle:
         live_now = lag_sec is not None and lag_sec <= 30
         if day_ctx is not None:
             self.day_ctx = dict(day_ctx)
+            self.vol_slots = {str(k): float(x) for k, x in (day_ctx.get("vol_slots") or {}).items()}
         if noise_rule is not None:
             self.noise_rule = dict(noise_rule)
         if prior_record is not None:
@@ -319,7 +330,7 @@ class SrBattle:
             smc_state(closed, a) if len(closed) >= 3 else {"trend": None},
             [b for b in bars if not b.get("forming")],
         )
-        events = {lid: self._breaks(lv, closed) for lid, lv in lv_by.items()}
+        events = {lid: self._breaks(lv, closed, self.vol_slots) for lid, lv in lv_by.items()}
         prof = profile or {}
         # quality ranks a level against every active level of the map (``pool``), not just the six drawn
         rank_pool = list(pool) if pool else list(lv_by.values())
@@ -816,7 +827,8 @@ class SrBattle:
 
     # -- break / fakeout --------------------------------------------------------------------------------------------
     @staticmethod
-    def _breaks(lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    def _breaks(lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]],
+                slots: Mapping[str, float] | None = None) -> list[dict[str, Any]]:  # fmt: skip
         """Break / fakeout events, each candle judged with the ATR5 known at its close."""
         lo_b, hi_b, px = float(lv["low"]), float(lv["high"]), float(lv["price"])
         ev: list[dict[str, Any]] = []
@@ -843,7 +855,7 @@ class SrBattle:
                     pend = None
                     side = "BELOW" if up else "ABOVE"
                 elif beyond:
-                    trap = SrBattle._trap_check(closed, int(pend["i"]), i, up, lo_b, hi_b)
+                    trap = SrBattle._trap_check(closed, int(pend["i"]), i, up, lo_b, hi_b, slots)
                     ev.append({"kind": "BREAKOUT_CONFIRMED" if up else "BREAKDOWN_CONFIRMED", "t": b["t"], "i": i,
                                "attempt_t": pend["t"], "bias": "BULLISH" if up else "BEARISH",
                                "displacement_atr": pend["disp"], "flow": pend["flow"], **trap})  # fmt: skip
@@ -876,7 +888,13 @@ class SrBattle:
 
     @staticmethod
     def _trap_check(  # noqa: PLR0917
-        closed: Sequence[Mapping[str, Any]], ia: int, ic: int, up: bool, lo_b: float, hi_b: float
+        closed: Sequence[Mapping[str, Any]],
+        ia: int,
+        ic: int,
+        up: bool,
+        lo_b: float,
+        hi_b: float,
+        slots: Mapping[str, float] | None = None,
     ) -> dict[str, Any]:
         """The anti-trap test of a confirmed breakout (owner 2026-12-18 07:27): the break is CLEAN only when all of
         displacement (a close ≥ 0.3 ATR5 beyond the band), aggressive flow with it (summed delta z ≥ 0.5 over the
@@ -894,6 +912,9 @@ class SrBattle:
         vols = [float(x.get("v") or 0) for x in closed[max(0, ia - 12) : ia]]
         rv = None if len(vols) < 3 or statistics.median(vols) <= 0 else (
             (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
+        rvol = rvol_of((a, cf), slots)
+        cfv, cfd = float(cf.get("v") or 0), (float(cf["delta"]) if cf.get("delta_known") else None)
+        cf_share = None if cfd is None or cfv <= 0 else sgn * cfd / cfv
         h, lo, c, o = (float(cf[k]) for k in ("h", "l", "c", "o"))
         rng = max(h - lo, 1e-9)
         wick = ((min(o, c) - lo) if up else (h - max(o, c))) / rng
@@ -908,14 +929,26 @@ class SrBattle:
             reasons.append("delta unknown on the breakout")
         elif dz < TRAP_MIN_DELTA_Z:
             reasons.append(f"no aggressive flow with the break (delta z {dz:+.2f})")
-        if rv is not None and rv < TRAP_MIN_REL_VOLUME:
+        if rvol is not None:
+            if rvol < TRAP_MIN_RVOL:
+                reasons.append(f"low relative volume (RVol {rvol:.2f}× usual for this time, min {TRAP_MIN_RVOL})")
+        elif rv is not None and rv < TRAP_MIN_REL_VOLUME:
             reasons.append(f"low participation (volume {rv:.2f}× the recent median)")
+        if cf_share is None:
+            reasons.append("confirmation candle delta unknown")
+        elif cf_share < CONF_MIN_DELTA_SHARE:
+            reasons.append(
+                f"confirmation candle delta {cf_share:+.0%} of its volume (needs ≥ +{CONF_MIN_DELTA_SHARE:.0%} "
+                "the break's way)"
+            )
         if wick >= TRAP_MAX_WICK:
             reasons.append(f"confirmation candle rejected back toward the level ({wick:.0%} wick)")
         if div:
             reasons.append("CVD divergence: a new extreme without the flow behind it")
         return {"clean": not reasons, "trap_signs": reasons, "displacement_atr": round(disp, 2),
                 "delta_z": None if dz is None else round(dz, 2), "rel_volume": None if rv is None else round(rv, 2),
+                "rvol": None if rvol is None else round(rvol, 2),
+                "conf_delta_share": None if cf_share is None else round(cf_share, 3),
                 "wick": round(wick, 2), "cvd_divergence": div}  # fmt: skip
 
     @staticmethod
@@ -1082,8 +1115,14 @@ class SrBattle:
         pending = nxt is None and not provisional
         if nxt is not None:
             nc = float(nxt["c"])
-            conf_ok = nc > hi_b if side > 0 else nc < lo_b
-            verdict_txt = "beyond the band: accepted" if conf_ok else "back in / through the band: not confirmed"
+            beyond = nc > hi_b if side > 0 else nc < lo_b
+            nv, nd = float(nxt.get("v") or 0), (float(nxt["delta"]) if nxt.get("delta_known") else None)
+            share = None if nd is None or nv <= 0 else side * nd / nv
+            flow_ok = share is not None and share >= CONF_MIN_DELTA_SHARE
+            conf_ok = beyond and flow_ok
+            verdict_txt = ("beyond the band: accepted" if beyond else "back in / through the band: not confirmed") + (
+                "; delta unknown" if share is None else f"; delta {share:+.0%} of its volume"
+                + ("" if flow_ok else f" (needs ≥ +{CONF_MIN_DELTA_SHARE:.0%} the break's way)"))  # fmt: skip
             gate(12, "Confirmation candle", conf_ok, f"{str(nxt['t'])[11:16]} closed {nc:.1f} {verdict_txt}")
         elif not provisional:
             gate(12, "Confirmation candle", False, "waiting for the next 5-minute candle to close")
@@ -1145,7 +1184,8 @@ class SrBattle:
             sid = f"{fam}:{rec['level_id']}:{rec['start']}"
             self.signals[sid] = {
                 "id": sid, "family": fam, "direction": direction, "level_id": rec["level_id"], "level": rec["level"],
-                "t": nxt["t"], "touch_t": rec["t"], "entry": out["entry"], "invalidation": out["invalidation"],
+                "band": [lo_b, hi_b], "t": nxt["t"], "touch_t": rec["t"], "entry": out["entry"],
+                "invalidation": out["invalidation"],
                 "target": out["target"],
                 "rr": out["rr"], "score": out["setup_score"], "D": rec["D"], "state": f"{direction}_CONFIRMED",
                 "history": [{"t": nxt["t"], "state": f"{direction}_CONFIRMED",
@@ -1273,7 +1313,7 @@ class SrBattle:
                             "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
                 self.signals[sid] = {
                     "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
-                    "t": b["t"], "entry": round(entry, 2), "invalidation": round(stop, 2),
+                    "band": [lo_b, hi_b], "t": b["t"], "entry": round(entry, 2), "invalidation": round(stop, 2),
                     "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
                     "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
                     "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
@@ -1397,6 +1437,7 @@ class SrBattle:
             t0 = _ist(s["t"])
             mins = [b for b in bars if (tt := _ist(b.get("t"))) is not None and t0 is not None
                     and tt >= t0 + dt.timedelta(minutes=5)]  # fmt: skip
+            self._warn(s, after, range5(closed) or 5.0)
             for i, b in enumerate(after):
                 end = _ist(b["t"])
                 hit = s["target"] is not None and any(
@@ -1419,6 +1460,53 @@ class SrBattle:
                 s["history"].append({"t": b["t"], "state": s["state"], "why": s["result"]})
                 self.dirty = True
                 break
+
+    def _warn(self, s: dict[str, Any], after: Sequence[Mapping[str, Any]], aa: float) -> None:
+        """Exit warnings on an open signal (owner 2026-12-18 08:43), judged on each closed 5-minute candle after the
+        entry: rejection at the target zone, a momentum flip giving back half the best gain, a close back inside the
+        broken level, or a stall under the target. Display only — the signal's state and grading are unchanged."""
+        if s.get("warning"):
+            return
+        up = s["direction"] == "BUY"
+        sgn = 1 if up else -1
+        entry = float(s["entry"])
+        tgt = s.get("target")
+        band = s.get("band")
+        best = 0.0
+        near = 0
+        for b in after:
+            h, lo, c, o = (float(b[k]) for k in ("h", "l", "c", "o"))
+            v = float(b.get("v") or 0)
+            d = float(b["delta"]) if b.get("delta_known") else None
+            against = d is not None and v > 0 and -sgn * d / v >= WARN_STRONG_DELTA_SHARE
+            best = max(best, sgn * ((h if up else lo) - entry))
+            gain = sgn * (c - entry)
+            why: list[str] = []
+            if band is not None and ((c < float(band[1])) if up else (c > float(band[0]))):
+                why.append(f"closed {c:.1f} back inside the broken level — the breakout is failing")
+            reached = tgt is not None and ((h >= float(tgt) - WARN_NEAR_TARGET_ATR * aa) if up
+                                           else (lo <= float(tgt) + WARN_NEAR_TARGET_ATR * aa))  # fmt: skip
+            rng = max(h - lo, 1e-9)
+            if reached:
+                near += 1
+                if ((h - c) if up else (c - lo)) / rng >= 0.5 and d is not None and -sgn * d > 0:
+                    why.append(
+                        f"rejected at the target zone ({h if up else lo:.1f}), closed {c:.1f} with delta "
+                        f"{d:+.0f} against the trade"
+                    )
+                elif tgt is not None and near >= 2 and ((c < float(tgt)) if up else (c > float(tgt))):
+                    why.append(f"{near} attempts at the target zone without a close beyond it — stalling")
+            if against and ((c < o) if up else (c > o)) and best > 0 and (best - gain) / best >= WARN_GIVEBACK:
+                why.append(
+                    f"momentum flipped: delta {d:+.0f} ({abs(d or 0) / v:.0%} of volume) against the trade, "
+                    f"{(best - gain) / best:.0%} of the best gain given back"
+                )
+            if why:
+                s["warning"] = {"t": b["t"], "action": "CLOSE / TAKE PROFIT", "why": why,
+                                "price": c, "open_gain_pts": round(gain, 1)}  # fmt: skip
+                s["history"].append({"t": b["t"], "state": "EXIT_WARNING", "why": "; ".join(why)})
+                self.dirty = True
+                return
 
     def _level_row(  # noqa: PLR0917
         self, lv: Mapping[str, Any], recs: Sequence[Mapping[str, Any]], events: Sequence[Mapping[str, Any]],
@@ -1520,6 +1608,35 @@ def _vwap_until(bars: Sequence[Mapping[str, Any]], end: dt.datetime) -> float | 
         pv += (h + lo + c) / 3 * v
         vol += v
     return pv / vol if vol else None
+
+
+def vol_slots(hist: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """Mean 5-minute volume per "HH:MM" slot over the stored sessions' 1-minute bars (each tagged with its session)."""
+    per: dict[str, dict[str, float]] = {}
+    for b in hist:
+        t, v, sess = str(b.get("t") or ""), b.get("v"), b.get("session")
+        if len(t) < 16 or v is None or not sess:
+            continue
+        m = int(t[11:13]) * 60 + int(t[14:16])
+        m -= m % 5
+        key = f"{m // 60:02d}:{m % 60:02d}"
+        per.setdefault(key, {})
+        per[key][str(sess)] = per[key].get(str(sess), 0.0) + float(v)
+    return {k: statistics.fmean(d.values()) for k, d in per.items() if d}
+
+
+def rvol_of(cands: Sequence[Mapping[str, Any]], slots: Mapping[str, float] | None) -> float | None:
+    """Time-of-day relative volume of 5-minute candles: their volume over the usual volume of the same slots."""
+    if not slots:
+        return None
+    num = den = 0.0
+    for x in cands:
+        u = slots.get(str(x.get("t") or "")[11:16])
+        if not u:
+            return None
+        num += float(x.get("v") or 0)
+        den += u
+    return num / den if den > 0 else None
 
 
 def battle_path(live_view_path: Path, day: dt.date) -> Path:

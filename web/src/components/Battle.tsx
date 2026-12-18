@@ -128,6 +128,13 @@ export interface BattleSignal {
   readonly D: number;
   readonly state: string;
   readonly result?: string;
+  readonly warning?: {
+    t: string;
+    action: string;
+    why: readonly string[];
+    price: number;
+    open_gain_pts: number;
+  } | null;
   readonly confidence: string;
   readonly history: readonly { t: string; state: string; why: string }[];
 }
@@ -668,6 +675,17 @@ export function BattleSignalCard({
               {s.result ? ` (${words(s.result)})` : ""}
             </td>
           </tr>
+          {s.warning ? (
+            <tr className="sr-warn">
+              <td>⚠ {s.warning.action}</td>
+              <td>
+                {s.warning.t.slice(11, 16)} at {s.warning.price.toFixed(1)}{" "}
+                (open {s.warning.open_gain_pts >= 0 ? "+" : ""}
+                {s.warning.open_gain_pts.toFixed(1)} pts):{" "}
+                {s.warning.why.join("; ")}
+              </td>
+            </tr>
+          ) : null}
         </tbody>
       </table>
       <div className="muted">

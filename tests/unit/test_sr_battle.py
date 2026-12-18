@@ -138,7 +138,10 @@ def test_signal_invalidated_by_a_close_beyond_its_invalidation() -> None:
     res, _ = _run([*bars, *candle(k + 2, 25918, 25920, 25915, 25916, 0, forming=True)], [S2, R2], 5 * k + 11)
     s = next(x for x in res["signals"] if x["family"] == "C_BREAKOUT_RETEST_BUY")
     assert s["state"] == "SIGNAL_INVALIDATED"
-    assert [h["state"] for h in s["history"]] == ["BUY_CONFIRMED", "SIGNAL_INVALIDATED"]
+    # the close back inside the broken level warns first (display only), then the stop is hit
+    assert [h["state"] for h in s["history"]] == ["BUY_CONFIRMED", "EXIT_WARNING", "SIGNAL_INVALIDATED"]
+    assert s["warning"]["action"] == "CLOSE / TAKE PROFIT"
+    assert "back inside the broken level" in s["warning"]["why"][0]
 
 
 def test_inconclusive_when_the_evidence_is_thin_and_missing_data_is_not_evidence() -> None:
@@ -299,3 +302,50 @@ def test_clean_breakout_without_retest_enters_on_the_1_minute_pullback() -> None
     # no pullback into the zone yet (25 %): still watching, no chase
     res, _ = _run(_runaway(25954.0, 25958.0), [lv_r, R2], 74)
     assert not [x for x in res["signals"] if x["family"].startswith("E")]
+
+
+def test_rvol_and_confirmation_delta_rules() -> None:
+    """Owner 2026-12-18 08:48: time-of-day RVol ≥ 1.2 and the confirmation candle's delta ≥ +5 % of its volume."""
+    from engine.ind.sr_battle import rvol_of, vol_slots
+
+    hist = [{"t": f"2026-12-1{d}T10:0{m}:00+05:30", "v": 100.0, "session": f"2026-12-1{d}"} for d in (1, 2)
+            for m in range(5)]  # fmt: skip
+    slots = vol_slots(hist)
+    assert slots == {"10:00": 500.0}
+    assert rvol_of([{"t": "2026-12-17T10:00:00+05:30", "v": 750.0}], slots) == 1.5
+    assert rvol_of([{"t": "2026-12-17T11:00:00+05:30", "v": 750.0}], slots) is None  # no history for the slot
+
+    def c5(t: str, o: float, h: float, lo: float, c: float, d: float, v: float) -> dict[str, Any]:  # noqa: PLR0917
+        return {"t": f"2026-12-17T{t}:00+05:30", "o": o, "h": h, "l": lo, "c": c, "v": v, "delta": d,
+                "delta_known": True}  # fmt: skip
+
+    base = [c5(f"09:{15 + 5 * i:02d}", 100, 104, 96, 100, (-1) ** i * 300, 1000) for i in range(9)]
+    att = c5("10:00", 100, 112, 100, 111, 900, 1500)
+    good = c5("10:05", 111, 116, 110, 115, 300, 1500)  # +20 % of volume
+    bad = c5("10:05", 111, 116, 110, 115, -150, 1500)  # −10 %: sellers on the confirmation
+    sl = {"10:00": 1000.0, "10:05": 1000.0}
+    ok = SrBattle._trap_check([*base, att, good], 9, 10, True, 98.0, 102.0, sl)
+    assert ok["rvol"] == 1.5
+    assert not any("relative volume" in x or "confirmation candle delta" in x for x in ok["trap_signs"])
+    nb = SrBattle._trap_check([*base, att, bad], 9, 10, True, 98.0, 102.0, sl)
+    assert any("confirmation candle delta" in x for x in nb["trap_signs"])
+    low = SrBattle._trap_check([*base, att, good], 9, 10, True, 98.0, 102.0, {"10:00": 2000.0, "10:05": 2000.0})
+    assert any("low relative volume" in x for x in low["trap_signs"])  # 0.75× the usual for that time
+
+
+def test_exit_warning_on_rejection_at_target() -> None:
+    """Owner 2026-12-18 08:43: a signal whose move fails at the target zone gets a CLOSE / TAKE PROFIT warning."""
+    sb = SrBattle()
+    s: dict[str, Any] = {"id": "x", "direction": "BUY", "entry": 25685.0, "invalidation": 25670.0, "target": 25740.5,
+         "band": [25658.3, 25670.0], "state": "BUY_CONFIRMED", "history": []}  # fmt: skip
+    after = [
+        {"t": "2026-12-17T12:05:00+05:30", "o": 25709, "h": 25737, "l": 25709, "c": 25735, "v": 55120,
+         "delta": 37180, "delta_known": True},
+        {"t": "2026-12-17T12:10:00+05:30", "o": 25734, "h": 25734, "l": 25700, "c": 25704, "v": 23140,
+         "delta": -10920, "delta_known": True},
+    ]  # fmt: skip
+    sb._warn(s, after, 27.55)
+    w = s["warning"]
+    assert w["t"][11:16] == "12:10"
+    assert w["open_gain_pts"] == 19.0
+    assert any("momentum flipped" in x or "target zone" in x for x in w["why"])

@@ -2910,3 +2910,4 @@ table.health td {
   font-size: 11px;
   margin: 2px 0 4px;
 }
+.sr-warn td { color: var(--neg, #d9534f); font-weight: 600; }
