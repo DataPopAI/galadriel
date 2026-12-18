@@ -921,7 +921,10 @@ class SrBattle:
         vols = [float(x.get("v") or 0) for x in closed[max(0, ia - 12) : ia]]
         rv = None if len(vols) < 3 or statistics.median(vols) <= 0 else (
             (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
-        rvol = rvol_of((a, cf), slots)
+        # the stronger of the two candles (owner 2026-12-18 10:56): a quiet attempt candle must not hide a heavy
+        # confirmation candle (18 Dec 10:35 / 10:40 at 25697 averaged 0.76 while 10:40 alone was ~1.2)
+        rv_each = [x for x in (rvol_of((a,), slots), rvol_of((cf,), slots)) if x is not None]
+        rvol = max(rv_each) if rv_each else None
         cfv, cfd = float(cf.get("v") or 0), (float(cf["delta"]) if cf.get("delta_known") else None)
         cf_share = None if cfd is None or cfv <= 0 else sgn * cfd / cfv
         h, lo, c, o = (float(cf[k]) for k in ("h", "l", "c", "o"))
@@ -1650,7 +1653,17 @@ class SrBattle:
         role = self._role_at(lv, events, "9999", None) if any(e["kind"] == "FLIP" for e in events) else (
             "SUPPORT" if price is not None and price >= float(lv["price"]) else "RESISTANCE")  # fmt: skip
         flipped = any(e["kind"] == "FLIP" for e in events)
-        if lv_live is not None:
+        open_brk = brk[-1] if brk and brk[-1]["kind"].endswith("_UNCONFIRMED") else None
+        if (
+            lv_live is not None
+            and open_brk is not None
+            and str(lv_live["decision"]["status"]).startswith("NO TRADE — REJECTION SETUPS ARE OFF")
+        ):
+            # a break in progress is the story, not the switched-off rejection setup (owner 2026-12-18 10:49)
+            signal = (
+                open_brk["kind"].replace("_UNCONFIRMED", "").replace("_", " ") + " PENDING — judged at the candle close"
+            )
+        elif lv_live is not None:
             signal = str(lv_live["decision"]["status"])
         elif sig is not None and sig["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
             signal = sig["direction"]

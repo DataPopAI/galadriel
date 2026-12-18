@@ -413,3 +413,14 @@ def test_near_allowance_scales_with_volatility() -> None:
 
     assert NEAR_PTS == 2.0
     assert NEAR_ATR_FRAC == 0.15
+
+
+def test_rvol_takes_the_stronger_candle() -> None:
+    """Owner 2026-12-18 10:56: a quiet attempt candle does not hide a heavy confirmation candle (18 Dec 10:35/10:40)."""
+    base = [_k(i, 100, 104, 96, 100, (-1) ** i * 300, 1000) for i in range(9)]
+    att = _k(9, 100, 112, 100, 111, 900, 400)  # quiet attempt
+    cf = _k(10, 111, 116, 110, 115, 600, 1400)  # heavy confirmation, +43 % delta
+    slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, att, cf]}
+    out = SrBattle._trap_check([*base, att, cf], 9, 10, True, 98.0, 102.0, slots)
+    assert out["rvol"] == 1.4  # not the 0.9 average
+    assert not any("relative volume" in x for x in out["trap_signs"])
