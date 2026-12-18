@@ -94,11 +94,11 @@ def test_touch_verdicts_and_dominance_follow_the_whole_battle() -> None:
 def test_breakout_retest_buy_waits_for_the_confirmation_candle_then_fires_once() -> None:
     bars, k = _uptrend_retest()
     res, sb = _run([*bars, *candle(k, 25945, 25950, 25943, 25948, 0, forming=True)], [S2, R2], 5 * k + 1)
-    assert not res["signals"]  # the retest closed, but its confirmation candle has not
+    assert not [x for x in res["signals"] if x["family"].startswith("C")]  # the retest closed, its confirmation not
     assert res["touches"][-1]["decision"]["status"] == "SETUP DETECTED — WAITING FOR THE CONFIRMATION CANDLE"
     bars += candle(k, 25945, 25960, 25943, 25958, 2500)  # closes above the band: accepted
     res, sb = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 6, sb)
-    sig = res["signals"]
+    sig = [x for x in res["signals"] if x["family"].startswith("C")]
     assert len(sig) == 1
     s = sig[0]
     assert (s["family"], s["direction"], s["state"]) == ("C_BREAKOUT_RETEST_BUY", "BUY", "BUY_CONFIRMED")
@@ -111,7 +111,7 @@ def test_breakout_retest_buy_waits_for_the_confirmation_candle_then_fires_once()
     assert t["decision"]["breakout"]["clean"] is True
     # the same publish again (and again) issues no second signal
     res2, _ = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 7, sb)
-    assert len(res2["signals"]) == 1
+    assert len([x for x in res2["signals"] if x["family"].startswith("C")]) == 1
 
 
 def test_fake_breakout_and_unconfirmed_retest_issue_no_signal() -> None:
@@ -126,7 +126,7 @@ def test_fake_breakout_and_unconfirmed_retest_issue_no_signal() -> None:
     bars, k = _uptrend_retest()
     bars += candle(k, 25945, 25947, 25926, 25929, -2500)  # back into the band: the retest is not accepted
     res, _ = _run([*bars, *candle(k + 1, 25929, 25931, 25925, 25928, 0, forming=True)], [S2, R2], 5 * k + 6)
-    assert not res["signals"]
+    assert not [x for x in res["signals"] if x["family"].startswith("C")]
     retest = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")
     assert any(g["gate"] == "Confirmation candle" and not g["pass"] for g in retest["decision"]["gates"])
 
@@ -254,3 +254,48 @@ def test_verdicts_and_signals_are_graded() -> None:
     s = next(x for x in res["signals"] if x["family"] == "C_BREAKOUT_RETEST_BUY")
     assert s["result"] == "TARGET_REACHED" and s["r_multiple"] == s["rr"]  # noqa: PT018
     assert g["by_family"]["C_BREAKOUT_RETEST_BUY"]["target"] == 1
+
+
+def _m(k: int, o: float, h: float, lo: float, c: float, d: float, v: float = 1500.0) -> dict[str, Any]:  # noqa: PLR0917
+    """One 1-minute bar, minute k after 09:15."""
+    return {"t": (T0 + dt.timedelta(minutes=k)).isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v, "delta": d,
+            "cells": [], "forming": False}  # fmt: skip
+
+
+def _runaway(pullback_low: float, trigger_close: float) -> list[dict[str, Any]]:
+    """Quiet below 25930, a clean breakout (10:15 attempt, 10:20 confirmation) that runs to 25960 without a 5-minute
+    retest, then a 1-minute pullback to ``pullback_low`` and a resumption bar closing at ``trigger_close``."""
+    bars = background(12, 25900)  # 09:15–10:14
+    for j, (o, c) in enumerate([(25905, 25915), (25915, 25925), (25925, 25935), (25935, 25942), (25942, 25945)]):
+        bars.append(_m(60 + j, o, c + 1, o - 1, c, 2400, 3000))  # 10:15 attempt: +40 pts, heavy buying
+    for j, (o, c) in enumerate([(25945, 25950), (25950, 25955), (25955, 25960), (25960, 25957), (25957, 25956)]):
+        bars.append(_m(65 + j, o, max(o, c) + 1, min(o, c) - 1, c, 1500, 2500))  # 10:20 confirmation, high 25961
+    bars.append(_m(70, 25956, 25957, max(pullback_low, 25953.0), max(pullback_low + 1, 25954.0), -300, 900))  # 10:25
+    bars.append(_m(71, 25951, 25952, pullback_low, pullback_low + 1, -400, 900))
+    bars.append(_m(72, pullback_low + 1, max(trigger_close, pullback_low + 2) + 1, pullback_low + 0.5, trigger_close,
+                   700, 1200))  # fmt: skip
+    bars.append({**_m(73, trigger_close, trigger_close + 1, trigger_close - 1, trigger_close, 0), "forming": True})
+    return bars
+
+
+def test_clean_breakout_without_retest_enters_on_the_1_minute_pullback() -> None:
+    """Owner 2026-12-18 07:43: a break that runs gets its entry from a 38–62 % 1-minute pullback and resumption."""
+    lv_r = {**R2, "id": "R-25930", "price": 25930.0, "low": 25927.5, "high": 25932.5, "role": "RESISTANCE",
+            "score": 8.0}  # fmt: skip
+    bars = _runaway(25946.0, 25954.0)  # impulse 25932.5 → 25961 (28.5 pts); pullback to 25946 = 53 %
+    res, _ = _run(bars, [lv_r, R2], 74)
+    sig = [x for x in res["signals"] if x["family"] == "E_BREAKOUT_PULLBACK_BUY"]
+    assert len(sig) == 1
+    s = sig[0]
+    assert s["t"][11:16] == "10:27"  # the 1-minute resumption bar
+    assert s["entry"] == 25954.0  # its close
+    assert s["invalidation"] < 25946.0
+    assert s["target"] == 26047.5
+    # too deep (> 61.8 %): the break is failing, no signal
+    res, _ = _run(_runaway(25939.0, 25947.0), [lv_r, R2], 74)
+    assert not [x for x in res["signals"] if x["family"].startswith("E")]
+    row = next(r for r in res["levels"] if r["id"] == "R-25930")
+    assert row["pullback"]["status"] == "NO TRADE — PULLBACK TOO DEEP"
+    # no pullback into the zone yet (25 %): still watching, no chase
+    res, _ = _run(_runaway(25954.0, 25958.0), [lv_r, R2], 74)
+    assert not [x for x in res["signals"] if x["family"].startswith("E")]

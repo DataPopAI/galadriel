@@ -104,6 +104,11 @@ export interface BattleLevel {
   readonly events: readonly BattleEvent[];
   readonly live: { verdict: string; D: number; status: string } | null;
   readonly signal: string;
+  readonly pullback?: {
+    family: string;
+    status: string;
+    why?: readonly string[];
+  } | null;
   readonly last_decision?: string | null;
   readonly current: boolean;
   readonly dist: number | null;
@@ -218,6 +223,8 @@ const FAMILY: Record<string, string> = {
   B_RESISTANCE_REJECTION_SELL: "Resistance rejection SELL",
   C_BREAKOUT_RETEST_BUY: "Breakout-retest BUY",
   D_BREAKDOWN_RETEST_SELL: "Breakdown-retest SELL",
+  E_BREAKOUT_PULLBACK_BUY: "Breakout 1-min pullback BUY",
+  F_BREAKDOWN_PULLBACK_SELL: "Breakdown 1-min pullback SELL",
 };
 export const familyName = (f: string | null | undefined): string =>
   f ? (FAMILY[f] ?? f) : "—";
@@ -380,7 +387,9 @@ export function BattleLevelsCard({
                             : "muted"
                       }
                     >
-                      {r.signal === "NONE" ? "—" : r.signal}
+                      <span title={r.pullback?.why?.join("\n") ?? undefined}>
+                        {r.signal === "NONE" ? "—" : r.signal}
+                      </span>
                     </td>
                   </tr>
                 );

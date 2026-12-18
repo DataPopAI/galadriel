@@ -135,6 +135,13 @@ TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far bey
 TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles (scale-only delta z)
 TRAP_MIN_REL_VOLUME = 1.0  # participation at least the recent median on the breakout candles
 TRAP_MAX_WICK = 0.5  # a confirmation candle with a ≥ 50 % wick back toward the level is a rejection, not acceptance
+# owner 2026-12-18 07:43: a clean breakout that runs without a 5-minute retest — enter on the 1-minute pullback.
+# The impulse runs from the level band's far edge to the extreme since the break; a pullback that retraces into the
+# 38.2–61.8 % zone (the "half-back" area traders defend), never closes back inside the band, and is then resumed by a
+# 1-minute close beyond the high (low) of the bar that made the pullback's extreme, with delta the breakout's way,
+# is the entry. Shallower than 38.2 % is chasing (no pullback yet), deeper than 61.8 % is a failing break.
+PB_MIN, PB_MAX = 0.382, 0.618
+PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
 
 def _sgn(x: float) -> int:
@@ -191,6 +198,7 @@ class SrBattle:
         self.exec_sizes: list[float] = []
         self.day_ctx: dict[str, Any] = {}
         self.noise_rule: dict[str, Any] | None = None
+        self.pullbacks: dict[str, dict[str, Any]] = {}  # level id → the 1-minute pullback setup being watched
         self.prior_record: dict[str, Any] = {}  # earlier sessions' grading (galadriel.sr_battle_*), set at start
         self.dirty = False
 
@@ -358,6 +366,14 @@ class SrBattle:
                                            closed, rec.get("atr5") or a, float(rec.get("threshold") or thr),
                                            rec.get("context") or ctx, targets, rows)  # fmt: skip
             self.dirty = True
+        self.pullbacks = {}
+        for lid, lv in lv_by.items():
+            if lv.get("state") == "UNLISTED":
+                continue
+            pb = self._pullback(lid, lv, events.get(lid) or [], bars, closed, a, ctx, targets, rows,
+                                quality.get(lid), live_now)  # fmt: skip
+            if pb is not None:
+                self.pullbacks[lid] = pb
         self._lifecycle(closed, bars)
         self._check_verdicts(closed)
         # forming candle: the provisional reading and any setup waiting for the close
@@ -1140,6 +1156,137 @@ class SrBattle:
             self.dirty = True
         return out
 
+    def _pullback(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]], bars: Sequence[Mapping[str, Any]],
+        closed: Sequence[Mapping[str, Any]], a: float | None, ctx: Mapping[str, Any],
+        targets: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None,
+        live_now: bool,
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families E (breakout pullback BUY) / F (breakdown pullback SELL) on 1-minute bars after a CLEAN confirmed
+        break; returns what is being watched (shown in the table) or None. A signal is created once per break."""
+        brk = next((e for e in reversed(events) if e["kind"] in ("BREAKOUT_CONFIRMED", "BREAKDOWN_CONFIRMED")), None)
+        if brk is None:
+            return None
+        up = brk["kind"] == "BREAKOUT_CONFIRMED"
+        fam = "E_BREAKOUT_PULLBACK_BUY" if up else "F_BREAKDOWN_PULLBACK_SELL"
+        direction = "BUY" if up else "SELL"
+        conf = _ist(brk["t"])
+        att = _ist(brk.get("attempt_t"))
+        if conf is None or att is None:
+            return None
+        sid = f"{fam}:{lid}:{brk['t'][11:16]}"
+        if sid in self.signals:
+            return None
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        edge = hi_b if up else lo_b
+        start = conf + dt.timedelta(minutes=5)  # the confirmation candle's close
+        undone = [e for e in events if str(e["t"]) > str(brk["t"]) and e["kind"] in (
+            ("BREAKDOWN_ATTEMPT", "SWEEP_ABOVE", "FAILED_BREAKOUT") if up
+            else ("BREAKOUT_ATTEMPT", "SWEEP_BELOW", "FAILED_BREAKDOWN"))]  # fmt: skip
+        if not brk.get("clean"):
+            return {"family": fam, "status": "NO TRADE — POSSIBLE TRAP / FAKE BREAKOUT",
+                    "why": brk.get("trap_signs") or ["breakout not trap-checked"]}  # fmt: skip
+        if undone:
+            return None
+        imp = [b for b in bars if not b.get("forming") and (t := _ist(b.get("t"))) is not None and att <= t < start]
+        after = [b for b in bars if not b.get("forming") and (t := _ist(b.get("t"))) is not None and t >= start]
+        if not imp:
+            return None
+        ext = max(float(b["h"]) for b in imp) if up else min(float(b["l"]) for b in imp)
+        sgn = 1 if up else -1
+        pb_i: int | None = None  # the bar that made the pullback's extreme
+        deepest = 0.0
+        for i, b in enumerate(after):
+            t = _ist(b["t"])
+            if t is None or t >= start + dt.timedelta(minutes=PB_WINDOW_MIN):
+                return {"family": fam, "status": "EXPIRED — NO PULLBACK ENTRY IN 30 MIN",
+                        "why": [f"deepest pullback {deepest:.0%} of the impulse"]}  # fmt: skip
+            h, lo, c = float(b["h"]), float(b["l"]), float(b["c"])
+            if (c < hi_b) if up else (c > lo_b):
+                return {"family": fam, "status": "NO TRADE — CLOSED BACK INSIDE THE LEVEL",
+                        "why": [f"{b['t'][11:16]} 1-minute close {c:.1f} back in the band"]}  # fmt: skip
+            if pb_i is None and ((h > ext) if up else (lo < ext)):
+                ext = h if up else lo  # a new extreme before any pullback: the impulse is still running
+            span = abs(ext - edge)
+            if span <= 0:
+                continue
+            retr = ((ext - lo) if up else (h - ext)) / span
+            deepest = max(deepest, retr)
+            if retr > PB_MAX:
+                return {"family": fam, "status": "NO TRADE — PULLBACK TOO DEEP",
+                        "why": [f"{b['t'][11:16]} retraced {retr:.0%} of the impulse (> {PB_MAX:.0%}): the break is "
+                                "failing"]}  # fmt: skip
+            if retr >= PB_MIN and (pb_i is None or ((lo < float(after[pb_i]["l"])) if up
+                                                    else (h > float(after[pb_i]["h"])))):  # fmt: skip
+                pb_i = i
+                continue
+            if pb_i is None:
+                continue
+            ref = float(after[pb_i]["h"]) if up else float(after[pb_i]["l"])
+            d1 = _f(b.get("delta"))
+            if ((c > ref) if up else (c < ref)) and d1 is not None and d1 * sgn > 0:
+                # the trigger: resumption past the pullback bar, with flow the breakout's way
+                pb_bars = after[:i]
+                pv = statistics.fmean(float(x.get("v") or 0) for x in pb_bars) if pb_bars else 0.0
+                iv = statistics.fmean(float(x.get("v") or 0) for x in imp)
+                aa = a or 5.0
+                pext = float(after[pb_i]["l"]) if up else float(after[pb_i]["h"])
+                stop = pext - sgn * 0.1 * aa
+                entry = c
+                opp = sorted((float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                              and str(z.get("id")) != lid), reverse=False) if up else sorted(
+                    (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+                     and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+                target = opp[0] if opp else None
+                risk = abs(entry - stop)
+                rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+                econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+                q = float((quality or {}).get("score") or 0.0)
+                bias = ctx.get("bias")
+                counter = (bias == "BEARISH" and up) or (bias == "BULLISH" and not up)
+                gates = [
+                    {"n": 11, "gate": "Breakout confirmed, no trap", "pass": True,
+                     "why": f"clean break: displacement {brk.get('displacement_atr')} ATR5, delta z "
+                            f"{brk.get('delta_z')}, volume {brk.get('rel_volume')}×"},
+                    {"n": 13, "gate": "Pullback", "pass": True,
+                     "why": f"retraced {deepest:.0%} of the impulse ({PB_MIN:.0%}–{PB_MAX:.0%}), "
+                            "held outside the band"},
+                    {"n": 14, "gate": "Pullback volume", "pass": pv <= iv,
+                     "why": f"pullback volume {pv:.0f}/min vs impulse {iv:.0f}/min"
+                            + ("" if pv <= iv else ": selling into the pullback is heavier than the break")},
+                    {"n": 15, "gate": "1-minute trigger", "pass": True,
+                     "why": f"{b['t'][11:16]} closed {c:.1f} past the pullback bar's {ref:.1f} with delta {d1:+.0f}"},
+                    {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+                    {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+                     "why": f"market bias {bias}" + ("; countertrend" if counter else "")
+                            + ("; price jump" if ctx.get("jump") else "")},
+                    {"n": 6, "gate": "Data quality", "pass": live_now, "why": "live" if live_now
+                     else "decided in a catch-up after a restart"},
+                    {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+                     and (econ is None or bool(econ.get("edge_ok"))),
+                     "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
+                    {"n": 9, "gate": "Risk controls", "pass": True,
+                     "why": "display only — not routed to the Risk Desk or Execution"},
+                ]  # fmt: skip
+                if not all(g["pass"] for g in gates):
+                    return {"family": fam, "status": "NO TRADE — INSUFFICIENT CONFIRMATION", "gates": gates,
+                            "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
+                self.signals[sid] = {
+                    "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+                    "t": b["t"], "entry": round(entry, 2), "invalidation": round(stop, 2),
+                    "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+                    "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+                    "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+                    "history": [{"t": b["t"], "state": f"{direction}_CONFIRMED",
+                                 "why": f"clean break, {deepest:.0%} pullback, 1-minute resumption"}],
+                }  # fmt: skip
+                self.dirty = True
+                return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+        return {"family": fam, "status": "WATCHING THE 1-MINUTE PULLBACK" if pb_i is None
+                else "PULLBACK IN THE ZONE — WAITING FOR THE 1-MINUTE TRIGGER",
+                "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
+                        f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
+
     def _setup_score(  # noqa: PLR0917
         self, rec: Mapping[str, Any], q: float, rr: float | None, econ: Mapping[str, Any] | None, counter: bool,
         dom: Mapping[str, Any], want: str,
@@ -1293,6 +1440,8 @@ class SrBattle:
             signal = str(lv_live["decision"]["status"])
         elif sig is not None and sig["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
             signal = sig["direction"]
+        elif (pb := self.pullbacks.get(lid)) and str(pb.get("status", "")).startswith(("WATCHING", "PULLBACK")):
+            signal = str(pb["status"])
         elif brk and brk[-1]["kind"].endswith("_UNCONFIRMED"):
             signal = brk[-1]["kind"].replace("_", " ")
         else:
@@ -1309,6 +1458,7 @@ class SrBattle:
             "break_state": brk[-1]["kind"] if brk else None, "events": events[-8:], "first_touch": first,
             "live": None if lv_live is None else {"verdict": lv_live["verdict"]["side"], "D": lv_live["D"],
                                                    "status": lv_live["decision"]["status"]},
+            "pullback": self.pullbacks.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],
             "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,
