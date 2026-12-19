@@ -707,3 +707,41 @@ def test_fixed_option_map_does_not_follow_the_price() -> None:
     ol.update(t0 + _dt.timedelta(minutes=90), {"rows": rows(), "spot": 25910.0}, 25918.0)  # beyond the band
     assert ol.anchor == 25910.0
     assert ol.changes[-1]["slot"] == "ANCHOR" or any(c["slot"] == "ANCHOR" for c in ol.changes)
+
+
+def test_option_map_near_the_open_strike_goes_to_its_bigger_side_and_ids_follow_strikes() -> None:
+    """Owner 2026-12-20 00:44: a strike within one step of the anchor goes to the side with the bigger score and is
+    never two walls; zone ids are per strike (a rank swap is the same level); a flip on a wall is folded into it."""
+    import datetime as _dt
+
+    from engine.ind.touch_analysis import IST
+    from engine.opt.option_levels import OptionLevels
+
+    def rows(pe700: float = 5.5e6) -> list[dict[str, Any]]:
+        out = []
+        # 18 Dec at the open (anchor 25595): 25600 has 6.86 M puts vs 5.7 M calls -> a put wall, not a call wall
+        for k, ce, pe in ((25500, 2.7e6, 8.7e6), (25550, 0.7e6, 5.3e6), (25600, 5.7e6, 6.86e6),
+                          (25650, 3.7e6, 3.1e6), (25700, 9.3e6, pe700), (25800, 13.1e6, 3.7e6)):  # fmt: skip
+            g = 0.0008
+            out += [{"expiry": "2026-12-22", "strike": k, "type": "CE", "oi": ce, "gamma": g},
+                    {"expiry": "2026-12-22", "strike": k, "type": "PE", "oi": pe, "gamma": g}]  # fmt: skip
+        return out
+
+    t0 = _dt.datetime(2026, 12, 18, 9, 17, tzinfo=IST)
+    ol = OptionLevels()
+    ol.band_pts = 250.0
+    ol.update(t0, {"rows": rows(), "spot": 25595.0}, 25635.0)
+    walls = {k: v["strike"] for k, v in ol.slots.items() if k != "FLIP"}
+    assert walls["PW1"] == 25600
+    assert 25600 not in (walls.get("CW1"), walls.get("CW2"))
+    strikes = [v for k, v in walls.items()]
+    assert len(strikes) == len(set(strikes))  # no strike holds two walls
+    z = ol.zones(25635.0)
+    assert all(x["id"] == f"OW_{x['strike']:g}" for x in z if x["slot"] != "FLIP")
+    ids = [x["id"] for x in z]
+    assert len(ids) == len(set(ids))
+    # a gamma flip on a wall is part of that wall, not a separate level
+    ol.slots["FLIP"] = {"strike": 25605.0, "oi": 0.0, "since": t0}
+    z2 = ol.zones(25635.0)
+    assert not any(x["slot"] == "FLIP" for x in z2)
+    assert any("gamma flip" in s for x in z2 for s in x["sources"])

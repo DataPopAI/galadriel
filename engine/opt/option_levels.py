@@ -30,6 +30,7 @@ moves only by ≥ ``FLIP_MOVE`` index points, on the same hold. Checks run at mo
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -40,6 +41,7 @@ REPLACE_RATIO = 1.2
 PROX_SCALE = 0.008  # distance decay of a wall's score, as a fraction of the spot
 WALL_RANGE = 0.03  # strikes farther than this fraction of the spot are never walls
 BAND_DEFAULT = 0.01  # the expected-range band (fraction of the spot) until today's p90 band is known
+FLIP_MERGE = 15.0  # a gamma flip this close (index points) to a wall is drawn as part of that wall, not a level
 HOLD_MIN = 15
 FLIP_MOVE = 50.0
 SLOTS = ("PW1", "PW2", "FLIP", "CW1", "CW2")
@@ -134,10 +136,21 @@ class OptionLevels:
             return oi * math.exp(-abs(k - anc) / scale)
 
         near = {k: d for k, d in tab.items() if abs(k - anc) <= band}
-        puts = sorted(((k, d["pe_oi"]) for k, d in near.items() if k < anc and d["pe_oi"] > 0),
-                      key=lambda x: -score(*x))  # fmt: skip
-        calls = sorted(((k, d["ce_oi"]) for k, d in near.items() if k > anc and d["ce_oi"] > 0),
-                       key=lambda x: -score(*x))  # fmt: skip
+        # owner 2026-12-20 00:44: a strike within one strike step of the anchor may be either wall — it goes to the
+        # side where its score (OI × closeness) is bigger, and one strike is never both a put and a call wall
+        ks = sorted(tab)
+        step = min((b - a for a, b in itertools.pairwise(ks) if b > a), default=50.0)
+        pside: dict[float, float] = {}
+        cside: dict[float, float] = {}
+        for k, d in near.items():
+            ps = score(k, d["pe_oi"]) if k < anc + step and d["pe_oi"] > 0 else None
+            cs = score(k, d["ce_oi"]) if k > anc - step and d["ce_oi"] > 0 else None
+            if ps is not None and (cs is None or ps >= cs):
+                pside[k] = d["pe_oi"]
+            elif cs is not None:
+                cside[k] = d["ce_oi"]
+        puts = sorted(pside.items(), key=lambda x: -score(*x))
+        calls = sorted(cside.items(), key=lambda x: -score(*x))
         want = {"PW1": puts[0] if puts else None, "PW2": puts[1] if len(puts) > 1 else None,
                 "CW1": calls[0] if calls else None, "CW2": calls[1] if len(calls) > 1 else None}  # fmt: skip
         for slot, cand in want.items():
@@ -147,6 +160,8 @@ class OptionLevels:
             held = self.slots.get(slot)
             side = "pe_oi" if slot.startswith("PW") else "ce_oi"
             sib = next((s for s, v in self.slots.items() if s != slot and v["strike"] == k), None)
+            if sib is not None and sib[:2] != slot[:2]:  # held by a wall of the other side: never two walls
+                continue
             if held is None:
                 if sib is None:  # the other wall of the same side may already hold this strike
                     self.slots[slot] = {"strike": k, "oi": oi, "since": now}
@@ -172,15 +187,19 @@ class OptionLevels:
                 self.slots["FLIP"] = {"strike": fl, "oi": 0.0, "since": now}
 
     def zones(self, last: float | None, atr5: float | None = None) -> list[dict[str, Any]]:
-        """The map as chart / battle zones: id stable while the slot's strike holds; role by side of the price."""
+        """The map as chart / battle zones: one id per strike; role by side of the price; a gamma flip within
+        ``FLIP_MERGE`` of a wall is folded into that wall."""
         if not self.slots:
             return []
         b = self.basis or 0.0
         half = max(3.0, 0.1 * (atr5 or 0.0))
         out: list[dict[str, Any]] = []
+        fl = self.slots.get("FLIP")
+        walls = [float(v["strike"]) for k, v in self.slots.items() if k != "FLIP"]
+        merged = fl is not None and any(abs(float(fl["strike"]) - w) <= FLIP_MERGE for w in walls)
         for slot in SLOTS:
             s = self.slots.get(slot)
-            if s is None:
+            if s is None or (slot == "FLIP" and merged):
                 continue
             k = float(s["strike"])
             px = round(k + b, 1)
@@ -193,10 +212,15 @@ class OptionLevels:
             src = [f"{kind} {k:g} strike ({b:+.0f} basis → futures {px:.0f})"]
             if slot != "FLIP":
                 src.append(f"{'put' if slot.startswith('PW') else 'call'} OI {oi / 1e6:.2f} M")
+                if fl is not None and merged and abs(float(fl["strike"]) - k) <= FLIP_MERGE:
+                    src.append(f"gamma flip ≈ {float(fl['strike']):.0f}")
             else:
                 src.append("net GEX changes sign")
             out.append({
-                "id": f"O{slot}_{k:g}", "price": px, "low": round(px - half, 1), "high": round(px + half, 1),
+                # one id per strike (owner 2026-12-20 00:44): a wall that changes rank or side stays the same level
+                # for the battle engine, so one move is never read at two "levels"
+                "id": f"OW_{k:g}" if slot != "FLIP" else f"OFLIP_{k:.0f}",
+                "price": px, "low": round(px - half, 1), "high": round(px + half, 1),
                 "role": role, "state": "ACTIVE", "score": round(score, 2), "sources": src, "kind": kind,
                 "slot": slot, "strike": k, "basis": round(b, 1), "oi": oi, "structural": True,
                 "wall": {"state": "PRESENT"} if slot != "FLIP" else None,
