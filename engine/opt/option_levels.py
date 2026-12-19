@@ -3,8 +3,12 @@ S/R battle engine come from where option writers and dealers are positioned, not
 
 From the nearest-expiry chain (strike, type, OI, gamma):
 
-* **Put walls** PW1, PW2 — the two strikes below the spot with the largest put OI (writers defend them: support).
-* **Call walls** CW1, CW2 — the two strikes above the spot with the largest call OI (writers defend them: resistance).
+* **Put walls** PW1, PW2 — the two strikes below the spot with the highest put-OI score (writers defend them: support).
+* **Call walls** CW1, CW2 — the two strikes above the spot with the highest call-OI score (resistance).
+* **Score** (owner 2026-12-19 21:25: rank by closeness to the price as well as by OI) = OI × exp(−distance / L),
+  L = ``PROX_SCALE`` × spot (0.8 %, ≈ 205 pts at 25,600), strikes beyond ``WALL_RANGE`` × spot (3 %) ignored. On
+  18 Dec at the open the plain-OI ranking put both put walls on far 25000 (the most OI, 650 pts away) and the 25600
+  wall that held the low only reached the map at 10:04; with the score 25600 ranks first.
 * **Gamma flip** FLIP — where the per-strike net gamma exposure, smoothed over three strikes,
   ``(call OI·Γ − put OI·Γ)·S²·1 %``, changes sign nearest the spot (dealers short gamma below it: moves extend;
   long gamma above it: moves damp). An approximation from the strike profile.
@@ -21,12 +25,15 @@ moves only by ≥ ``FLIP_MOVE`` index points, on the same hold. Checks run at mo
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["FLIP_MOVE", "HOLD_MIN", "REPLACE_RATIO", "OptionLevels", "strike_table"]
+__all__ = ["FLIP_MOVE", "HOLD_MIN", "PROX_SCALE", "REPLACE_RATIO", "WALL_RANGE", "OptionLevels", "strike_table"]
 
 REPLACE_RATIO = 1.2
+PROX_SCALE = 0.008  # distance decay of a wall's score, as a fraction of the spot
+WALL_RANGE = 0.03  # strikes farther than this fraction of the spot are not walls
 HOLD_MIN = 15
 FLIP_MOVE = 50.0
 SLOTS = ("PW1", "PW2", "FLIP", "CW1", "CW2")
@@ -104,8 +111,16 @@ class OptionLevels:
         if not tab:
             return
         self.max_oi = max([max(d["ce_oi"], d["pe_oi"]) for d in tab.values()] or [0.0])
-        puts = sorted(((k, d["pe_oi"]) for k, d in tab.items() if k < spot and d["pe_oi"] > 0), key=lambda x: -x[1])
-        calls = sorted(((k, d["ce_oi"]) for k, d in tab.items() if k > spot and d["ce_oi"] > 0), key=lambda x: -x[1])
+        scale = PROX_SCALE * spot
+
+        def score(k: float, oi: float) -> float:
+            return oi * math.exp(-abs(k - spot) / scale)
+
+        near = {k: d for k, d in tab.items() if abs(k - spot) <= WALL_RANGE * spot}
+        puts = sorted(((k, d["pe_oi"]) for k, d in near.items() if k < spot and d["pe_oi"] > 0),
+                      key=lambda x: -score(*x))  # fmt: skip
+        calls = sorted(((k, d["ce_oi"]) for k, d in near.items() if k > spot and d["ce_oi"] > 0),
+                       key=lambda x: -score(*x))  # fmt: skip
         want = {"PW1": puts[0] if puts else None, "PW2": puts[1] if len(puts) > 1 else None,
                 "CW1": calls[0] if calls else None, "CW2": calls[1] if len(calls) > 1 else None}  # fmt: skip
         for slot, cand in want.items():
@@ -125,7 +140,7 @@ class OptionLevels:
             if (
                 k != held["strike"]
                 and now - held["since"] >= dt.timedelta(minutes=HOLD_MIN)
-                and (oi >= REPLACE_RATIO * max(held_oi, 1.0) or not on_side)
+                and (score(k, oi) >= REPLACE_RATIO * max(score(held["strike"], held_oi), 1.0) or not on_side)
             ):
                 self.changes.append({"t": now.isoformat(), "slot": slot, "from": held["strike"], "to": k})
                 if sib is not None:  # the two walls of one side swap ranks
@@ -157,8 +172,13 @@ class OptionLevels:
             oi = float(s.get("oi") or 0.0)
             score = 2.0 + 4.0 * (oi / self.max_oi if self.max_oi else 0.0) if slot != "FLIP" else 4.0
             kind = {"PW": "put wall", "CW": "call wall"}.get(slot[:2], "gamma flip (approx.)")
-            src = [f"{kind} {k:g}"] + ([f"{'put' if slot.startswith('PW') else 'call'} OI {oi / 1e6:.2f} M"]
-                                       if slot != "FLIP" else ["net GEX changes sign"])  # fmt: skip
+            # the chart is futures: the index strike is drawn at strike + basis (owner asked 2026-12-19 21:25 why
+            # the 25600 put wall printed 25634 — say so on the label)
+            src = [f"{kind} {k:g} strike ({b:+.0f} basis → futures {px:.0f})"]
+            if slot != "FLIP":
+                src.append(f"{'put' if slot.startswith('PW') else 'call'} OI {oi / 1e6:.2f} M")
+            else:
+                src.append("net GEX changes sign")
             out.append({
                 "id": f"O{slot}_{k:g}", "price": px, "low": round(px - half, 1), "high": round(px + half, 1),
                 "role": role, "state": "ACTIVE", "score": round(score, 2), "sources": src, "kind": kind,

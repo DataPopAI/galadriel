@@ -121,8 +121,21 @@ def test_fake_breakout_and_unconfirmed_retest_issue_no_signal() -> None:
     res, _ = _run([*bars, *candle(k + 1, 25947, 25949, 25945, 25946, 0, forming=True)], [S2, R2], 5 * k + 6)
     assert not [x for x in res["signals"] if x["family"].startswith("C")]
     d = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")["decision"]
+    # owner 2026-12-19 21:25: the retest still holds, so up to 3 candles after it may yet clear the flag
+    assert d["status"] == "TRAP FLAG — WAITING TO SEE IF THE RETEST HOLDS"
+    more = [*candle(k + 1, 25947, 25949, 25944, 25946, 50), *candle(k + 2, 25946, 25948, 25943, 25945, 40)]
+    res, _ = _run([*bars, *more, *candle(k + 3, 25945, 25947, 25944, 25946, 0, forming=True)], [S2, R2], 5 * k + 16)
+    assert not [x for x in res["signals"] if x["family"].startswith("C")]
+    d = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")["decision"]
     assert d["status"] == "NO TRADE — POSSIBLE TRAP / FAKE BREAKOUT"
     assert any("no aggressive flow" in x or "low participation" in x for x in d["breakout"]["trap_signs"])
+    # a thin first candle after the retest, then a strong second one: the second clears the flag and confirms
+    bars, k = _uptrend_retest(clean=False)
+    bars += [*candle(k, 25945, 25949, 25940, 25947, 60), *candle(k + 1, 25947, 25962, 25946, 25960, 2500)]
+    res, _ = _run([*bars, *candle(k + 2, 25960, 25961, 25957, 25959, 0, forming=True)], [S2, R2], 5 * k + 11)
+    sig = [x for x in res["signals"] if x["family"].startswith("C")]
+    assert len(sig) == 1
+    assert sig[0]["entry"] == 25960.0
     # owner 2026-12-19: the same flagged break, but the retest HOLDS and the next candle drives on with flow —
     # the retest and that candle pass the anti-trap test, which clears the flag
     bars, k = _uptrend_retest(clean=False)
@@ -632,9 +645,9 @@ def test_option_levels_map_is_stable_and_drawn_on_futures() -> None:
     from engine.ind.touch_analysis import IST
     from engine.opt.option_levels import OptionLevels
 
-    def rows(pe600: float) -> list[dict[str, Any]]:
+    def rows(pe500: float) -> list[dict[str, Any]]:
         out = []
-        for k, ce, pe in ((25500, 2.7e6, 8.7e6), (25600, 5.7e6, pe600), (25650, 3.7e6, 3.1e6),
+        for k, ce, pe in ((25000, 0.5e6, 15.0e6), (25500, 2.7e6, pe500), (25600, 5.7e6, 6.86e6), (25650, 3.7e6, 3.1e6),
                           (25700, 9.3e6, 5.5e6), (25800, 13.1e6, 3.7e6), (26000, 14.8e6, 2.7e6)):  # fmt: skip
             out += [{"expiry": "2026-12-22", "strike": k, "type": "CE", "oi": ce, "gamma": 0.0008},
                     {"expiry": "2026-12-22", "strike": k, "type": "PE", "oi": pe, "gamma": 0.0008}]  # fmt: skip
@@ -642,16 +655,18 @@ def test_option_levels_map_is_stable_and_drawn_on_futures() -> None:
 
     t0 = _dt.datetime(2026, 12, 18, 9, 17, tzinfo=IST)
     ol = OptionLevels()
-    ol.update(t0, {"rows": rows(6.86e6), "spot": 25652.0}, 25648.0)
+    ol.update(t0, {"rows": rows(8.7e6), "spot": 25652.0}, 25648.0)
     z = {x["slot"]: x for x in ol.zones(25648.0)}
-    assert (z["PW1"]["strike"], z["PW2"]["strike"], z["CW1"]["strike"], z["CW2"]["strike"]) == (25500, 25600, 26000,
+    # owner 2026-12-19 21:25: ranked by OI and closeness — far 25000 (the most put OI) is not a wall; 25600 is PW1
+    assert (z["PW1"]["strike"], z["PW2"]["strike"], z["CW1"]["strike"], z["CW2"]["strike"]) == (25600, 25500, 25700,
                                                                                              25800)  # fmt: skip
-    assert z["PW2"]["price"] == 25596.0  # 25600 strike − 4 pts basis: 18 Dec's low area
-    assert z["PW2"]["role"] == "SUPPORT"
+    assert z["PW1"]["price"] == 25596.0  # 25600 strike − 4 pts basis: 18 Dec's low area
+    assert z["PW1"]["role"] == "SUPPORT"
     assert z["CW1"]["role"] == "RESISTANCE"
-    # 25600 puts overtake 25500 only after the hold and by ≥ 20 %
-    ol.update(t0 + _dt.timedelta(minutes=5), {"rows": rows(9.5e6), "spot": 25652.0}, 25648.0)
-    assert ol.slots["PW1"]["strike"] == 25500  # inside the 15-minute hold
-    ol.update(t0 + _dt.timedelta(minutes=20), {"rows": rows(11.0e6), "spot": 25652.0}, 25648.0)
-    assert ol.slots["PW1"]["strike"] == 25600
+    # 25500 puts overtake 25600 only after the hold and by ≥ 20 % on the distance-weighted score
+    ol.update(t0 + _dt.timedelta(minutes=5), {"rows": rows(14.0e6), "spot": 25652.0}, 25648.0)
+    assert ol.slots["PW1"]["strike"] == 25600  # inside the 15-minute hold
+    ol.update(t0 + _dt.timedelta(minutes=20), {"rows": rows(14.0e6), "spot": 25652.0}, 25648.0)
+    assert ol.slots["PW1"]["strike"] == 25500
+    assert ol.slots["PW2"]["strike"] == 25600  # the two put walls swap ranks
     assert ol.changes[-1]["slot"] == "PW1"

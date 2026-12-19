@@ -179,6 +179,9 @@ FAST_MIN_CLOSE_LOC = 0.75  # closes in the top (bottom) quarter of its range
 TRAP_WICK = 0.4  # the candle that pierces the band leaves a wick ≥ 40 % of its range back toward the level
 TRAP_DELTA_SHARE = 0.2  # its delta ≥ 20 % of its volume — against the push (trapped) or with it (absorbed)
 TRAP_CONFIRM_WINDOW = 2  # a close back beyond the band's far side within 2 candles
+HELD_RETEST_WINDOW = (
+    3  # a held retest may confirm on any of the 3 candles after it, while each holds (owner 2026-12-19)
+)
 REVERSAL_WINDOW = 2  # a failed break must close through the band's other side within 2 candles of the failure
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
@@ -1185,13 +1188,17 @@ class SrBattle:
         # nothing has undone it since) and the retest candle with the candle after it pass the same anti-trap test
         # as a breakout (displacement, delta z, RVol, confirmation delta, wick, CVD), the break is accepted
         cleared = None
+        held_wait = False
         if brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps:
             held = self._held_retest(closed, str(rec["t"]), side > 0, lo_b, hi_b)
             if held is not None and held["clean"]:
                 cleared = held
                 signs = []
+            elif held is not None and held.get("waiting"):
+                held_wait = True
         gate(11, "Breakout confirmed, no trap", not signs, ("trap flag cleared by a held retest: " + ", ".join(
-            f"{k} {cleared.get(k)}" for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share"))
+            f"{k} {cleared.get(k)}" for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share",
+                                              "candles_after_retest"))
             if cleared is not None else "clean break: " + ", ".join(
             f"{k} {brk.get(k)}" for k in ("displacement_atr", "delta_z", "rel_volume") if brk)
             ) if not signs else "; ".join(signs))  # fmt: skip
@@ -1220,8 +1227,10 @@ class SrBattle:
              or f"coverage {float(rec['coverage']):.0%}" + (f"; missing {', '.join(rec['missing'])}"
                                                             if rec["missing"] else ""))  # fmt: skip
         # 6b confirmation candle: the candle AFTER the retest must close beyond the band the breakout's way
-        nxt = next((b for b in closed if int(b["start"]) == int(rec["start"]) + 5), None)
-        pending = nxt is None and not provisional
+        # (a cleared trap flag: the candle whose close passed the held-retest test confirms)
+        conf_start = int(cleared["conf_start"]) if cleared is not None else int(rec["start"]) + 5
+        nxt = next((b for b in closed if int(b["start"]) == conf_start), None)
+        pending = (nxt is None or held_wait) and not provisional
         if nxt is not None:
             nc = float(nxt["c"])
             beyond = nc > hi_b if side > 0 else nc < lo_b
@@ -1463,12 +1472,28 @@ class SrBattle:
     def _held_retest(
         self, closed: Sequence[Mapping[str, Any]], t: str, up: bool, lo_b: float, hi_b: float
     ) -> dict[str, Any] | None:
-        """The anti-trap test applied to a retest candle (as the attempt) and the candle after it (as the
-        confirmation); None while that candle has not closed."""
+        """The anti-trap test applied to a retest candle (as the attempt) with each of the next HELD_RETEST_WINDOW
+        candles (as the confirmation), owner 2026-12-19 21:25: the first candle that passes clears the flag, as long
+        as every candle up to it has held beyond the band. A candle closing back inside / through the band ends it.
+        Returns the passing check (with ``conf_start`` / ``conf_t``), ``{"clean": False, "waiting": True}`` while the
+        window is still open, the last failed check when it is over, or None before the first candle closes."""
         i = next((k for k, b in enumerate(closed) if str(b.get("t")) == t), None)
         if i is None or i + 1 >= len(closed):
             return None
-        return self._trap_check(closed, i, i + 1, up, lo_b, hi_b, self.vol_slots)
+        last: dict[str, Any] | None = None
+        for j in range(i + 1, min(i + 1 + HELD_RETEST_WINDOW, len(closed))):
+            cj = float(closed[j]["c"])
+            if not (cj > hi_b if up else cj < lo_b):
+                return {**(last or {}), "clean": False, "held": False, "why": f"{str(closed[j]['t'])[11:16]} closed "
+                        "back inside / through the band"}  # fmt: skip
+            chk = self._trap_check(closed, i, j, up, lo_b, hi_b, self.vol_slots)
+            if chk.get("clean"):
+                return {**chk, "conf_start": int(closed[j]["start"]), "conf_t": str(closed[j]["t"]),
+                        "candles_after_retest": j - i}  # fmt: skip
+            last = chk
+        if i + HELD_RETEST_WINDOW >= len(closed):
+            return {**(last or {}), "clean": False, "waiting": True}
+        return last
 
     def _fast_for(self, lid: str, attempt_t: Any) -> bool:
         """Whether a fast-entry signal was already taken for this level's break (one entry per break)."""
