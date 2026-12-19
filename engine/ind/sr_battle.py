@@ -1271,7 +1271,7 @@ class SrBattle:
                   and s["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED")]  # fmt: skip
         dup_ok = not active
         gate(8, "Deduplication", dup_ok, "no active signal here" if dup_ok else f"{active[0]['id']} still active")
-        gate(9, "Risk controls", True, "display only — not routed to the Risk Desk or Execution")
+        gate(9, "Risk controls", True, "paper trading only, through the Risk Desk and the PaperBroker (agents/sr_paper.py); no real orders")
         ok = all(g["pass"] for g in gates)
         quality_score = self._setup_score(rec, q, rr, econ, counter, dom, want)
         q_ok = quality_score >= SETUP_MIN
@@ -1447,7 +1447,7 @@ class SrBattle:
                      and (econ is None or bool(econ.get("edge_ok"))),
                      "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
                     {"n": 9, "gate": "Risk controls", "pass": True,
-                     "why": "display only — not routed to the Risk Desk or Execution"},
+                     "why": "paper trading only, through the Risk Desk and the PaperBroker (agents/sr_paper.py); no real orders"},
                 ]  # fmt: skip
                 if not all(g["pass"] for g in gates):
                     return {"family": fam, "status": "NO TRADE — INSUFFICIENT CONFIRMATION", "gates": gates,
@@ -1624,7 +1624,7 @@ class SrBattle:
              and (econ is None or bool(econ.get("edge_ok"))),
              "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
             {"n": 9, "gate": "Risk controls", "pass": True,
-             "why": "display only — not routed to the Risk Desk or Execution"},
+             "why": "paper trading only, through the Risk Desk and the PaperBroker (agents/sr_paper.py); no real orders"},
         ]  # fmt: skip
         if not all(g["pass"] for g in gates):
             return {"family": fam, "status": f"NO FAST ENTRY ON THE {trigger}", "gates": gates,
@@ -1753,7 +1753,7 @@ class SrBattle:
                      and (econ is None or bool(econ.get("edge_ok"))),
                      "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
                     {"n": 9, "gate": "Risk controls", "pass": True,
-                     "why": "display only — not routed to the Risk Desk or Execution"},
+                     "why": "paper trading only, through the Risk Desk and the PaperBroker (agents/sr_paper.py); no real orders"},
                 ]  # fmt: skip
                 if not all(g["pass"] for g in gates):
                     return {"family": fam, "status": f"NO TRADE — {pattern} NOT CONFIRMED", "gates": gates,
@@ -1853,7 +1853,7 @@ class SrBattle:
              and (econ is None or bool(econ.get("edge_ok"))),
              "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
             {"n": 9, "gate": "Risk controls", "pass": True,
-             "why": "display only — not routed to the Risk Desk or Execution"},
+             "why": "paper trading only, through the Risk Desk and the PaperBroker (agents/sr_paper.py); no real orders"},
         ]  # fmt: skip
         if not all(g["pass"] for g in gates):
             return {"family": fam, "status": "NO TRADE — REVERSAL NOT CONFIRMED", "gates": gates,

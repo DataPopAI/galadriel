@@ -1,31 +1,20 @@
 import { OptionsPanel } from "../components/OptionsPanel";
-import type { DeskHealth, Frame } from "../types";
-import { AgentNetwork } from "../components/AgentNetwork";
-import { TradingSystemPanel, useAgents } from "../components/TradingSystem";
+import type { Frame } from "../types";
+import { PositionCard, useAgents } from "../components/TradingSystem";
 import { useEffect, useRef, useState } from "react";
 import { EodLadder } from "../eod/EodLadder";
 import { EodChart } from "../eod/EodChart";
 import { OrderbookLadder } from "../eod/OrderbookLadder";
-import { num, type Eod } from "../eod/useEod";
+import type { Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
 import { BattleFavourableCard, BattleLevelsCard } from "../components/Battle";
 import { FavourableCard, LevelsCard } from "../components/LevelTouch";
-import { SrCommentary } from "../components/SrCommentary";
 
 /**
  * UI_SPEC §1: legend + stats strip, footprint chart, position card, ladder strip, terminal and the agent
  * network. Every cell shows "—" with a reason when its value is null; nothing is simulated (M11).
  * The footprint chart and ladder render from the engine snapshot once Phase 10's engine publishes it.
  */
-
-function fmt(v: number | string | null | undefined): string {
-  if (v === null || v === undefined) return "—";
-  if (typeof v === "number")
-    return Math.abs(v) >= 1000
-      ? v.toLocaleString("en-IN", { maximumFractionDigits: 2 })
-      : v.toFixed(2);
-  return v;
-}
 
 /** CVD_QUALITY_LOW greys the CVD cells; POC/VAH/VAL are hollow while the profile is still developing (UI_SPEC §1.0). */
 
@@ -66,58 +55,6 @@ function LinkLine({ dep }: { dep: unknown }): React.JSX.Element | null {
   );
 }
 
-/** Session context beside the position: today's levels, previous sessions, naked POCs, major S/R. */
-function SessionCard({ eod }: { eod: Eod | null }): React.JSX.Element {
-  const i = eod?.indicators;
-  const pp = eod?.orderbook?.profile_passthrough;
-  return (
-    <div className="card sess-card">
-      <b>
-        Session {eod?.session?.date ?? "—"}{" "}
-        {eod?.session?.type ? `· ${eod.session.type}` : ""}
-      </b>
-      <div>
-        VWAP {num(i?.vwap)} · POC {num(pp?.poc ?? i?.poc)} · VAH{" "}
-        {num(pp?.vah ?? i?.vah)} · VAL {num(pp?.val ?? i?.val)}
-      </div>
-      <div>
-        High {num(i?.high)} · Low {num(i?.low)} · shape{" "}
-        {pp?.shape ?? i?.shape ?? "—"} · tier {i?.tier ?? "—"}
-      </div>
-      {(eod?.previous ?? []).slice(0, 3).map((p) => (
-        <div key={p.session_date} className="muted">
-          {p.session_date}: H {num(p.high, 0)} L {num(p.low, 0)} C{" "}
-          {num(p.close, 0)} · POC {num(p.poc, 0)} · VA {num(p.val, 0)}–
-          {num(p.vah, 0)}
-        </div>
-      ))}
-      {eod?.ind_live ? (
-        <>
-          <div>
-            Profile vs prior: <b>{eod.ind_live.profile_vs_prior ?? "—"}</b> ·
-            auction {num(eod.ind_live.auction?.["auction_state"])} · maturity{" "}
-            {num(eod.ind_live.auction?.["maturity"])}
-          </div>
-          <div>
-            ER {num(eod.ind_live.auction?.["er"])} · opening{" "}
-            {num(eod.ind_live.auction?.["opening_type"])} · IB{" "}
-            {num(eod.ind_live.registry?.["ib_low"], 0)}–
-            {num(eod.ind_live.registry?.["ib_high"], 0)} · value migration{" "}
-            {num(eod.ind_live.auction?.["value_migration_pts"], 1)} pts
-          </div>
-          <div>
-            VWAP band {num(eod.ind_live.vwap?.["band_state"])} · z{" "}
-            {num(eod.ind_live.vwap?.["z_at_snapshot"])} · σ{" "}
-            {num(eod.ind_live.vwap?.["stddev"])} · slope{" "}
-            {num(eod.ind_live.vwap?.["slope"], 3)} · rolling POC{" "}
-            {num(eod.ind_live.rolling?.poc, 0)}
-          </div>
-        </>
-      ) : null}
-    </div>
-  );
-}
-
 /** A desk's own input check failed in market hours (owner 2026-12-04). */
 function DeskFail({
   frame,
@@ -136,32 +73,6 @@ function DeskFail({
   );
 }
 
-/** Ring colours for the desk circles from each desk's data check (red when DATA UPDATE FAILED). */
-function dataRings(
-  frame: Frame | null,
-): Readonly<Record<string, DeskHealth>> | undefined {
-  const d = frame?.data;
-  if (d?.phase !== "OPEN") return undefined;
-  const name: Readonly<Record<string, string>> = {
-    orderbook: "Orderbook",
-    indicators: "Indicators",
-    options: "Options",
-    strategies: "Strategies",
-    memory: "Memory",
-  };
-  const out: Record<string, DeskHealth> = {};
-  for (const [k, h] of Object.entries(d.desks)) {
-    const n = name[k];
-    if (n)
-      out[n] =
-        h.age_sec === null
-          ? { status: h.ok ? "OK" : "FAULT" }
-          : { status: h.ok ? "OK" : "FAULT", age_sec: h.age_sec };
-  }
-  out["IT"] = { status: d.lagging ? "FAULT" : "OK" };
-  return out;
-}
-
 export function Dashboard({
   frame,
   eod,
@@ -173,7 +84,6 @@ export function Dashboard({
 }): React.JSX.Element {
   const eng = frame?.engine ?? null;
   const agents = useAgents();
-  const pos = eng?.positions ?? [];
   const lines = eng?.terminal ?? eod?.terminal ?? [];
   // the terminal has a fixed height (owner 2026-12-12 10:18) and scrolls inside: it follows the newest line
   // unless the owner has scrolled up to read
@@ -187,29 +97,11 @@ export function Dashboard({
   }, [lastLine, lines.length]);
   return (
     <div className="dash">
-      <div className="legend">
-        <span>
-          <i className="c-buy" /> buyers waiting · bought
-        </span>
-        <span>
-          <i className="c-sell" /> sellers waiting · sold
-        </span>
-        <span>
-          <i className="c-pull" /> pulled (cancelled)
-        </span>
-        <span>♛ probable iceberg</span>
-        <span>
-          <i className="c-acc" /> POC · VAH · VAL
-        </span>
-        <span>
-          <i className="c-buy" /> buy magnet
-        </span>
-        <span>
-          <i className="c-sell" /> sell magnet
-        </span>
-      </div>
       {/* owner 2026-12-17: the Imb / Flow / CVD / POC / VA / magnet strip is replaced by the support / resistance
           touch cards (engine/ind/touch_analysis.py): every level's touches and winner, and the favourable options */}
+      {/* owner 2026-12-19 23:13: the legend, session card, agent network, trading-system panel and S/R
+          commentary were removed; the dashboard keeps the S/R touch and favourable-options cards, the chart,
+          the options chain, the open position, the order book and the terminal */}
       <div className="lt-cards">
         {eod?.battle ? (
           <>
@@ -249,21 +141,8 @@ export function Dashboard({
           ) : null}
         </div>
         <div className="right-col">
-          {eng && pos.length > 0 ? (
-            <div className="card position">
-              {pos.map((p) => (
-                <div key={p.group_id ?? p.symbol}>
-                  <b>{p.mode}</b> · BUY {p.symbol} ×{p.lots} · entry ₹
-                  {fmt(p.entry)} · now ₹{fmt(p.mark)} · {fmt(p.open_r)}R
-                  <br />
-                  Stop {fmt(p.stop_underlying)} (₹{fmt(p.stop_premium)}) ·{" "}
-                  {p.strategy_id}
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {/* owner 2026-12-17 13:12: the position card's box shows the S/R levels commentary */}
-          <SrCommentary eod={eod} />
+          {/* the open paper position (S/R battle signals, owner 2026-12-19 23:13): the supervisor's plan */}
+          <PositionCard ag={agents.ag} />
           <div className="card ladder">
             <DeskFail frame={frame} desk="orderbook" />
             {eod?.orderbook ? (
@@ -300,35 +179,6 @@ export function Dashboard({
               ))
             )}
           </div>
-          <SessionCard eod={eod} />
-        </div>
-        <div className="card network">
-          <AgentNetwork
-            rung={eng?.rung ?? frame?.agents?.rung ?? "STOPPED"}
-            marketOpen={frame?.data?.phase === "OPEN"}
-            desks={
-              eng?.desks ?? {
-                ...dataRings(frame),
-                ...(agents.ag?.orchestrator
-                  ? {
-                      Supervisor: {
-                        status: agents.ag.orchestrator.supervisor_error
-                          ? "FAULT"
-                          : "OK",
-                      },
-                    }
-                  : {}),
-              }
-            }
-          />
-        </div>
-        <div className="card ag-card">
-          <TradingSystemPanel
-            eod={eod}
-            ag={agents.ag}
-            stale={agents.stale}
-            data={frame?.data ?? null}
-          />
         </div>
       </div>
     </div>

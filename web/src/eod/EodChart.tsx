@@ -1501,11 +1501,15 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 const res = z.role === "RESISTANCE";
                 // owner 2026-12-17: a level whose role flipped (support ↔ resistance) is drawn yellow
                 const flipped = (z.flips ?? 0) > 0 || z.state === "FLIPPED";
+                // owner 2026-12-19 23:13: an options wall is coloured by what it is — put walls green, call
+                // walls red, the gamma flip amber — and named by its slot; a wall the price has crossed keeps
+                // its colour and says what it acts as now (dashed)
+                const wall = z.slot?.slice(0, 2);
+                const cls = wall
+                  ? `sr ${wall === "PW" ? "sup" : wall === "CW" ? "res" : "gflip"}${(wall === "PW" && res) || (wall === "CW" && !res) ? " crossed" : ""}`
+                  : `sr ${res ? "res" : "sup"}${flipped ? " flip" : ""}`;
                 return (
-                  <g
-                    key={`kl${z.id ?? String(z.price)}`}
-                    className={`sr ${res ? "res" : "sup"}${flipped ? " flip" : ""}`}
-                  >
+                  <g key={`kl${z.id ?? String(z.price)}`} className={cls}>
                     <rect
                       x={0}
                       width={plotW}
@@ -1525,8 +1529,9 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                       y={res ? top - 3 : top + h + 10}
                       className="sr-label"
                     >
-                      {res ? "R" : "S"}
-                      {String(z.rank)}{" "}
+                      {z.slot
+                        ? `${z.slot}${(wall === "PW" && res) || (wall === "CW" && !res) ? ` (crossed: now ${res ? "resistance" : "support"})` : ""}`
+                        : `${res ? "R" : "S"}${String(z.rank)}`}{" "}
                       {z.price.toLocaleString("en-IN", {
                         maximumFractionDigits: 0,
                       })}{" "}

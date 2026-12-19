@@ -170,7 +170,9 @@ class AgentRuntime:
         view = self.view
         health = failed_desks("live market view is not updating") if view is None else dict(
             (view.get("live") or {}).get("desks") or {})  # fmt: skip
-        self.orch.think(now, view, self.armed, health, self.t_open, self.t_close)
+        # the AI strategies trade only with ``paper_trading`` on; START may be armed for the S/R paper trading alone
+        ai_armed = self.armed and bool(getattr(self.s, "paper_trading", True))
+        self.orch.think(now, view, ai_armed, health, self.t_open, self.t_close)
 
     # -- the code loop: position management and approved entries -------------------------------------
     def tick(self, now: dt.datetime) -> None:
@@ -186,7 +188,7 @@ class AgentRuntime:
         """START arms; STOP disarms and flattens (the dashboard's STOP asks "Flatten everything?"): an open
         PAPER position is sold at the live bid at once, through the broker. ``None`` (the command queue could not be
         read) disarms new entries only: no flatten, because the owner did not ask for one."""
-        if armed and not getattr(self.s, "paper_trading", True):
+        if armed and not getattr(self.s, "paper_trading", True) and not getattr(self.s, "sr_battle_paper", False):
             # owner 2026-12-17 08:30: paper trading is stopped — START no longer arms entries (data runs as before)
             if not getattr(self, "_paper_off_noted", False):
                 self._paper_off_noted = True

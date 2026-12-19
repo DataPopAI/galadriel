@@ -175,6 +175,9 @@ class Orchestrator:
         self.strategies, self.memory_agent, self.memory = strategies, memory_agent, memory
         self.guard, self.book, self.broker, self.store, self.lot, self.alert = guard, book, broker, store, lot, alert
         self.approver = RiskApprover(guard)
+        from agents.sr_paper import SrPaper  # noqa: PLC0415
+
+        self.sr_paper = SrPaper(self, book.path.with_name("sr_paper_seen.json"))
         self.supervisor = Supervisor(cfg, s, guard, book, broker, store, lot, alert)
         self.supervisor.reports = lambda: self.reports  # evidence for the trade-management engine, never orders
         self.supervisor.day_ctx = lambda: self.day_ctx  # gamma regime + expected range for the exit engine
@@ -1178,6 +1181,11 @@ class Orchestrator:
         t_close: dt.time,
     ) -> None:
         self.supervisor.tick(now, view, fut, atr)
+        if getattr(self.s, "sr_battle_paper", False):  # owner 2026-12-19 23:13: S/R battle signals, paper only
+            try:
+                self.sr_paper.tick(now, view, armed, t_open, t_close)
+            except Exception:  # never stops the trading loop
+                log.exception("S/R paper trading")
         self.ledger.update(now, fut, self._ledger_bid(view, now), atr)
         try:
             self.strategy_ledgers.update(now, fut, self._leg_bid(view, now), atr)
@@ -1189,7 +1197,9 @@ class Orchestrator:
             except queue.Empty:
                 break
             try:
-                self._approve_and_execute(item, now, view, armed, t_open, t_close)
+                self._approve_and_execute(
+                    item, now, view, armed and bool(getattr(self.s, "paper_trading", True)), t_open, t_close
+                )
             except Exception as exc:  # audit 2026-12-14: a dequeued decision was lost silently on an exception
                 log.exception("decision processing failed; nothing was ordered for it")
                 self.tracer.count("decisions_failed")

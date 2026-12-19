@@ -54,6 +54,9 @@ class Settings:
     # owner 2026-12-17 08:30 "Stop paper trading": False = START does not arm entries (the agents stay disarmed: no
     # entry, no model call). Data fetching, the live view, the chart and the touch analysis run as before either way.
     paper_trading: bool = False
+    # owner 2026-12-19 23:13: paper-trade the S/R battle engine's BUY / SELL signals (agents/sr_paper.py) through the
+    # same Risk Desk, PaperBroker and Supervisor; START still arms it. ``paper_trading`` keeps the AI strategies off
+    sr_battle_paper: bool = True
     entry_cycle_min_gap_sec: float = 5.0  # entry decisions (code only now) at most this often
     report_ttl_sec: float = 90.0  # a specialist report is usable this long (agents/protocol.py)
     strategies_min_gap_sec: float = 120.0  # the Strategies agent (Opus) advises at most this often, asynchronously

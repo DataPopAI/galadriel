@@ -10,15 +10,13 @@ import { ItDeskPage } from "./pages/ItDeskPage";
 import { OptionsEod } from "./pages/EodPages";
 import { JournalPage } from "./pages/JournalPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { StrategyTesterPage } from "./pages/StrategyTesterPage";
 import { useEod } from "./eod/useEod";
 
-/** UI_SPEC §0: seven pages (Strategy tester added 2026-12-15), left navigation, top bar, critical banner on every page, heartbeat from the shell. */
+/** UI_SPEC §0: pages (the Strategy tester was removed 2026-12-19), left navigation, top bar, critical banner on every page, heartbeat from the shell. */
 const PAGES = [
   { path: "/", label: "Dashboard", icon: "◧" },
   { path: "/options", label: "Options", icon: "⛓" },
   { path: "/journal", label: "Trading Journal", icon: "☰" },
-  { path: "/strategy-tester", label: "Strategy tester", icon: "◔" },
   { path: "/auth", label: "Authentication", icon: "⚿" },
   { path: "/it", label: "IT Desk", icon: "⚙" },
   { path: "/settings", label: "Risk & Settings", icon: "⚖" },
@@ -121,9 +119,6 @@ export function App(): React.JSX.Element {
       break;
     case "/settings":
       page = <SettingsPage />;
-      break;
-    case "/strategy-tester":
-      page = <StrategyTesterPage />;
       break;
     default:
       page = null;

@@ -160,6 +160,11 @@ export interface KeyLevel {
   /** Confluence zones (engine/ind/sr_zones.py): Strong / Medium / Weak, and the live order-flow confirmation. */
   readonly strength?: string;
   readonly label?: string;
+  /** Options map (engine/opt/option_levels.py): PW1 / PW2 put walls, CW1 / CW2 call walls, FLIP gamma flip. */
+  readonly slot?: string;
+  readonly kind?: string;
+  readonly strike?: number;
+  readonly basis?: number;
   readonly confirmation?: {
     orderflow: number;
     events: readonly string[];
