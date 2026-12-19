@@ -497,7 +497,8 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const [sigOn, setSigOn] = useState(true);
   const [picked, setPicked] = useState<Signal | null>(null);
   const [sigPicked, setSigPicked] = useState<BattleSignal | null>(null);
-  const [bubOn, setBubOn] = useState(false);
+  // expected range of the day (owner 2026-12-19 20:03; replaced the volume bubbles)
+  const [erOn, setErOn] = useState(false);
   const [fpOn, setFpOn] = useState(true);
   const hist = useMemo(() => eod.history ?? [], [eod.history]);
   const bars = useMemo(
@@ -883,17 +884,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
       ? eod.sr_zones
       : (eod.key_levels ?? [])
     : [];
-  const showBubbles = bubOn;
-  const tIndex = useMemo(() => {
-    const m = new Map<string, number>();
-    const pos = new Map(bars.map((b, i) => [`${b.day}@${String(b.min)}`, i]));
-    for (const b of eod.bars) {
-      const { day, min } = istParts(b.t);
-      const i = pos.get(`${day}@${String(bucketMin(min, tf))}`);
-      if (i !== undefined) m.set(b.t, i);
-    }
-    return m;
-  }, [bars, eod.bars, tf]);
   // the bar a trade's entry / exit falls in, by its IST minute (archived bars may carry another offset than
   // the trade times, so ISO strings are never compared)
   const barPos = useMemo(
@@ -992,7 +982,6 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
   const dataTs = eod.live?.data_ts ?? null;
   const prof = eod.profile;
   const pmax = Math.max(1, ...prof.map((p) => p.buy + p.sell + p.uncl));
-  const bmax = Math.max(1, ...(eod.bubbles ?? []).map((b) => b.vol));
 
   if (n === 0)
     return (
@@ -1325,7 +1314,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "S/R",
                   showSr,
                   setShowSr,
-                  "key support / resistance: previous-day and today's volume profile, swing pivots and option-OI walls merged; strongest 3 each side",
+                  "options-based support / resistance (owner 2026-12-19): the two biggest put-OI strikes below price (put walls), the two biggest call-OI strikes above (call walls) and the gamma flip, drawn at strike + basis on futures; a wall changes only when another strike's OI is ≥ 20 % bigger for 15 min",
                 ],
                 [
                   "Trades",
@@ -1334,10 +1323,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "entry and exit tags of the trades taken (a replayed day: the replay's trades); click a tag for the strike, the reason and the result",
                 ],
                 [
-                  "Volume bubbles",
-                  bubOn,
-                  setBubOn,
-                  "large traded volume per 5 pts (Orderbook §6.6.3)",
+                  "Expected range",
+                  erOn,
+                  setErOn,
+                  "expected high / low of the day from India VIX at the open (8-year calibration: p50 / p80 / p90 bands from the open) and, today, the live projected high / low with the chance it is already in",
                 ],
                 [
                   "Footprint",
@@ -1559,6 +1548,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   signal to its exit, a ⚠ at the exit warning and an ✕ at the exit; display only */}
               {[
                 ...(eod.battle?.past_signals ?? []),
+                ...(eod.archived_signals ?? []).filter(
+                  (x) =>
+                    !(eod.battle?.signals ?? []).some((y) => y.id === x.id),
+                ),
                 ...(eod.battle?.signals ?? []),
               ].map((sg) => {
                 const i = barAt(sg.t);
@@ -1809,18 +1802,72 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 />
               ))}
               {lvl(eod.indicators?.poc, "lvl poc", "POC")}
-              {showBubbles
-                ? (eod.bubbles ?? []).map((bb) => {
-                    const i = tIndex.get(bb.t);
-                    if (i === undefined || i < i0 || i >= i1) return null;
+              {erOn
+                ? [
+                    ...(eod.expected_range?.days ?? []),
+                    ...(eod.expected_range?.today
+                      ? [eod.expected_range.today]
+                      : []),
+                  ].map((er) => {
+                    // one day's bands, drawn across that day's bars only
+                    const idx = bars
+                      .map((b, i) => (b.day === er.day ? i : -1))
+                      .filter((i) => i >= 0);
+                    if (idx.length === 0) return null;
+                    const a0 = Math.max(idx[0] ?? 0, i0);
+                    const a1 = Math.min(idx[idx.length - 1] ?? 0, i1 - 1);
+                    if (a1 < a0) return null;
+                    const xa = x(a0) - 3;
+                    const xb = x(a1) + 3;
+                    const band = (
+                      v: number,
+                      cls: string,
+                      label: string,
+                    ): React.JSX.Element | null =>
+                      v < ylo || v > yhi ? null : (
+                        <g key={`${er.day ?? ""}-${label}`}>
+                          <line
+                            x1={xa}
+                            x2={xb}
+                            y1={y(v)}
+                            y2={y(v)}
+                            className={`er-line ${cls}`}
+                          />
+                          <text
+                            x={xb - 4}
+                            y={y(v) - 3}
+                            textAnchor="end"
+                            className="er-label"
+                          >
+                            {label} {v.toFixed(0)}
+                          </text>
+                        </g>
+                      );
+                    const lv = er.live;
                     return (
-                      <circle
-                        key={`${bb.t}-${String(bb.price)}`}
-                        cx={x(i)}
-                        cy={y(bb.price + 2.5)}
-                        r={3 + 9 * Math.sqrt(bb.vol / bmax)}
-                        className={`bubble ${bb.side === "BUY" ? "buy" : "sell"}`}
-                      />
+                      <g key={`er${er.day ?? ""}`} className="er">
+                        <title>{`Expected range ${er.day ?? ""}: open ${er.open.toFixed(0)}, σ ${er.sigma_pts.toFixed(0)} pts (${er.source === "vix" ? `India VIX at the open${er.vix_open ? ` ${er.vix_open.toFixed(2)}` : ""}` : "previous close ATM IV"}); typical day range ${er.range_pts.p50.toFixed(0)} pts (p80 ${er.range_pts.p80.toFixed(0)})${er.actual ? `; actual ${er.actual.low.toFixed(0)}–${er.actual.high.toFixed(0)}` : ""}`}</title>
+                        {band(er.up.p50, "up p50", "EH50")}
+                        {band(er.up.p80, "up p80", "EH80")}
+                        {band(er.up.p90, "up p90", "EH90")}
+                        {band(er.down.p50, "dn p50", "EL50")}
+                        {band(er.down.p80, "dn p80", "EL80")}
+                        {band(er.down.p90, "dn p90", "EL90")}
+                        {lv
+                          ? band(
+                              lv.proj_high.p80,
+                              "proj up",
+                              `proj HOD p80${lv.p_high_in !== undefined ? ` · high in ${(lv.p_high_in * 100).toFixed(0)}%` : ""}`,
+                            )
+                          : null}
+                        {lv
+                          ? band(
+                              lv.proj_low.p80,
+                              "proj dn",
+                              `proj LOD p80${lv.p_low_in !== undefined ? ` · low in ${(lv.p_low_in * 100).toFixed(0)}%` : ""}`,
+                            )
+                          : null}
+                      </g>
                     );
                   })
                 : null}

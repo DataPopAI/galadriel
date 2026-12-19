@@ -117,12 +117,23 @@ def test_breakout_retest_buy_waits_for_the_confirmation_candle_then_fires_once()
 def test_fake_breakout_and_unconfirmed_retest_issue_no_signal() -> None:
     """A break on thin flow and volume is a trap sign; a retest whose next candle falls back is not confirmed."""
     bars, k = _uptrend_retest(clean=False)
-    bars += candle(k, 25945, 25960, 25943, 25958, 2500)
-    res, _ = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 6)
-    assert not res["signals"]
-    d = res["touches"][-1]["decision"]
+    bars += candle(k, 25945, 25949, 25940, 25947, 60)  # the retest's next candle: thin flow, no acceptance
+    res, _ = _run([*bars, *candle(k + 1, 25947, 25949, 25945, 25946, 0, forming=True)], [S2, R2], 5 * k + 6)
+    assert not [x for x in res["signals"] if x["family"].startswith("C")]
+    d = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")["decision"]
     assert d["status"] == "NO TRADE — POSSIBLE TRAP / FAKE BREAKOUT"
     assert any("no aggressive flow" in x or "low participation" in x for x in d["breakout"]["trap_signs"])
+    # owner 2026-12-19: the same flagged break, but the retest HOLDS and the next candle drives on with flow —
+    # the retest and that candle pass the anti-trap test, which clears the flag
+    bars, k = _uptrend_retest(clean=False)
+    bars += candle(k, 25945, 25960, 25943, 25958, 2500)
+    res, _ = _run([*bars, *candle(k + 1, 25958, 25960, 25955, 25957, 0, forming=True)], [S2, R2], 5 * k + 6)
+    sig = [x for x in res["signals"] if x["family"].startswith("C")]
+    assert len(sig) == 1
+    d2 = next(x for x in res["touches"] if x["decision"].get("family") == "C_BREAKOUT_RETEST_BUY")["decision"]
+    g11 = next(g for g in d2["gates"] if g["n"] == 11)
+    assert g11["pass"]
+    assert g11["why"].startswith("trap flag cleared by a held retest")
     bars, k = _uptrend_retest()
     bars += candle(k, 25945, 25947, 25926, 25929, -2500)  # back into the band: the retest is not accepted
     res, _ = _run([*bars, *candle(k + 1, 25929, 25931, 25925, 25928, 0, forming=True)], [S2, R2], 5 * k + 6)
@@ -549,3 +560,98 @@ def test_entry_pressure_gate_and_pressure_warning() -> None:
     assert w is not None
     assert "consider taking profit" in w["why"]
     assert sb.signals["w"]["state"] == "BUY_CONFIRMED"  # a warning, not an exit (still above the entry)
+
+
+def _base_above(n: int = 12) -> list[dict[str, Any]]:
+    return [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(n)]
+
+
+def test_trapped_sellers_and_absorbed_selling_give_a_buy() -> None:
+    """Owner 2026-12-19: a candle that pierces the level and is rejected with delta against the push (trapped
+    sellers) — or with it, absorbed — on RVol ≥ 1.1, then a close above the band with flow: BUY (family K)."""
+    lv = {"id": "S100", "price": 100.0, "low": 98.0, "high": 102.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R130", "price": 130.0, "low": 129.0, "high": 131.0}]
+    for d, pattern in ((600, "TRAPPED SELLERS"), (-600, "SELLING ABSORBED")):
+        base = _base_above()
+        trap = _k(12, 103, 104, 95, 101, d, 1500)  # pierced to 95, closed back, 67 % lower wick
+        conf = _k(13, 101, 104.5, 100.8, 104, 300, 1000)  # closes above the band, +30 % delta
+        sb = SrBattle()
+        sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, trap, conf]}
+        wait = sb._trapped("S100", lv, [*base, trap], {}, tgt, [], {"score": 100.0}, True)
+        assert wait is not None
+        assert "WAITING" in wait["status"] or wait["status"].startswith("NO TRADE")
+        out = sb._trapped("S100", lv, [*base, trap, conf], {}, tgt, [], {"score": 100.0}, True)
+        assert out is not None
+        assert out["status"] == "BUY CONFIRMED"
+        s = sb.signals[out["signal_id"]]
+        assert (s["family"], s["pattern"], s["entry"]) == ("K_TRAPPED_SELLERS_BUY", pattern, 104.0)
+        assert s["invalidation"] < 95.0
+    # the same shape on thin volume (RVol < 1.1) is refused
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 5000.0 for x in [*base, trap, conf]}
+    out = sb._trapped("S100", lv, [*base, trap, conf], {}, tgt, [], {"score": 100.0}, True)
+    assert out is not None
+    assert out["status"].startswith("NO TRADE")
+    assert not sb.signals
+
+
+def test_a_flagged_confirmed_breakdown_that_reverses_is_a_reversal() -> None:
+    """Owner 2026-12-19: a confirmed breakdown flagged as a trap, then a close back above the band — family G."""
+    lv = {"id": "S100", "price": 100.0, "low": 98.0, "high": 102.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R135", "price": 135.0, "low": 134.0, "high": 136.0}]
+    closed = [*_base_above(), _k(12, 103, 103.5, 95.5, 96, -400, 1000), _k(13, 96, 96.5, 94.8, 95, 200, 1000),
+              _k(14, 96, 106.5, 95.8, 106, 1200, 4000)]  # fmt: skip
+    ev = [{"t": closed[13]["t"], "kind": "BREAKDOWN_CONFIRMED", "attempt_t": closed[12]["t"], "clean": False,
+           "trap_signs": ["low relative volume"]}]  # fmt: skip
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in closed}
+    out = sb._reversal("S100", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True)
+    assert out is not None
+    assert out["status"] == "BUY CONFIRMED"
+    assert sb.signals[out["signal_id"]]["family"] == "G_FAILED_BREAKDOWN_BUY"
+
+
+def test_auction_marks() -> None:
+    """Excess = a single-print tail at the extreme; poor = several bars flat at it; refs for failed auctions."""
+    from engine.ind.auction_marks import auction_refs, extremes
+
+    mins = [_m1(k, 100 + (k % 3), 0) for k in range(40)]
+    mins[10] = {**mins[10], "l": 90.0}  # one bar alone down at 90: an excess low (tail 9.0)
+    ex = extremes(mins, 20.0)
+    assert ex["excess_low"]
+    assert ex["tail_low"] == 9.0
+    assert ex["poor_high"]  # many bars share the high, no tail
+    refs = auction_refs(mins, 110.0, 95.0, 20.0)
+    assert [r["id"] for r in refs] == ["AUC_PDH", "AUC_PDL", "AUC_ORH", "AUC_ORL"]
+
+
+def test_option_levels_map_is_stable_and_drawn_on_futures() -> None:
+    """Owner 2026-12-19: put / call walls and the gamma flip, at strike + basis, changing only on a clear OI shift."""
+    import datetime as _dt
+
+    from engine.ind.touch_analysis import IST
+    from engine.opt.option_levels import OptionLevels
+
+    def rows(pe600: float) -> list[dict[str, Any]]:
+        out = []
+        for k, ce, pe in ((25500, 2.7e6, 8.7e6), (25600, 5.7e6, pe600), (25650, 3.7e6, 3.1e6),
+                          (25700, 9.3e6, 5.5e6), (25800, 13.1e6, 3.7e6), (26000, 14.8e6, 2.7e6)):  # fmt: skip
+            out += [{"expiry": "2026-12-22", "strike": k, "type": "CE", "oi": ce, "gamma": 0.0008},
+                    {"expiry": "2026-12-22", "strike": k, "type": "PE", "oi": pe, "gamma": 0.0008}]  # fmt: skip
+        return out
+
+    t0 = _dt.datetime(2026, 12, 18, 9, 17, tzinfo=IST)
+    ol = OptionLevels()
+    ol.update(t0, {"rows": rows(6.86e6), "spot": 25652.0}, 25648.0)
+    z = {x["slot"]: x for x in ol.zones(25648.0)}
+    assert (z["PW1"]["strike"], z["PW2"]["strike"], z["CW1"]["strike"], z["CW2"]["strike"]) == (25500, 25600, 26000,
+                                                                                             25800)  # fmt: skip
+    assert z["PW2"]["price"] == 25596.0  # 25600 strike − 4 pts basis: 18 Dec's low area
+    assert z["PW2"]["role"] == "SUPPORT"
+    assert z["CW1"]["role"] == "RESISTANCE"
+    # 25600 puts overtake 25500 only after the hold and by ≥ 20 %
+    ol.update(t0 + _dt.timedelta(minutes=5), {"rows": rows(9.5e6), "spot": 25652.0}, 25648.0)
+    assert ol.slots["PW1"]["strike"] == 25500  # inside the 15-minute hold
+    ol.update(t0 + _dt.timedelta(minutes=20), {"rows": rows(11.0e6), "spot": 25652.0}, 25648.0)
+    assert ol.slots["PW1"]["strike"] == 25600
+    assert ol.changes[-1]["slot"] == "PW1"

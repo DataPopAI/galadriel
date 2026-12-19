@@ -104,6 +104,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from engine.ind.auction_marks import auction_refs, extremes
 from engine.ind.extras import jump_flag, jump_stat, lm_window
 from engine.ind.smc import smc_state
 from engine.ind.touch_analysis import IST, _clip, _f, _ist, bars_5m
@@ -174,6 +175,10 @@ FAST_MIN_DISP_ATR = 0.5  # the close ≥ 0.5 ATR5 beyond the band
 FAST_MIN_DELTA_Z = 1.0  # that candle's delta z ≥ 1.0 the break's way
 FAST_MIN_DELTA_SHARE = 0.10  # delta ≥ 10 % of its volume the break's way
 FAST_MIN_CLOSE_LOC = 0.75  # closes in the top (bottom) quarter of its range
+# trapped traders / absorption at a level (owner 2026-12-19 20:03), families K (BUY) / L (SELL)
+TRAP_WICK = 0.4  # the candle that pierces the band leaves a wick ≥ 40 % of its range back toward the level
+TRAP_DELTA_SHARE = 0.2  # its delta ≥ 20 % of its volume — against the push (trapped) or with it (absorbed)
+TRAP_CONFIRM_WINDOW = 2  # a close back beyond the band's far side within 2 candles
 REVERSAL_WINDOW = 2  # a failed break must close through the band's other side within 2 candles of the failure
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
@@ -250,6 +255,8 @@ class SrBattle:
         self.noise_rule: dict[str, Any] | None = None
         self.pullbacks: dict[str, dict[str, Any]] = {}  # level id → the 1-minute pullback setup being watched
         self.reversals: dict[str, dict[str, Any]] = {}
+        self.trapped: dict[str, dict[str, Any]] = {}  # level id → the trapped-trader / absorption setup watched
+        self.auction: dict[str, Any] = {}
         self.fast: dict[
             str, dict[str, Any]
         ] = {}  # level id → the latest fast-entry decision  # level id → the failed-break reversal setup being watched
@@ -447,6 +454,27 @@ class SrBattle:
                 self.reversals[lid] = rv
             else:
                 self.reversals.pop(lid, None)
+            tr = self._trapped(lid, lv, closed, ctx, targets, rows, quality.get(lid), live_now, bars)
+            if tr is not None:
+                self.trapped[lid] = tr
+            else:
+                self.trapped.pop(lid, None)
+        # failed auctions (owner 2026-12-19): previous-day and opening-range extremes as pseudo-levels for the
+        # reversal test; excess / poor highs and lows for display and the trapped-trader notes
+        self.auction = {"extremes": extremes(bars, a)}
+        refs = auction_refs(bars, _f(self.day_ctx.get("pdh")), _f(self.day_ctx.get("pdl")), a)
+        fails: list[dict[str, Any]] = []
+        for ref in refs:
+            ev = self._breaks(ref, closed, self.vol_slots)
+            fails += [{"ref": ref["id"], "label": ref["label"], "price": round(float(ref["price"]), 1),
+                       "t": e["t"], "kind": e["kind"]} for e in ev if e["kind"].startswith("FAILED_")]  # fmt: skip
+            ra = self._reversal(str(ref["id"]), ref, ev, closed, ctx, targets, rows,
+                                {"score": QUALITY_MIN}, live_now)  # fmt: skip
+            if ra is not None:
+                self.reversals[str(ref["id"])] = ra
+        self.auction["failed"] = fails[-10:]
+        self.auction["refs"] = [{"id": r["id"], "label": r["label"], "price": round(float(r["price"]), 1)}
+                                for r in refs]  # fmt: skip
         self._lifecycle(closed, bars)
         self._check_verdicts(closed)
         # forming candle: the provisional reading and any setup waiting for the close
@@ -478,6 +506,7 @@ class SrBattle:
             "live": live_out, "levels": table, "signals": sigs[-40:], "active_signals": active,
             "favourable": self._favourable(rows, price, active, live_out),
             "grading": self.grading(self.prior_record),
+            "auction": self.auction, "trapped": self.trapped,
             "display_only": "Signals are analysis only: not sent to the Risk Desk or Execution; paper trading is off.",
         }  # fmt: skip
 
@@ -1152,9 +1181,20 @@ class SrBattle:
         signs = list((brk or {}).get("trap_signs") or []) if brk and "clean" in brk else ["breakout not trap-checked"]
         signs += [f"{e['kind'].replace('_', ' ').lower()} at {str(e['t'])[11:16]} after the break" for e in after]
         signs += ["order book: liquidity sweep trapped the breakout side on the retest" for _ in traps[:1]]
-        gate(11, "Breakout confirmed, no trap", not signs, "clean break: " + ", ".join(
+        # owner 2026-12-19: a HELD retest clears a trap flag — when the break itself was flagged (its trap signs only;
+        # nothing has undone it since) and the retest candle with the candle after it pass the same anti-trap test
+        # as a breakout (displacement, delta z, RVol, confirmation delta, wick, CVD), the break is accepted
+        cleared = None
+        if brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps:
+            held = self._held_retest(closed, str(rec["t"]), side > 0, lo_b, hi_b)
+            if held is not None and held["clean"]:
+                cleared = held
+                signs = []
+        gate(11, "Breakout confirmed, no trap", not signs, ("trap flag cleared by a held retest: " + ", ".join(
+            f"{k} {cleared.get(k)}" for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share"))
+            if cleared is not None else "clean break: " + ", ".join(
             f"{k} {brk.get(k)}" for k in ("displacement_atr", "delta_z", "rel_volume") if brk)
-            if not signs else "; ".join(signs))  # fmt: skip
+            ) if not signs else "; ".join(signs))  # fmt: skip
         # 4 consistency with the level's cumulative dominance
         dom = self._dominance(prior)
         D = float(rec["D"])  # noqa: N806
@@ -1231,8 +1271,16 @@ class SrBattle:
                           "why": f"setup score {quality_score:.0f} below {SETUP_MIN:.0f}"})  # fmt: skip
             ok = False
         only_waiting = pending and all(g["pass"] for g in gates if g["gate"] != "Confirmation candle")
+        clearable = brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps
+        trap_wait = (
+            pending
+            and clearable
+            and all(g["pass"] for g in gates if g["gate"] not in ("Confirmation candle", "Breakout confirmed, no trap"))
+        )
         if only_waiting:
             status = "SETUP DETECTED — WAITING FOR THE CONFIRMATION CANDLE"
+        elif trap_wait:
+            status = "TRAP FLAG — WAITING TO SEE IF THE RETEST HOLDS"
         elif open_break and not ok:
             status = "BREAKOUT UNCONFIRMED" if "BREAKOUT" in open_break["kind"] else "BREAKDOWN UNCONFIRMED"
         elif any(g["gate"] == "Breakout confirmed, no trap" and not g["pass"] for g in gates):
@@ -1245,7 +1293,7 @@ class SrBattle:
                "dominance_before": dom, "setup_score": round(quality_score, 1),
                "entry": round(entry, 2), "invalidation": round(stop, 2),
                "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
-               "economics": econ, "countertrend": counter, "pending": only_waiting,
+               "economics": econ, "countertrend": counter, "pending": only_waiting or trap_wait,
                "breakout": None if brk is None else {k: brk.get(k) for k in (
                    "t", "attempt_t", "displacement_atr", "delta_z", "rel_volume", "wick", "cvd_divergence", "clean",
                    "trap_signs")}}  # fmt: skip
@@ -1412,6 +1460,16 @@ class SrBattle:
                 "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
                         f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
 
+    def _held_retest(
+        self, closed: Sequence[Mapping[str, Any]], t: str, up: bool, lo_b: float, hi_b: float
+    ) -> dict[str, Any] | None:
+        """The anti-trap test applied to a retest candle (as the attempt) and the candle after it (as the
+        confirmation); None while that candle has not closed."""
+        i = next((k for k, b in enumerate(closed) if str(b.get("t")) == t), None)
+        if i is None or i + 1 >= len(closed):
+            return None
+        return self._trap_check(closed, i, i + 1, up, lo_b, hi_b, self.vol_slots)
+
     def _fast_for(self, lid: str, attempt_t: Any) -> bool:
         """Whether a fast-entry signal was already taken for this level's break (one entry per break)."""
         tag = str(attempt_t or "")[11:16]
@@ -1561,6 +1619,132 @@ class SrBattle:
         self.dirty = True
         return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
 
+    def _trapped(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any],
+        targets: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None,
+        live_now: bool, bars: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families K (trapped sellers / absorbed selling → BUY) and L (trapped buyers / absorbed buying → SELL),
+        owner 2026-12-19 20:03. A 5-minute candle pierces the band (low below it for K) and leaves a wick ≥ 40 % of
+        its range back toward the level, with delta ≥ 20 % of its volume EITHER against the push (buyers hitting the
+        ask while price was pushed down: the sellers who pushed are trapped) OR with it (sellers hitting the bid
+        and price still rejected: their selling was absorbed), on RVol ≥ the breakout limit. A close beyond the
+        band's far side within 2 candles, with delta ≥ +5 % the trade's way, is the entry — only on the candle that
+        just closed. Stop: the trap candle's extreme ∓ 0.1 ATR5; the same quality / context / live data / R:R ≥ 1.5 /
+        1-minute pressure gates. 18 Dec 13:25 at 25765: pierced to 25732 with +36 % buying delta (trapped sellers),
+        RVol 1.32; 13:35 closed 25774 above the band with +66 % — the BUY."""
+        if len(closed) < 3:
+            return None
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        last = closed[-1]
+        for buy in (True, False):
+            for back in range(TRAP_CONFIRM_WINDOW + 1):
+                i = len(closed) - 1 - back
+                if i < 0:
+                    break
+                x = closed[i]
+                o, h, lo, c, v = (float(x[k]) for k in ("o", "h", "l", "c", "v"))
+                d = float(x["delta"]) if x.get("delta_known") else None
+                rng = max(h - lo, 1e-9)
+                pierced = lo < lo_b if buy else h > hi_b
+                wick = ((min(o, c) - lo) if buy else (h - max(o, c))) / rng
+                share = None if d is None or v <= 0 else d / v
+                if not pierced or wick < TRAP_WICK or share is None:
+                    continue
+                pattern = ("TRAPPED SELLERS" if share >= TRAP_DELTA_SHARE else
+                           "SELLING ABSORBED" if share <= -TRAP_DELTA_SHARE else None) if buy else (
+                    "TRAPPED BUYERS" if share <= -TRAP_DELTA_SHARE else
+                    "BUYING ABSORBED" if share >= TRAP_DELTA_SHARE else None)  # fmt: skip
+                if pattern is None:
+                    continue
+                fam = "K_TRAPPED_SELLERS_BUY" if buy else "L_TRAPPED_BUYERS_SELL"
+                direction = "BUY" if buy else "SELL"
+                sid = f"{fam}:{lid}:{str(x['t'])[11:16]}"
+                if sid in self.signals:
+                    return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+                rv = rvol_of((x,), self.vol_slots)
+                lc, lv_ = float(last["c"]), float(last.get("v") or 0)
+                ld = float(last["delta"]) if last.get("delta_known") else None
+                beyond = lc > hi_b if buy else lc < lo_b
+                lshare = None if ld is None or lv_ <= 0 else (1 if buy else -1) * ld / lv_
+                if back == 0 or not beyond:
+                    if back < TRAP_CONFIRM_WINDOW:
+                        return {"family": fam, "status": f"{pattern} AT THE LEVEL — WAITING FOR A CLOSE "
+                                f"{'ABOVE' if buy else 'BELOW'} {hi_b if buy else lo_b:.1f}",
+                                "why": [f"{str(x['t'])[11:16]}: wick {wick:.0%}, delta {share:+.0%} of volume, "
+                                        f"RVol {rv if rv is None else round(rv, 2)}"]}  # fmt: skip
+                    continue
+                aa = range5(closed) or 5.0
+                entry = lc
+                stop = lo - 0.1 * aa if buy else h + 0.1 * aa
+                opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                             and str(z.get("id")) != lid) if buy else sorted(
+                    (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+                     and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+                target = opp[0] if opp else None
+                risk = abs(entry - stop)
+                rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+                econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+                q = float((quality or {}).get("score") or 0.0)
+                bias = ctx.get("bias")
+                counter = (bias == "BEARISH" and buy) or (bias == "BULLISH" and not buy)
+                ext = self.auction.get("extremes") or {}
+                auct = [
+                    k.replace("_", " ")
+                    for k in (("excess_low", "poor_low") if buy else ("excess_high", "poor_high"))
+                    if ext.get(k) and abs(float(ext.get("low" if buy else "high") or 0) - (lo if buy else h)) <= 3
+                ]
+                cf_t = _ist(last["t"])
+                pgate = (
+                    self._entry_pressure_gate(
+                        direction,
+                        self._contract(rows, direction, entry, stop, target),
+                        bars,
+                        (cf_t + dt.timedelta(minutes=4)).isoformat(),
+                    )
+                    if bars and cf_t is not None
+                    else {"n": 18, "gate": "1-minute pressure", "pass": True, "why": "no 1-minute bars: not judged"}
+                )
+                gates = [
+                    {"n": 19, "gate": pattern.title(), "pass": rv is not None and rv >= TRAP_MIN_RVOL,
+                     "why": f"{str(x['t'])[11:16]} pierced to {lo if buy else h:.1f}, wick {wick:.0%}, delta "
+                            f"{share:+.0%} of volume, RVol {'—' if rv is None else f'{rv:.2f}'} "
+                            f"(min {TRAP_MIN_RVOL})" + (f"; auction: {', '.join(auct)}" if auct else "")},
+                    {"n": 12, "gate": "Confirmation candle", "pass": lshare is not None
+                     and lshare >= CONF_MIN_DELTA_SHARE,
+                     "why": f"{str(last['t'])[11:16]} closed {lc:.1f} beyond the band, delta "
+                            f"{'unknown' if lshare is None else f'{lshare:+.0%}'} of its volume"},
+                    pgate,
+                    {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+                    {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+                     "why": f"market bias {bias}" + ("; countertrend" if counter else "")},
+                    {"n": 6, "gate": "Data quality", "pass": live_now,
+                     "why": "live" if live_now else "decided in a catch-up after a restart"},
+                    {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+                     and (econ is None or bool(econ.get("edge_ok"))),
+                     "why": "no opposing level for a target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
+                    {"n": 9, "gate": "Risk controls", "pass": True,
+                     "why": "display only — not routed to the Risk Desk or Execution"},
+                ]  # fmt: skip
+                if not all(g["pass"] for g in gates):
+                    return {"family": fam, "status": f"NO TRADE — {pattern} NOT CONFIRMED", "gates": gates,
+                            "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
+                option = self._contract(rows, direction, entry, stop, target)
+                self.signals[sid] = {
+                    "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+                    "band": [lo_b, hi_b], "t": last["t"], "trap_t": x["t"], "pattern": pattern,
+                    "entry": round(entry, 2), "invalidation": round(stop, 2), "option": option,
+                    "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+                    "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+                    "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+                    "history": [{"t": last["t"], "state": f"{direction}_CONFIRMED", "price": round(entry, 2),
+                                 "why": f"{pattern.lower()} at {str(x['t'])[11:16]}, confirmed by the close",
+                                 "option": option}],
+                }  # fmt: skip
+                self.dirty = True
+                return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+        return None
+
     def _reversal(  # noqa: PLR0917
         self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
         closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
@@ -1570,11 +1754,23 @@ class SrBattle:
         attempt fails, a 5-minute close beyond the band's OTHER side within REVERSAL_WINDOW candles of the failure is
         the reversal. It passes the same anti-trap test as a breakout (displacement, delta z, RVol ≥ 1.1, confirmation
         delta ≥ +5 %, wick, CVD — not loosened), then level quality, context, live data and R:R ≥ 1.5 with the stop
-        beyond the failed attempt's extreme. One signal per failure; display only."""
-        fail = next((e for e in reversed(events) if e["kind"] in ("FAILED_BREAKOUT", "FAILED_BREAKDOWN")), None)
+        beyond the failed attempt's extreme. One signal per failure; display only.
+
+        Owner 2026-12-19: a CONFIRMED break that the anti-trap test flagged (``clean`` false) and that then closes back
+        through the band's other side counts as a failure too (18 Dec 13:30 at 25765: breakdown confirmed but flagged,
+        13:35 closed back above)."""
+        fail = next(
+            (
+                e
+                for e in reversed(events)
+                if e["kind"] in ("FAILED_BREAKOUT", "FAILED_BREAKDOWN")
+                or (e["kind"] in ("BREAKOUT_CONFIRMED", "BREAKDOWN_CONFIRMED") and "clean" in e and not e.get("clean"))
+            ),
+            None,
+        )
         if fail is None or not closed:
             return None
-        buy = fail["kind"] == "FAILED_BREAKDOWN"
+        buy = fail["kind"] in ("FAILED_BREAKDOWN", "BREAKDOWN_CONFIRMED")
         fam = "G_FAILED_BREAKDOWN_BUY" if buy else "H_FAILED_BREAKOUT_SELL"
         direction = "BUY" if buy else "SELL"
         sid = f"{fam}:{lid}:{str(fail['t'])[11:16]}"
@@ -2102,6 +2298,8 @@ class SrBattle:
             signal = str(lv_live["decision"]["status"])
         elif sig is not None and sig["state"] in ("BUY_CONFIRMED", "SELL_CONFIRMED"):
             signal = sig["direction"]
+        elif (tr := self.trapped.get(lid)) and "WAITING" in str(tr.get("status", "")):
+            signal = str(tr["status"])
         elif (rv := self.reversals.get(lid)) and str(rv.get("status", "")).startswith("WATCHING"):
             signal = str(rv["status"])
         elif (pb := self.pullbacks.get(lid)) and str(pb.get("status", "")).startswith(("WATCHING", "PULLBACK")):
@@ -2125,6 +2323,7 @@ class SrBattle:
                                                    "status": lv_live["decision"]["status"]},
             "pullback": self.pullbacks.get(lid),
             "reversal": self.reversals.get(lid),
+            "trapped": self.trapped.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],
             "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,

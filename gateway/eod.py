@@ -161,13 +161,11 @@ def eod(conn: psycopg.Connection[Any], day: dt.date | None = None, cfg: Any = No
         extra = {
             "vwap_curve": {"tier": "CANDLE", "method": method, "values": vwap_curve(out_bars, method)},
             "levels": level_zones(conn, day, today_ind, ind[1:], prof, cfg),
-            "bubbles": bubbles(conn, day, float(cfg.ob.BUBBLE_MIN_PCTILE)),
             "ladder": ladder(conn, day),
             "history": (hist := history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS))),
             "sr": sr_zones(cfg, hist, out_bars, out_bars[-1]["c"] if out_bars else None),
             "level_context": level_context(conn, day, cfg),
             "display": {
-                "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
             },
         }
@@ -446,28 +444,6 @@ def level_zones(  # noqa: PLR0917
         }
         for z in sorted(scored, key=lambda z: -z.strength)
     ]
-
-
-def bubbles(conn: psycopg.Connection[Any], day: dt.date, min_pctile: float) -> list[dict[str, Any]]:
-    """Orderbook §6.6.3: footprint cells at or above BUBBLE_MIN_PCTILE of the session's per-bucket-per-bar
-    classified volumes; side = the dominant aggressor; an exactly balanced cell is not a bubble."""
-    import bisect  # noqa: PLC0415
-
-    cells = conn.execute(
-        "SELECT bar_ts, price, buy_vol, sell_vol FROM galadriel.footprint_1m WHERE session_date = %s", (day,)
-    ).fetchall()
-    vols = sorted(float(b) + float(s) for _, _, b, s in cells if float(b) + float(s) > 0)
-    if not vols:
-        return []
-    out = []
-    for ts, price, b, s in cells:
-        v = float(b) + float(s)
-        if v <= 0 or b == s:
-            continue
-        rank = 100.0 * bisect.bisect_left(vols, v) / len(vols)
-        if rank >= min_pctile:
-            out.append({"t": ts.isoformat(), "price": float(price), "side": "BUY" if b > s else "SELL", "vol": v})
-    return out
 
 
 def ladder(conn: psycopg.Connection[Any], day: dt.date) -> list[dict[str, Any]]:

@@ -473,6 +473,16 @@ def finish_body(body: dict[str, Any]) -> None:
         body["signals"] = trade_tags(read_signals(str(day)) if day else [])
     for sg in body["signals"]:
         sg["session"] = str(day)
+    if "battle" not in body and day:  # an archived session: its S/R battle signals and expected range, kept for good
+        try:
+            from engine.plumbing.live_view import _battle_past, _expected_days  # noqa: PLC0415
+
+            d1 = dt.date.fromisoformat(str(day)[:10]) + dt.timedelta(days=1)
+            with psycopg.connect(_dsn(), autocommit=True) as conn:
+                body["archived_signals"] = _battle_past(conn, d1)
+                body.setdefault("expected_range", {"today": None, "days": _expected_days(conn, d1)})
+        except Exception:
+            log.exception("archived battle signals / expected range unavailable")
     # the history sessions drawn left of today carry their own entry / exit tags (owner 2026-12-06 03:47):
     # a replay's trades where one was run, else the trades the agents took that day
     for d in sorted({str(b.get("session")) for b in body.get("history") or [] if b.get("session")}):

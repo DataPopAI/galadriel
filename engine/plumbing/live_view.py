@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ind.desk import IndicatorsDesk
+from engine.ind.expected_range import bands, load_calib, sigma_of
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ind.level_map import LevelMap
 from engine.ind.sr_battle import SrBattle, battle_path
@@ -39,6 +40,7 @@ from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
 from engine.opt.economics import CostSchedule
 from engine.opt.oi_analysis import compact as oi_compact
+from engine.opt.option_levels import OptionLevels
 from engine.opt.vol_history import VolGate, load_vol_history
 from engine.plumbing import checkpoint
 from engine.plumbing.candle_poller import exchange_candles, exchange_oi
@@ -280,6 +282,10 @@ class LiveView:
         # the session's frozen support / resistance map (engine/ind/level_map.py, owner 2026-12-15): ONE source
         # of truth for the chart, the trade plans and the agents — levels with ids and states that never move
         self.lmap = LevelMap()
+        # options-based support / resistance (engine/opt/option_levels.py, owner 2026-12-19): the chart's and the
+        # battle engine's levels once a chain with gamma has been seen; the level map stays for agents and plans
+        self.optlv = OptionLevels()
+        self.vix_open: float | None = None  # India VIX at the first chain snapshot of the session (expected range)
         # who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only
         self.touch = TouchAnalyzer()
         self.battle_ctx: dict[str, Any] | None = None  # built once from static["battle_days"]
@@ -939,6 +945,7 @@ class LiveView:
                 self.sr_zones = self.lmap.zones()
                 self.key_lv = list(self.sr_zones)
                 self.trade_lv = self.lmap.active()
+                self._option_zones(options, last)
                 self._save_levels()
                 return
         except Exception:
@@ -952,6 +959,47 @@ class LiveView:
             self.sr_zones = sr_zones_calc(kb, self.last_ob, self.last_ns, self.sr_struct)["zones"]
         except Exception:
             log.exception("S/R zones failed; previous kept")
+
+    def _expected_range(self, bars: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> dict[str, Any]:
+        """Today's expected-range bands and live projection (engine/ind/expected_range.py), plus earlier sessions'."""
+        try:
+            if self.vix_open is None and options.get("vix") and bars:
+                self.vix_open = float(options["vix"])
+            today = None
+            closed = [b for b in bars if b.get("c") is not None]
+            if closed:
+                o = float(closed[0]["o"])
+                hi = max(float(b["h"]) for b in closed)
+                lo = min(float(b["l"]) for b in closed)
+                t_last = dt.datetime.fromisoformat(str(closed[-1]["t"]))
+                minute = t_last.hour * 60 + t_last.minute - (9 * 60 + 15)
+                prev_iv = self.static.get("prev_atm_iv")
+                sig, table = sigma_of(self.vix_open, _num(prev_iv))
+                today = bands(o, sig, table, self.static.get("expected_calib") or {}, hi, lo, minute)
+                if today is not None:
+                    today["day"] = self.day.isoformat()
+                    today["vix_open"] = self.vix_open
+            return {
+                "today": today,
+                "days": list(self.static.get("expected_days") or []),
+                "calibration": (self.static.get("expected_calib") or {}).get("source"),
+            }
+        except Exception:
+            log.exception("expected range failed")
+            return {"today": None, "days": list(self.static.get("expected_days") or [])}
+
+    def _option_zones(self, options: Any, last: float | None) -> None:
+        """Replace the drawn zones with the options map (owner 2026-12-19 20:03) once it has levels."""
+        try:
+            opts = options if isinstance(options, Mapping) else {}
+            rows = opts.get("rows") or []
+            if rows and any("gamma" in r for r in rows) and opts.get("snapshot_ts"):
+                ts = dt.datetime.fromisoformat(str(opts["snapshot_ts"]))
+                self.optlv.update(ts, opts, self._fut_price() or last)
+            if self.optlv.built:
+                self.sr_zones = self.optlv.zones(self._fut_price() or last)
+        except Exception:
+            log.exception("options level map failed; the level map's zones are drawn")
 
     def _save_levels(self) -> None:
         """The session's live level map, kept per day (``levels_<date>.json`` beside live_view.json) so the chart of an
@@ -967,7 +1015,8 @@ class LiveView:
         self._levels_key = key
         try:
             body = {"date": self.day.isoformat(), "sr_zones": self.sr_zones, "key_levels": self.key_lv,
-                    "trade_levels": self.trade_lv, "level_map": self.lmap.summary()}  # fmt: skip
+                    "trade_levels": self.trade_lv, "level_map": self.lmap.summary(),
+                    "option_levels": self.optlv.summary()}  # fmt: skip
             _write(body, live_view_path().with_name(f"levels_{self.day.isoformat()}.json"))
         except Exception:
             log.exception("level map not saved")
@@ -1013,8 +1062,7 @@ class LiveView:
                                "class": z.get("klass") or z.get("class"), "sources": list(z.get("sources") or []),
                                "families": list(z.get("families") or [])})  # fmt: skip
         levels.sort(key=lambda z: -float(z.get("strength") or 0.0))
-        # bubbles and the executed ladder from every bar's buckets
-        cells = []
+        # the executed ladder from every bar's buckets (the chart's volume bubbles were removed: owner 2026-12-19)
         rows: dict[float, list[float]] = {}
         for b in bars_src:
             for k, cell in b.cells.items():
@@ -1023,14 +1071,6 @@ class LiveView:
                 r[0] += cell.ask_vol
                 r[1] += cell.bid_vol
                 r[2] += cell.uncl
-                if cell.vol > 0 and cell.ask_vol != cell.bid_vol:
-                    cells.append((b.bar_ts, px, cell.ask_vol, cell.bid_vol))
-        vols = sorted(a + s for _, _, a, s in cells)
-        pct = float(cfg.ob.BUBBLE_MIN_PCTILE)
-        bub = []
-        for ts, px, a, s in cells:
-            if vols and 100.0 * bisect.bisect_left(vols, a + s) / len(vols) >= pct:
-                bub.append({"t": _iso(ts), "price": px, "side": "BUY" if a > s else "SELL", "vol": float(a + s)})
         ladder = [
             {"price": p, "bought": v[0], "sold": v[1], "uncl": v[2]} for p, v in sorted(rows.items(), reverse=True)
         ]
@@ -1080,7 +1120,8 @@ class LiveView:
             # only the six drawn levels are analysed (owner 2026-12-18 00:41: "we don't need 100s of levels"); the
             # map's other active levels are only the pool the level-quality percentile ranks against
             drawn_ids = {str(z["id"]) for z in self.sr_zones if z.get("id") is not None}
-            pool = list(self.lmap.active()) if self.lmap.built else list(self.sr_zones)
+            pool = (list(self.sr_zones) if self.optlv.built else list(self.lmap.active()) if self.lmap.built
+                    else list(self.sr_zones))  # fmt: skip
             touches = self.touch.update(
                 now, bars, self.sr_zones, options, self.last_ob, today, fut_oi, self.chain_open, drawn_ids
             )
@@ -1148,7 +1189,6 @@ class LiveView:
                 "quality": self.last_ind.get("quality"),
             },
             "levels": levels,
-            "bubbles": bub,
             "ladder": ladder,
             "book": book,
             "orderbook": orderbook,
@@ -1165,8 +1205,10 @@ class LiveView:
             "fast_zones": self.fast_lv,
             "sr_zones": self.sr_zones,
             "level_map": self.lmap.summary(),
+            "option_levels": self.optlv.summary(),
             "touches": touches,
             "battle": battle,
+            "expected_range": self._expected_range(bars, options),
             "fut_buildup": futures_buildup({t: v[3] for t, v in self.xc.items()}, self.xoi, self.last_ob.get("atr_1m")),
             "profile_week": list((self.static.get("level_context") or {}).get("week_profile") or []),
             "signals": list(self.opps.items),
@@ -1175,7 +1217,6 @@ class LiveView:
                        for k, q in self.quotes.items() if "ns" in q},
             "opt_depth": self.optdepth.summaries(self.last_ns or time.time_ns(), self.lot),
             "display": {
-                "show_bubbles": bool(cfg.ob.SHOW_BUBBLES),
                 "show_cluster_zones": bool(cfg.ob.SHOW_CLUSTER_ZONES),
             },
             "live": {
@@ -1233,6 +1274,9 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             # area, and the earlier sessions' signal / verdict grading
             "battle_days": _safe(lambda: history_bars(conn, day, 14), []),
             "battle_record": _safe(lambda: _battle_record(conn, day), {}),
+            "expected_days": _safe(lambda: _expected_days(conn, day), []),
+            "expected_calib": load_calib(state_dir() / "expected_range_calib.json"),
+            "prev_atm_iv": _safe(lambda: _prev_atm_iv(conn, day), None),
             "battle_past": _safe(lambda: _battle_past(conn, day), []),
         }  # fmt: skip
 
@@ -1243,6 +1287,33 @@ def _safe(fn: Any, default: Any) -> Any:
     except Exception:
         log.exception("battle context unavailable (left empty: missing, never invented)")
         return default
+
+
+def _prev_atm_iv(conn: Any, day: dt.date) -> float | None:
+    row = conn.execute(
+        "SELECT atm_iv FROM galadriel.iv_history_atm WHERE trade_date < %s ORDER BY trade_date DESC LIMIT 1", (day,)
+    ).fetchone()
+    return None if row is None else _num(row[0])
+
+
+def _expected_days(conn: Any, day: dt.date, sessions: int = 30) -> list[dict[str, Any]]:
+    """Earlier sessions' expected-range bands (engine/ind/expected_range.py) with their actual high / low, for the
+    chart's history (owner 2026-12-19): open, India VIX at the open, else the previous close's ATM IV."""
+    rows = conn.execute(
+        "WITH s AS (SELECT session_date d, (array_agg(open ORDER BY ts))[1] o, max(high) h, min(low) l, count(*) n "
+        "FROM galadriel.candles_1m WHERE instrument = 'FUT' AND session_date < %s AND session_date >= %s GROUP BY 1) "
+        "SELECT s.d, s.o, s.h, s.l, v.open, (SELECT atm_iv FROM galadriel.iv_history_atm WHERE trade_date < s.d "
+        "ORDER BY trade_date DESC LIMIT 1) FROM s LEFT JOIN galadriel.candles_daily v ON v.instrument = 'VIX' "
+        "AND v.trade_date = s.d WHERE s.n >= 300 ORDER BY s.d",
+        (day, day - dt.timedelta(days=int(sessions * 1.6)))).fetchall()  # fmt: skip
+    calib = load_calib(state_dir() / "expected_range_calib.json")
+    out = []
+    for d, o, h, lo, vix, iv in rows[-sessions:]:
+        sig, table = sigma_of(_num(vix), _num(iv))
+        b = bands(float(o), sig, table, calib)
+        if b is not None:
+            out.append({"day": d.isoformat(), **b, "actual": {"high": float(h), "low": float(lo)}})
+    return out
 
 
 def _battle_record(conn: Any, day: dt.date) -> dict[str, Any]:
@@ -1264,13 +1335,14 @@ def _num(v: Any) -> float | None:
     return None if v is None else float(v)
 
 
-def _battle_past(conn: Any, day: dt.date, sessions: int = 30) -> list[dict[str, Any]]:
-    """The S/R battle signals of the earlier sessions (galadriel.sr_battle_signals), with their entry, stop, target,
-    exit and exit warning read from the stored history, for the chart (owner 2026-12-18 11:40)."""
+def _battle_past(conn: Any, day: dt.date) -> list[dict[str, Any]]:
+    """The S/R battle signals of EVERY earlier session (galadriel.sr_battle_signals), with their entry, stop, target,
+    exit and exit warning read from the stored history, for the chart (owner 2026-12-18 11:40; all trading days kept
+    for good, owner 2026-12-19 20:03)."""
     rows = conn.execute(
         "SELECT signal_id, family, direction, level_id, candle_ts, entry, invalidation, target, rr, score, state, "
-        "result, r_multiple, history FROM galadriel.sr_battle_signals WHERE session_date < %s AND session_date >= %s "
-        "ORDER BY candle_ts", (day, day - dt.timedelta(days=int(sessions * 1.5)))).fetchall()  # fmt: skip
+        "result, r_multiple, history FROM galadriel.sr_battle_signals WHERE session_date < %s ORDER BY candle_ts",
+        (day,)).fetchall()  # fmt: skip
     out = []
     for sid, fam, dirn, lid, ts, en, inv, tg, rr, sc, st, res, rm, hist in rows:
         h = list(hist or [])
@@ -1309,7 +1381,10 @@ def _battle_day_ctx(hist: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     from engine.ind.sr_battle import vol_slots  # noqa: PLC0415
 
     ctx = context_from_days([days[k] for k in sorted(days)], 14) if days else {}
-    return {**ctx, "vol_slots": vol_slots(hist)}
+    prev = days[sorted(days)[-1]] if days else []
+    pdh = max((float(b["h"]) for b in prev if b.get("h") is not None), default=None)
+    pdl = min((float(b["l"]) for b in prev if b.get("l") is not None), default=None)
+    return {**ctx, "vol_slots": vol_slots(hist), "pdh": pdh, "pdl": pdl}
 
 
 def _vol_history(conn: Any, day: dt.date) -> dict[str, list[float]]:

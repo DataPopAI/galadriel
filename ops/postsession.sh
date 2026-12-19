@@ -26,6 +26,8 @@ fi
 # trade_id; the supervisor already journals live through the WAL — this catches anything the WAL could not write
 # (owner 2026-12-14 05:04). Exit 2 = a day still has trades missing from the journal (logged, alerts the unit).
 .venv/bin/python -m tools.journal_backfill || rc=1
+# expected range of the day: refit the 8-year calibration with today's session (owner 2026-12-19; engine/ind/expected_range.py)
+.venv/bin/python tools/expected_range_calib.py >/dev/null || rc=1
 if [[ -n "${RECORDINGS_S3_BUCKET:-}" ]]; then
   .venv/bin/python tools/upload_recordings.py || rc=1
 else

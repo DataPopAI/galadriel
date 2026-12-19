@@ -56,7 +56,7 @@ def test_latest_session_bars_and_indicators(db: psycopg.Connection) -> None:
     z = full["levels"][0]
     assert z["role"] in ("SUPPORT", "RESISTANCE")
     assert z["sources"]
-    assert full["bubbles"] == []  # no footprint archived for candle-only sessions
+    assert "bubbles" not in full  # the chart's volume bubbles were removed (owner 2026-12-19)
     assert full["ladder"] == []
     older = eod(db, days[0])
     assert older["session"]["date"] == days[0].isoformat()

@@ -2895,3 +2895,13 @@ table.health td {
 .sr-sig text.sig-warn { font-size: 14px; fill: #e0a800; stroke: none; }
 .sr-sig text.sig-exit { font-size: 13px; font-weight: 700; fill: var(--fg, #ccc); stroke: none; }
 .sr-sig text.sig-warn.press { fill: #f28c28; }
+
+/* expected range (owner 2026-12-19) */
+.er-line { stroke-width: 1; stroke-dasharray: 5 4; fill: none; }
+.er-line.up { stroke: #2e9e5b; }
+.er-line.dn { stroke: #d9534f; }
+.er-line.p50 { opacity: 0.5; }
+.er-line.p80 { opacity: 0.8; }
+.er-line.p90 { opacity: 1; stroke-width: 1.4; }
+.er-line.proj { stroke: #f28c28; stroke-dasharray: 2 3; stroke-width: 1.4; }
+text.er-label { font-size: 9px; fill: var(--muted, #999); }

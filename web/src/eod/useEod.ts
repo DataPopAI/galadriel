@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Battle } from "../components/Battle";
+import type { Battle, BattleSignal } from "../components/Battle";
 import type { Touches } from "../components/LevelTouch";
 
 /** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
@@ -449,12 +449,6 @@ export interface Eod {
     uncl: number;
   }[];
   readonly levels?: readonly EodZone[];
-  readonly bubbles?: readonly {
-    t: string;
-    price: number;
-    side: string;
-    vol: number;
-  }[];
   readonly ladder?: readonly {
     price: number;
     bought: number;
@@ -462,7 +456,6 @@ export interface Eod {
     uncl: number;
   }[];
   readonly display?: {
-    readonly show_bubbles: boolean;
     readonly show_cluster_zones: boolean;
   };
   /** Present only in session: written every second by galadriel-live from the recording (no START needed). */
@@ -502,6 +495,14 @@ export interface Eod {
   readonly touches?: Touches | null;
   /** The S/R battle engine (engine/ind/sr_battle.py): verdicts, dominance, setups. Display only. */
   readonly battle?: Battle | null;
+  /** An archived session: the S/R battle signals of it and every earlier session (kept for good). */
+  readonly archived_signals?: readonly BattleSignal[];
+  /** Expected range of the day (engine/ind/expected_range.py): bands from the open and the live projection. */
+  readonly expected_range?: {
+    today: ExpectedBands | null;
+    days: readonly ExpectedBands[];
+    calibration?: string | null;
+  } | null;
   /** The level map's summary: live level count and the options walls (engine/ind/level_map.py). */
   readonly level_map?: {
     levels: number;
@@ -607,4 +608,28 @@ export function num(v: unknown, dp = 2): string {
   if (Array.isArray(v)) return v.join(", ");
   if (typeof v === "string" || typeof v === "boolean") return String(v);
   return JSON.stringify(v);
+}
+
+export interface ExpectedBands {
+  readonly day?: string;
+  readonly open: number;
+  readonly sigma_pct: number;
+  readonly sigma_pts: number;
+  readonly source: string;
+  readonly up: { p50: number; p80: number; p90: number };
+  readonly down: { p50: number; p80: number; p90: number };
+  readonly range_pts: { p50: number; p80: number; p90: number };
+  readonly vix_open?: number | null;
+  readonly actual?: { high: number; low: number };
+  readonly live?: {
+    high: number;
+    low: number;
+    range_used: number;
+    minute: number;
+    p_high_in?: number;
+    p_low_in?: number;
+    n?: number;
+    proj_high: { p50: number; p80: number };
+    proj_low: { p50: number; p80: number };
+  };
 }
