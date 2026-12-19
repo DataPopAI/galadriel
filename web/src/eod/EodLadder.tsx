@@ -5,7 +5,7 @@ import { num } from "./useEod";
  * Orderflow ladder for the archived session: executed volume per 5-pt price row (bought at the ask / sold at
  * the bid / unclassified), from the footprint archive. Resting depth is live-only (Orderbook §6.2) and is not
  * archived, so this ladder shows traded volume, not the book. Rows inside a merged S/R zone are tinted; the
- * session POC is marked. Naked POCs from earlier sessions are listed under the ladder.
+ * session POC is marked. (The naked-POC list under the ladder was removed: owner 2026-12-19 23:37.)
  */
 export function EodLadder({ eod }: { eod: Eod | null }): React.JSX.Element {
   const rows = [...(eod?.ladder ?? [])].sort((a, b) => b.price - a.price);
@@ -100,16 +100,6 @@ export function EodLadder({ eod }: { eod: Eod | null }): React.JSX.Element {
         Executed volume per 5 pts
         {bk ? " · resting book above is live" : " · resting depth is live-only"}
       </div>
-      <b>Naked POCs</b>
-      {(eod?.naked_pocs ?? []).length === 0 ? (
-        <div className="muted">none</div>
-      ) : (
-        eod?.naked_pocs.map((n) => (
-          <div key={n.origin}>
-            {num(n.price)} <span className="muted">({n.origin})</span>
-          </div>
-        ))
-      )}
     </div>
   );
 }
