@@ -1671,7 +1671,9 @@ class SrBattle:
                 o, h, lo, c, v = (float(x[k]) for k in ("o", "h", "l", "c", "v"))
                 d = float(x["delta"]) if x.get("delta_known") else None
                 rng = max(h - lo, 1e-9)
-                pierced = lo < lo_b if buy else h > hi_b
+                # the candle must come INTO the band and pierce it: its body ends at / back inside the band's near
+                # side (a candle wholly above or below the band is not a test of it — 18 Dec replay 15:20 bug)
+                pierced = (lo < lo_b and max(o, c) >= lo_b) if buy else (h > hi_b and min(o, c) <= hi_b)
                 wick = ((min(o, c) - lo) if buy else (h - max(o, c))) / rng
                 share = None if d is None or v <= 0 else d / v
                 if not pierced or wick < TRAP_WICK or share is None:
@@ -1688,6 +1690,8 @@ class SrBattle:
                 if sid in self.signals:
                     return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
                 rv = rvol_of((x,), self.vol_slots)
+                if rv is not None and rv < TRAP_MIN_RVOL and sid not in self.signals:
+                    continue  # too little participation to have trapped anyone (gate 19's volume limit)
                 lc, lv_ = float(last["c"]), float(last.get("v") or 0)
                 ld = float(last["delta"]) if last.get("delta_known") else None
                 beyond = lc > hi_b if buy else lc < lo_b

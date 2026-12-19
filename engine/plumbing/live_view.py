@@ -438,7 +438,8 @@ class LiveView:
         ch = parse_chain(self.chain.get("resp") or {}, int(self.chain["ns"]), self.chain.get("expiry_epoch"))
         exp = None if ch.expiry is None else ch.expiry.isoformat()
         rows = [{"strike": g.strike, "type": g.kind, "symbol": g.symbol, "bid": g.bid, "ask": g.ask, "ltp": g.ltp,
-                 "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta, "expiry": exp}
+                 "delta": g.delta, "iv": g.iv, "oi": g.oi, "oi_change": g.oich, "theta": g.theta, "expiry": exp,
+                 "gamma": g.gamma}
                 for g in ch.legs]  # fmt: skip
         desk = {"atm_strike": self.opt_snap.get("atm_strike"), "basis": self.opt_snap.get("basis")}
         return {"desk": desk, "spot": ch.spot, "rows": rows, "snapshot_ts": _iso(int(self.chain["ns"]))}
@@ -976,6 +977,8 @@ class LiveView:
                 prev_iv = self.static.get("prev_atm_iv")
                 sig, table = sigma_of(self.vix_open, _num(prev_iv))
                 today = bands(o, sig, table, self.static.get("expected_calib") or {}, hi, lo, minute)
+                if today is not None and self.optlv.band_pts is None:  # the options map's fixed band (p90 moves)
+                    self.optlv.band_pts = max(today["up"]["p90"] - o, o - today["down"]["p90"])
                 if today is not None:
                     today["day"] = self.day.isoformat()
                     today["vix_open"] = self.vix_open

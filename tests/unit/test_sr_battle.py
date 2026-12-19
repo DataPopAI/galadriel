@@ -603,9 +603,13 @@ def test_trapped_sellers_and_absorbed_selling_give_a_buy() -> None:
     sb = SrBattle()
     sb.vol_slots = {str(x["t"])[11:16]: 5000.0 for x in [*base, trap, conf]}
     out = sb._trapped("S100", lv, [*base, trap, conf], {}, tgt, [], {"score": 100.0}, True)
-    assert out is not None
-    assert out["status"].startswith("NO TRADE")
+    assert out is None  # not shown as a pattern at all
     assert not sb.signals
+    # a candle wholly below the band (never came into it) is not a trap at the level
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, trap, conf]}
+    away = _k(12, 96, 97, 90, 95.5, 600, 1500)
+    assert sb._trapped("S100", lv, [*base, away], {}, tgt, [], {"score": 100.0}, True) is None
 
 
 def test_a_flagged_confirmed_breakdown_that_reverses_is_a_reversal() -> None:
@@ -670,3 +674,36 @@ def test_option_levels_map_is_stable_and_drawn_on_futures() -> None:
     assert ol.slots["PW1"]["strike"] == 25500
     assert ol.slots["PW2"]["strike"] == 25600  # the two put walls swap ranks
     assert ol.changes[-1]["slot"] == "PW1"
+
+
+def test_fixed_option_map_does_not_follow_the_price() -> None:
+    """Owner 2026-12-19 22:37: walls ranked from the session's anchor within the expected range; a move of the price
+    inside the band changes nothing; leaving the band re-anchors."""
+    import datetime as _dt
+
+    from engine.ind.touch_analysis import IST
+    from engine.opt.option_levels import OptionLevels
+
+    def rows() -> list[dict[str, Any]]:
+        out = []
+        for k, ce, pe in ((25000, 0.5e6, 15.0e6), (25500, 2.7e6, 8.7e6), (25600, 5.7e6, 6.86e6), (25650, 3.7e6, 3.1e6),
+                          (25700, 9.3e6, 5.5e6), (25800, 13.1e6, 3.7e6), (25900, 8.0e6, 1.0e6),
+                          (26000, 14.8e6, 2.7e6)):  # fmt: skip
+            out += [{"expiry": "2026-12-22", "strike": k, "type": "CE", "oi": ce, "gamma": 0.0008},
+                    {"expiry": "2026-12-22", "strike": k, "type": "PE", "oi": pe, "gamma": 0.0008}]  # fmt: skip
+        return out
+
+    t0 = _dt.datetime(2026, 12, 18, 9, 17, tzinfo=IST)
+    ol = OptionLevels()
+    ol.band_pts = 250.0
+    ol.update(t0, {"rows": rows(), "spot": 25652.0}, 25660.0)
+    walls = {k: v["strike"] for k, v in ol.slots.items() if k != "FLIP"}
+    assert walls == {"PW1": 25600, "PW2": 25500, "CW1": 25700, "CW2": 25800}
+    for m, px in ((30, 25760.0), (60, 25850.0)):  # the price runs up 200 pts: walls stay; 25700 becomes support
+        ol.update(t0 + _dt.timedelta(minutes=m), {"rows": rows(), "spot": px}, px + 8)
+        assert {k: v["strike"] for k, v in ol.slots.items() if k != "FLIP"} == walls
+    z = {x["slot"]: x for x in ol.zones(25858.0)}
+    assert z["CW1"]["role"] == "SUPPORT"
+    ol.update(t0 + _dt.timedelta(minutes=90), {"rows": rows(), "spot": 25910.0}, 25918.0)  # beyond the band
+    assert ol.anchor == 25910.0
+    assert ol.changes[-1]["slot"] == "ANCHOR" or any(c["slot"] == "ANCHOR" for c in ol.changes)

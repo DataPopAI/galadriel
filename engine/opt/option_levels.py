@@ -5,10 +5,15 @@ From the nearest-expiry chain (strike, type, OI, gamma):
 
 * **Put walls** PW1, PW2 — the two strikes below the spot with the highest put-OI score (writers defend them: support).
 * **Call walls** CW1, CW2 — the two strikes above the spot with the highest call-OI score (resistance).
-* **Score** (owner 2026-12-19 21:25: rank by closeness to the price as well as by OI) = OI × exp(−distance / L),
-  L = ``PROX_SCALE`` × spot (0.8 %, ≈ 205 pts at 25,600), strikes beyond ``WALL_RANGE`` × spot (3 %) ignored. On
-  18 Dec at the open the plain-OI ranking put both put walls on far 25000 (the most OI, 650 pts away) and the 25600
-  wall that held the low only reached the map at 10:04; with the score 25600 ranks first.
+* **Score** (owner 2026-12-19 21:25: rank by closeness as well as by OI) = OI × exp(−distance / L),
+  L = ``PROX_SCALE`` × spot (0.8 %, ≈ 205 pts at 25,600). On 18 Dec at the open the plain-OI ranking put both put
+  walls on far 25000 (the most OI, 650 pts away) and the 25600 wall that held the low only reached the map at 10:04.
+* **Fixed map** (owner 2026-12-19 22:37): distance is measured from the ANCHOR — the spot at the session's first
+  chain — not the live price, and only strikes within the day's expected range (``band_pts``: the larger p90 move from
+  the open, engine/ind/expected_range.py; ``BAND_DEFAULT`` × spot until it is known) are walls. Put walls are below
+  the anchor, call walls above it; a wall the price crosses stays drawn and flips role. Following the live price made
+  18 Dec's walls change ~18 times. The anchor moves only if the spot leaves the band (all slots are then chosen
+  again).
 * **Gamma flip** FLIP — where the per-strike net gamma exposure, smoothed over three strikes,
   ``(call OI·Γ − put OI·Γ)·S²·1 %``, changes sign nearest the spot (dealers short gamma below it: moves extend;
   long gamma above it: moves damp). An approximation from the strike profile.
@@ -33,7 +38,8 @@ __all__ = ["FLIP_MOVE", "HOLD_MIN", "PROX_SCALE", "REPLACE_RATIO", "WALL_RANGE",
 
 REPLACE_RATIO = 1.2
 PROX_SCALE = 0.008  # distance decay of a wall's score, as a fraction of the spot
-WALL_RANGE = 0.03  # strikes farther than this fraction of the spot are not walls
+WALL_RANGE = 0.03  # strikes farther than this fraction of the spot are never walls
+BAND_DEFAULT = 0.01  # the expected-range band (fraction of the spot) until today's p90 band is known
 HOLD_MIN = 15
 FLIP_MOVE = 50.0
 SLOTS = ("PW1", "PW2", "FLIP", "CW1", "CW2")
@@ -89,6 +95,8 @@ class OptionLevels:
         self.last_check: dt.datetime | None = None
         self.max_oi = 0.0
         self.changes: list[dict[str, Any]] = []
+        self.anchor: float | None = None  # spot at the session's first chain (owner 2026-12-19 22:37)
+        self.band_pts: float | None = None  # today's expected-range p90 move, index points
 
     @property
     def built(self) -> bool:
@@ -111,15 +119,24 @@ class OptionLevels:
         if not tab:
             return
         self.max_oi = max([max(d["ce_oi"], d["pe_oi"]) for d in tab.values()] or [0.0])
-        scale = PROX_SCALE * spot
+        band = min(self.band_pts or BAND_DEFAULT * spot, WALL_RANGE * spot)
+        if self.anchor is None:
+            self.anchor = spot
+        elif abs(spot - self.anchor) > band:  # the price left the day's expected range: choose the walls again
+            self.changes.append({"t": now.isoformat(), "slot": "ANCHOR", "from": self.anchor, "to": spot})
+            self.anchor = spot
+            for sl in ("PW1", "PW2", "CW1", "CW2"):
+                self.slots.pop(sl, None)
+        anc = self.anchor
+        scale = PROX_SCALE * anc
 
         def score(k: float, oi: float) -> float:
-            return oi * math.exp(-abs(k - spot) / scale)
+            return oi * math.exp(-abs(k - anc) / scale)
 
-        near = {k: d for k, d in tab.items() if abs(k - spot) <= WALL_RANGE * spot}
-        puts = sorted(((k, d["pe_oi"]) for k, d in near.items() if k < spot and d["pe_oi"] > 0),
+        near = {k: d for k, d in tab.items() if abs(k - anc) <= band}
+        puts = sorted(((k, d["pe_oi"]) for k, d in near.items() if k < anc and d["pe_oi"] > 0),
                       key=lambda x: -score(*x))  # fmt: skip
-        calls = sorted(((k, d["ce_oi"]) for k, d in near.items() if k > spot and d["ce_oi"] > 0),
+        calls = sorted(((k, d["ce_oi"]) for k, d in near.items() if k > anc and d["ce_oi"] > 0),
                        key=lambda x: -score(*x))  # fmt: skip
         want = {"PW1": puts[0] if puts else None, "PW2": puts[1] if len(puts) > 1 else None,
                 "CW1": calls[0] if calls else None, "CW2": calls[1] if len(calls) > 1 else None}  # fmt: skip
@@ -136,11 +153,10 @@ class OptionLevels:
                 continue
             held_oi = tab.get(held["strike"], {}).get(side, 0.0)
             held["oi"] = held_oi
-            on_side = held["strike"] < spot if slot.startswith("PW") else held["strike"] > spot
             if (
                 k != held["strike"]
                 and now - held["since"] >= dt.timedelta(minutes=HOLD_MIN)
-                and (score(k, oi) >= REPLACE_RATIO * max(score(held["strike"], held_oi), 1.0) or not on_side)
+                and score(k, oi) >= REPLACE_RATIO * max(score(held["strike"], held_oi), 1.0)
             ):
                 self.changes.append({"t": now.isoformat(), "slot": slot, "from": held["strike"], "to": k})
                 if sib is not None:  # the two walls of one side swap ranks
@@ -197,4 +213,5 @@ class OptionLevels:
 
     def summary(self) -> dict[str, Any]:
         return {"slots": {k: {"strike": v["strike"], "oi": v["oi"]} for k, v in self.slots.items()},
-                "basis": self.basis, "changes": self.changes[-20:]}  # fmt: skip
+                "basis": self.basis, "anchor": self.anchor,
+                "band_pts": self.band_pts, "changes": self.changes[-20:]}  # fmt: skip
