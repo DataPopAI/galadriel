@@ -255,13 +255,31 @@ def _pctile(xs: Sequence[float], q: float) -> float:
     return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
 
 
+# the 5-minute ATR carried on from earlier sessions (owner 2026-12-21 03:42): {"value", "close"} — set each session by
+# the live view (engine/plumbing/live_view.py) from the previous sessions' candles; None: today's candles only
+ATR_SEED: dict[str, Any] | None = None
+
+
+def set_atr_seed(seed: Mapping[str, Any] | None) -> None:
+    global ATR_SEED  # noqa: PLW0603 — one engine per process and session, like the learned overrides
+    ATR_SEED = dict(seed) if seed and seed.get("value") else None
+
+
+def _seeded(n: int) -> tuple[WilderAtr, float | None]:
+    w = WilderAtr(n)
+    if ATR_SEED and n == 14:
+        w.seed(float(ATR_SEED["value"]), None if ATR_SEED.get("close") is None else float(ATR_SEED["close"]))
+        return w, w._prev_close
+    return w, None
+
+
 def range5(b5: Sequence[Mapping[str, Any]], n: int = 14) -> float | None:
     """The 5-minute volatility unit ("ATR5" in the docs): the fund's Wilder ATR (engine/opt/atr.py) over the closed
     5-minute candles once ``n`` exist; before that (the first ~70 minutes) the median true range of at least three
-    candles, published as an early range scale, never as the ATR."""
-    w = WilderAtr(n)
+    candles, published as an early range scale, never as the ATR. With ``ATR_SEED`` the series continues from the
+    previous sessions, as on any charting platform, so the ATR exists from the first candle."""
+    w, prev = _seeded(n)
     trs: list[float] = []
-    prev: float | None = None
     for b in b5:
         h, lo, c = float(b["h"]), float(b["l"]), float(b["c"])
         trs.append(true_range(h, lo, prev))
@@ -275,9 +293,8 @@ def range5(b5: Sequence[Mapping[str, Any]], n: int = 14) -> float | None:
 def range5_series(b5: Sequence[Mapping[str, Any]], n: int = 14) -> list[float | None]:
     """``range5`` of every prefix in one pass: out[i] == range5(b5[: i + 1]). The replay after a restart called
     range5 on each prefix per level per update (quadratic); this keeps the same values at linear cost."""
-    w = WilderAtr(n)
+    w, prev = _seeded(n)
     trs: list[float] = []
-    prev: float | None = None
     out: list[float | None] = []
     for b in b5:
         h, lo, c = float(b["h"]), float(b["l"]), float(b["c"])
