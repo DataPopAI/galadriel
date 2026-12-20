@@ -911,3 +911,29 @@ def test_contest_displacement_tiers_follow_the_evidence() -> None:
     out2 = sb2._rebreak("R109", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True, [])
     assert out2 is not None
     assert out2["status"] == "BUY CONFIRMED"  # strong evidence: 0.15 is enough
+
+
+def test_breakout_displacement_tiers() -> None:
+    """Owner 2026-12-21 03:19 (live): a break ~0.24 ATR5 beyond the band passes with STRONG flow (z ≥ 2× the bar,
+    RVol ≥ 1.5, top-quarter close, no CVD divergence: min 0.20) and is refused with normal evidence (min 0.30)."""
+    base = [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(24)]
+    a = _k(24, 109.5, 111.0, 109.4, 110.9, 900, 1600)
+    cf = _k(25, 110.75, 111.0, 110.7, 110.95, 800, 1600)
+    closed = [*base, a, cf]
+    strong = SrBattle._trap_check(closed, 24, 25, True, 108.0, 110.0, {str(x["t"])[11:16]: 1000.0 for x in closed})
+    assert strong["tier"] == "STRONG"
+    assert strong["disp_min"] == 0.2
+    assert not any("displacement" in x for x in strong["trap_signs"])
+    normal = SrBattle._trap_check(closed, 24, 25, True, 108.0, 110.0, {str(x["t"])[11:16]: 1400.0 for x in closed})
+    assert normal["tier"] == "NORMAL"
+    assert any("weak displacement" in x for x in normal["trap_signs"])
+    very = SrBattle._trap_check(closed, 24, 25, True, 108.0, 110.0, {str(x["t"])[11:16]: 1000.0 for x in closed},
+                                confirm=True)  # fmt: skip
+    assert very["disp_min"] == 0.15
+
+
+def test_stop_goes_beyond_the_previous_candle_with_the_wider_buffer() -> None:
+    """Owner 2026-12-21 03:19: stop beyond the setup's extreme and the previous candle's low, buffer 0.2 ATR5."""
+    assert SrBattle._stop(100.0, True, [{"l": 99.0, "h": 103.0}], 5.0) == 98.0
+    assert SrBattle._stop(100.0, True, [{"l": 101.0, "h": 103.0}], 5.0) == 99.0
+    assert SrBattle._stop(110.0, False, [{"l": 105.0, "h": 111.5}], 5.0) == 112.5

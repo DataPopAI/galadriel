@@ -160,7 +160,12 @@ DELTA_BAND = (0.45, 0.65)
 # families (A, B) stay analysed and shown in the popover but never issue a signal.
 BREAKOUT_ONLY = False  # owner 2026-12-20 23:48: rejection setups A / B signal again (gate 11: held rejection)
 REJ_MIN_WICK = 0.4  # the touching candle's wick into the band, share of its range
-TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
+TRAP_MIN_DISPLACEMENT_ATR = 0.3
+BREAK_DISP_TIERS = {
+    "NORMAL": 0.30,
+    "STRONG": 0.20,
+    "VERY_STRONG": 0.15,
+}  # see _trap_check  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
 # aggressive flow with the break: z of the SUMMED delta of n candles = Σdelta / (σ·√n), σ = the robust delta scale
 # of the 24 candles before (owner 2026-12-21 00:08 asked whether it was mathematically right: the sum of n candles has a
 # spread √n times one candle's, so the old Σdelta / σ overstated z by √n). 0.35 on the corrected z is the same bar the
@@ -206,6 +211,9 @@ HELD_RETEST_WINDOW = (
     3  # a held retest may confirm on any of the 3 candles after it, while each holds (owner 2026-12-19)
 )
 REVERSAL_WINDOW = 3  # a failed break must close through the band's other side within 3 candles of the failure
+# stops (owner 2026-12-21 03:19): beyond the setup's own extreme AND the previous candle's low (high for a SELL), with
+# a 0.2 ATR5 buffer (was 0.1 — about the size of ordinary tick noise, so wicks stopped out good trades)
+STOP_BUFFER_ATR = 0.2
 REBREAK_WINDOW = 12  # O / P: a contested break is followed for up to 12 five-minute candles (an hour)
 # the resolving candle's minimum close beyond the band, by how strong the contest's evidence is (owner 2026-12-21
 # 02:57): STRONG 0.15 ATR5 (flow z ≥ 2× the bar, RVol ≥ 1.5, lows rising, order book or options agreeing), MODERATE
@@ -1050,6 +1058,7 @@ class SrBattle:
         hi_b: float,
         slots: Mapping[str, float] | None = None,
         run: bool = False,
+        confirm: bool = False,
     ) -> dict[str, Any]:
         """The anti-trap test of a confirmed breakout (owner 2026-12-18 07:27): the break is CLEAN only when all of
         displacement (a close ≥ 0.3 ATR5 beyond the band), aggressive flow with it (summed delta z ≥ 0.5 over the
@@ -1085,8 +1094,17 @@ class SrBattle:
         d3 = [float(x["delta"]) for x in closed[max(0, ic - 2) : ic + 1] if x.get("delta_known")]
         div = new_ext and bool(d3) and sgn * sum(d3) <= 0
         reasons = []
-        if disp < TRAP_MIN_DISPLACEMENT_ATR:
-            reasons.append(f"weak displacement ({disp:.2f} ATR5 beyond the band)")
+        # displacement by evidence tier (owner 2026-12-21 03:19, live): STRONG flow (delta z ≥ 2× the bar, RVol ≥ 1.5,
+        # a close in the top quarter of its range, no CVD divergence) needs 0.20 ATR5; with the order book / options
+        # agreeing as well (``confirm``) 0.15; otherwise 0.30 as before
+        cloc = ((c - lo) if up else (h - c)) / rng
+        strong = (dz is not None and dz >= 2 * TRAP_MIN_DELTA_Z and rvol is not None and rvol >= 1.5
+                  and cloc >= 0.75 and not div)  # fmt: skip
+        tier = ("VERY_STRONG" if confirm else "STRONG") if strong else "NORMAL"
+        min_disp = BREAK_DISP_TIERS[tier]
+        if disp < min_disp:
+            reasons.append(f"weak displacement ({disp:.2f} ATR5 beyond the band, min {min_disp} for {tier.lower()} "
+                           "evidence)")  # fmt: skip
         if dz is None:
             reasons.append("delta unknown on the breakout")
         elif dz < TRAP_MIN_DELTA_Z:
@@ -1111,7 +1129,7 @@ class SrBattle:
                 "delta_z": None if dz is None else round(dz, 2), "rel_volume": None if rv is None else round(rv, 2),
                 "rvol": None if rvol is None else round(rvol, 2),
                 "conf_delta_share": None if cf_share is None else round(cf_share, 3),
-                "wick": round(wick, 2), "cvd_divergence": div}  # fmt: skip
+                "wick": round(wick, 2), "cvd_divergence": div, "tier": tier, "disp_min": min_disp}  # fmt: skip
 
     @staticmethod
     def _role_at(lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]], t: str, approach: str | None,
@@ -1504,7 +1522,7 @@ class SrBattle:
                 iv = statistics.fmean(float(x.get("v") or 0) for x in imp)
                 aa = a or 5.0
                 pext = float(after[pb_i]["l"]) if up else float(after[pb_i]["h"])
-                stop = pext - sgn * 0.1 * aa
+                stop = self._stop(pext, up, after[i - 1 : i], aa)
                 entry = c
                 opp = sorted((float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                               and str(z.get("id")) != lid), reverse=False) if up else sorted(
@@ -1607,6 +1625,21 @@ class SrBattle:
                              + "\n")  # fmt: skip
             except OSError:
                 log.debug("build-up record not written", exc_info=True)
+
+    def _bu_confirm(self, lid: str, up: bool) -> bool:
+        """Whether the evidence layer's order-book or options family agrees (score ≥ 0.2) with a break this way."""
+        bu = self.buildup.get(lid) or {}
+        sg = 1.0 if bu.get("direction") == ("BUY" if up else "SELL") else -1.0
+        return any(float(((bu.get("families") or {}).get(f) or {}).get("score") or 0.0) * sg >= 0.2
+                   for f in ("liquidity", "options"))  # fmt: skip
+
+    @staticmethod
+    def _stop(ext: float, up: bool, prevs: Sequence[Mapping[str, Any]], aa: float) -> float:
+        """The stop (owner 2026-12-21 03:19): beyond the setup's extreme and the previous candle's low (high for a
+        SELL), plus STOP_BUFFER_ATR · ATR5."""
+        lows = [float(p["l"] if up else p["h"]) for p in prevs if p.get("l" if up else "h") is not None]
+        e = min([ext, *lows]) if up else max([ext, *lows])
+        return e - STOP_BUFFER_ATR * aa if up else e + STOP_BUFFER_ATR * aa
 
     def _target_for(self, entry: float, up: bool, opp: Sequence[float], aa: float) -> float | None:
         """The trade's target: the nearest valid opposing level; with none (owner 2026-12-20 23:48: never reject a
@@ -1830,7 +1863,7 @@ class SrBattle:
         cf = closed[-1]
         aa = range5(closed) or 5.0
         entry = float(cf["c"])
-        stop = lo_b - 0.1 * aa if up else hi_b + 0.1 * aa
+        stop = self._stop(lo_b if up else hi_b, up, closed[-2:-1], aa)
         opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                       and str(z.get("id")) != lid) if up else sorted(
             (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
@@ -1929,7 +1962,9 @@ class SrBattle:
         x = closed[i]
         o5, h5, l5, c5 = (float(x[k]) for k in ("o", "h", "l", "c"))
         aa = range5(closed[: i + 1]) or 5.0
-        chk = self._trap_check(closed, i, i, up, lo_b, hi_b, self.vol_slots, run=True)
+        chk = self._trap_check(
+            closed, i, i, up, lo_b, hi_b, self.vol_slots, run=True, confirm=self._bu_confirm(lid, up)
+        )
         signs = list(chk["trap_signs"])
         dz = chk.get("delta_z")
         if dz is not None and dz < EARLY_MIN_DELTA_Z and not any("aggressive flow" in z for z in signs):
@@ -1955,6 +1990,7 @@ class SrBattle:
         zone = max(hi_b, mid) if up else min(lo_b, mid)  # how far back a 1-minute dip may come: band … body middle
         mins = [b for b in bars if not b.get("forming") and (t := _ist(b.get("t"))) is not None and w0 <= t < w1]
         why: list[str] = []
+        prev_b: Mapping[str, Any] | None = None
         for b in mins:
             o, h, lo, c = (float(b[k]) for k in ("o", "h", "l", "c"))
             if (c < hi_b) if up else (c > lo_b):
@@ -1972,11 +2008,13 @@ class SrBattle:
                 and share >= CONF_MIN_DELTA_SHARE
                 and sgn * (c - c5) <= EARLY_MAX_CHASE_ATR * aa
             )
+            pb_, prev_b = prev_b, b
             if not (retr or dirn):
                 continue
             trig = "RETRACEMENT" if retr else "DIRECTIONAL"
             entry = c
-            stop = ((lo if retr else lo_b) - 0.1 * aa) if up else ((h if retr else hi_b) + 0.1 * aa)
+            stop = self._stop((lo if retr else lo_b) if up else (h if retr else hi_b), up,
+                              [] if pb_ is None else [pb_], aa)  # fmt: skip
             opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                           and str(z.get("id")) != lid) if up else sorted(
                 (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
@@ -2103,9 +2141,7 @@ class SrBattle:
             signs.append(f"no flow built over the {len(run)} candles (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
         if not fresh:
             signs.append("not a new extreme since the first attempt")
-        bu = (self.buildup.get(lid) or {}).get("families") or {}
-        confirm = any(float((bu.get(f) or {}).get("score") or 0.0) * (1 if (self.buildup.get(lid) or {}).get(
-            "direction") == ("BUY" if up else "SELL") else -1) >= 0.2 for f in ("liquidity", "options"))  # fmt: skip
+        confirm = self._bu_confirm(lid, up)
         if dz is not None and dz >= 2 * TRAP_MIN_DELTA_Z and rv is not None and rv >= 1.5 and building and confirm:
             tier = "STRONG"
         elif dz is not None and dz < 1.5 * TRAP_MIN_DELTA_Z:
@@ -2128,7 +2164,7 @@ class SrBattle:
         entry = lc
         cext = min(float(b["l"]) for b in run) if up else max(float(b["h"]) for b in run)
         cext = max(cext, lo_b - 0.5 * aa) if up else min(cext, hi_b + 0.5 * aa)
-        stop = cext - sgn * 0.1 * aa
+        stop = self._stop(cext, up, closed[-2:-1], aa)
         opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                       and str(z.get("id")) != lid) if up else sorted(
             (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
@@ -2235,7 +2271,7 @@ class SrBattle:
                     continue
                 aa = range5(closed) or 5.0
                 entry = lc
-                stop = lo - 0.1 * aa if buy else h + 0.1 * aa
+                stop = self._stop(lo if buy else h, buy, closed[-2:-1], aa)
                 opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                              and str(z.get("id")) != lid) if buy else sorted(
                     (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
@@ -2348,13 +2384,14 @@ class SrBattle:
             return {"family": fam, "status": f"WATCHING THE FAILED {'BREAKDOWN' if buy else 'BREAKOUT'} FOR A "
                     "REVERSAL", "why": [f"failed at {str(fail['t'])[11:16]}; needs a 5-minute close "
                                         f"{'above' if buy else 'below'} {hi_b if buy else lo_b:.1f}"]}  # fmt: skip
-        trap = self._trap_check(closed, ia, ic, buy, lo_b, hi_b, self.vol_slots, run=True)
+        trap = self._trap_check(closed, ia, ic, buy, lo_b, hi_b, self.vol_slots, run=True,
+                                confirm=self._bu_confirm(lid, buy))  # fmt: skip
         cf = closed[ic]
         aa = range5(closed[: ic + 1]) or 5.0
         ext = (min(float(b["l"]) for b in closed[i_att : ic + 1]) if buy
                else max(float(b["h"]) for b in closed[i_att : ic + 1]))  # fmt: skip
         entry = float(cf["c"])
-        stop = ext - 0.1 * aa if buy else ext + 0.1 * aa
+        stop = self._stop(ext, buy, closed[ic - 1 : ic], aa)
         opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
                       and str(z.get("id")) != lid) if buy else sorted(
             (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
