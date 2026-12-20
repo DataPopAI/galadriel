@@ -1,3 +1,4 @@
+import { fx } from "../components/Battle";
 import { useMemo, useState } from "react";
 import { DEPTH_STEPS, FullDepth, type DepthStep } from "./FullDepth";
 import type { Eod, ObRow } from "./useEod";
@@ -322,7 +323,7 @@ export function OrderbookLadder({
       `resting ${fmtL(rest, 1)} lots in ${fmtL(r.orders)} orders`,
       `added ${fmtL(r.added, 1)} · ${side === "BID" ? "sold" : "bought"} ${fmtL(r.executed, 1)} · pulled ≈${fmtL(pull, 1)} lots (${fmtL(r.pulled_est)} orders, estimated) over ${fmtL(ob.row_window_sec)} s`,
       r.iceberg_score !== null
-        ? `probable iceberg score ${r.iceberg_score.toFixed(2)}`
+        ? `probable iceberg score ${fx(r.iceberg_score, 2)}`
         : "",
       r.absorbed
         ? "absorption: executed ≥ ABSORB_MULT× its mean, held, replenished"

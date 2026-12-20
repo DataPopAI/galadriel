@@ -1,3 +1,4 @@
+import { fx } from "./Battle";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 // Owner 2026-12-14 02:28 / 03:25: under the futures chart, in a window of the same size, the options the trading
@@ -557,8 +558,8 @@ function Chart({
             zIndex: 1,
           }}
         >
-          {hhmm(hc.t)} O {hc.o.toFixed(2)} H {hc.h.toFixed(2)} L{" "}
-          {hc.l.toFixed(2)} C {hc.c.toFixed(2)}
+          {hhmm(hc.t)} O {fx(hc.o, 2)} H {fx(hc.h, 2)} L {fx(hc.l, 2)} C{" "}
+          {fx(hc.c, 2)}
           {hc.v !== null ? ` V ${String(hc.v)}` : ""}
         </div>
       ) : null}
@@ -660,9 +661,9 @@ function Chart({
                             `tsl${String(mi)}`,
                             xm,
                             m.stop,
-                            `Trailing SL ${k}${mi > 0 ? ` (${String(mi + 1)})` : ""} ${m.estimated ? "≈" : ""}${m.stop.toFixed(1)}`,
+                            `Trailing SL ${k}${mi > 0 ? ` (${String(mi + 1)})` : ""} ${m.estimated ? "≈" : ""}${fx(m.stop, 1)}`,
                             "#d97706",
-                            `Trade ${k}: stop moved at ${hhmm(m.ts)}${typeof m.stop_fut === "number" ? ` to futures ${m.stop_fut.toFixed(1)}` : ""} · premium ${m.estimated ? "≈ " : ""}${rupee(m.stop)}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
+                            `Trade ${k}: stop moved at ${hhmm(m.ts)}${typeof m.stop_fut === "number" ? ` to futures ${fx(m.stop_fut, 1)}` : ""} · premium ${m.estimated ? "≈ " : ""}${rupee(m.stop)}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
                           ),
                         );
                       });
@@ -683,9 +684,9 @@ function Chart({
                             "sl0",
                             x0,
                             t.stop,
-                            `SL ${k} ${t.stop.toFixed(1)}`,
+                            `SL ${k} ${fx(t.stop, 1)}`,
                             "#991b1b",
-                            `Trade ${k}: stop loss ${rupee(t.stop)} at entry${typeof t.stop_fut === "number" ? ` (futures ${t.stop_fut.toFixed(1)})` : ""}`,
+                            `Trade ${k}: stop loss ${rupee(t.stop)} at entry${typeof t.stop_fut === "number" ? ` (futures ${fx(t.stop_fut, 1)})` : ""}`,
                           )}
                           {tags}
                         </>
@@ -707,7 +708,7 @@ function Chart({
                       "b",
                       xe,
                       t.entry,
-                      `Entry ${k} ${t.entry.toFixed(1)}`,
+                      `Entry ${k} ${fx(t.entry, 1)}`,
                       true,
                       `Trade ${k}: BUY ${rupee(t.entry)} at ${hhmm(t.entry_ts)} (ask) · ${t.strategy ?? ""}`,
                     )
@@ -719,7 +720,7 @@ function Chart({
                         `s${String(ei)}`,
                         xx,
                         e.p,
-                        `Exit ${k} ${e.p.toFixed(1)}`,
+                        `Exit ${k} ${fx(e.p, 1)}`,
                         false,
                         `Trade ${k}: SELL ${rupee(e.p)} at ${hhmm(e.ts)} (bid)`,
                       )

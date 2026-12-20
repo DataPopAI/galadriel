@@ -1,6 +1,6 @@
 import { srHoverText } from "../components/SrCommentary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BattleSignalCard, type BattleSignal } from "../components/Battle";
+import { BattleSignalCard, fx, type BattleSignal } from "../components/Battle";
 import type { Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
@@ -282,7 +282,7 @@ function SignalCard({
         {s.exit_ts ? ` · exit ${s.exit_ts.slice(11, 19)} IST` : ""}
         {s.symbol ? ` · ${s.symbol}` : ""}
         {s.name ? ` · ${s.name}` : s.strategy ? ` · ${s.strategy}` : ""}
-        {s.fut ? ` · futures ${s.fut.toFixed(1)}` : ""}
+        {s.fut ? ` · futures ${fx(s.fut, 1)}` : ""}
       </div>
       <table>
         <tbody>
@@ -290,14 +290,14 @@ function SignalCard({
             <td>Stop / target premium</td>
             <td>
               {rupees(s.stop_premium)} / {rupees(s.target_premium)}
-              {s.reward_risk ? ` · R/R ${s.reward_risk.toFixed(2)}` : ""}
+              {s.reward_risk ? ` · R/R ${fx(s.reward_risk, 2)}` : ""}
             </td>
           </tr>
           {s.invalidation ? (
             <tr>
               <td>Wrong if futures</td>
               <td>
-                {buy ? "fall below" : "rise above"} {s.invalidation.toFixed(1)}
+                {buy ? "fall below" : "rise above"} {fx(s.invalidation, 1)}
               </td>
             </tr>
           ) : null}
@@ -305,7 +305,7 @@ function SignalCard({
             <tr>
               <td>SL {n > 0 ? String(n) : ""}</td>
               <td>
-                futures {s.invalidation.toFixed(1)} · premium{" "}
+                futures {fx(s.invalidation, 1)} · premium{" "}
                 {rupees(s.stop_premium)} (at entry)
               </td>
             </tr>
@@ -317,7 +317,7 @@ function SignalCard({
                 ? s.stop_moves
                     .map(
                       (m, k) =>
-                        `${k > 0 ? `move ${String(k + 1)}: ` : ""}${(m.ts ?? "").slice(11, 19)} → futures ${m.stop_fut === null || m.stop_fut === undefined ? "—" : m.stop_fut.toFixed(1)}${m.stop_premium === null || m.stop_premium === undefined ? "" : ` (${m.estimated ? "≈" : ""}${rupees(m.stop_premium)})`}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
+                        `${k > 0 ? `move ${String(k + 1)}: ` : ""}${(m.ts ?? "").slice(11, 19)} → futures ${m.stop_fut === null || m.stop_fut === undefined ? "—" : fx(m.stop_fut, 1)}${m.stop_premium === null || m.stop_premium === undefined ? "" : ` (${m.estimated ? "≈" : ""}${rupees(m.stop_premium)})`}${m.reason ? ` · ${m.reason.toLowerCase()}` : ""}`,
                     )
                     .join(" · ")
                 : "not moved"}
@@ -377,9 +377,9 @@ function SignalCard({
             <tr>
               <td>Objectives (futures)</td>
               <td>
-                T1 {s.t1_fut.toFixed(1)}
+                T1 {fx(s.t1_fut, 1)}
                 {s.t2_fut
-                  ? ` · T2 ${s.t2_fut.toFixed(1)} (no ceiling while the trend continues)`
+                  ? ` · T2 ${fx(s.t2_fut, 1)} (no ceiling while the trend continues)`
                   : ""}
               </td>
             </tr>
@@ -394,7 +394,7 @@ function SignalCard({
                       `${(a.timestamp ?? "").slice(11, 16)} ${a.action === "PARTIAL_EXIT" ? "part" : "exit"} ${String(a.filled_lots ?? "")} lot(s) at ${rupees(a.fill_price)}: ${a.triggered_exit_rule ?? ""}` +
                       (a.continuation_score !== undefined &&
                       a.continuation_score !== null
-                        ? ` (continuation ${a.continuation_score > 0 ? "+" : ""}${a.continuation_score.toFixed(0)} ${a.band ?? ""}; structure ${a.price_action ?? "—"}, flow ${a.orderflow ?? "—"}, delta ${a.delta ?? "—"})`
+                        ? ` (continuation ${a.continuation_score > 0 ? "+" : ""}${fx(a.continuation_score, 0)} ${a.band ?? ""}; structure ${a.price_action ?? "—"}, flow ${a.orderflow ?? "—"}, delta ${a.delta ?? "—"})`
                         : ""),
                   )
                   .join(" · ")}
@@ -460,7 +460,7 @@ function SignalCard({
         <div className="why">
           {s.confirmation ? <>Confirmed: {s.confirmation}. </> : null}
           {s.room_pts !== undefined && s.room_pts !== null
-            ? `Room: ${s.room_pts.toFixed(0)} pts to ${s.next_level ? `${s.next_level.price.toFixed(0)} (${s.next_level.sources.slice(0, 2).join(" + ")})` : "the next level"}.`
+            ? `Room: ${fx(s.room_pts, 0)} pts to ${s.next_level ? `${fx(s.next_level.price, 0)} (${s.next_level.sources.slice(0, 2).join(" + ")})` : "the next level"}.`
             : s.kind === "SIGNAL"
               ? "Room: no key level against it within a day's range."
               : ""}
@@ -1144,7 +1144,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
               textAnchor="end"
               className="drw-label"
             >
-              {d.a.p.toFixed(1)}
+              {fx(d.a.p, 1)}
             </text>
           </>
         );
@@ -1375,10 +1375,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           {hb ? (
             <span>
               {" "}
-              {hm(hb.min)} O <i>{hb.o.toFixed(1)}</i> H <i>{hb.h.toFixed(1)}</i>{" "}
-              L <i>{hb.l.toFixed(1)}</i> C{" "}
-              <i className={hb.c >= hb.o ? "up" : "down"}>{hb.c.toFixed(1)}</i>{" "}
-              Vol <i>{hb.v === null ? "—" : hb.v.toLocaleString("en-IN")}</i> Δ{" "}
+              {hm(hb.min)} O <i>{fx(hb.o, 1)}</i> H <i>{fx(hb.h, 1)}</i> L{" "}
+              <i>{fx(hb.l, 1)}</i> C{" "}
+              <i className={hb.c >= hb.o ? "up" : "down"}>{fx(hb.c, 1)}</i> Vol{" "}
+              <i>{hb.v === null ? "—" : hb.v.toLocaleString("en-IN")}</i> Δ{" "}
               <i className={(hb.delta ?? 0) < 0 ? "down" : "up"}>
                 {hb.delta === null
                   ? "—"
@@ -1490,7 +1490,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                     height={Math.max(2, y(z.low) - y(z.high))}
                   />
                   <text x={plotW - 4} y={y(z.high) - 2} textAnchor="end">
-                    fast {z.low.toFixed(0)}–{z.high.toFixed(0)} · low volume (
+                    fast {fx(z.low, 0)}–{fx(z.high, 0)} · low volume (
                     {z.sources.join(", ")})
                   </text>
                 </g>
@@ -1584,7 +1584,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 const rm =
                   sg.r_multiple === null || sg.r_multiple === undefined
                     ? ""
-                    : ` ${sg.r_multiple >= 0 ? "+" : ""}${sg.r_multiple.toFixed(2)}R`;
+                    : ` ${sg.r_multiple >= 0 ? "+" : ""}${fx(sg.r_multiple, 2)}R`;
                 return (
                   <g
                     key={`bs${sg.id}`}
@@ -1645,14 +1645,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                           x={xc + 8}
                           y={y(sg.entry) - 3}
                         >
-                          {`E ${sg.entry.toFixed(1)}`}
+                          {`E ${fx(sg.entry, 1)}`}
                         </text>
                         <text
                           className="sig-lbl sl"
                           x={xc + 8}
                           y={y(sg.invalidation) + 11}
                         >
-                          {`SL ${sg.invalidation.toFixed(1)}`}
+                          {`SL ${fx(sg.invalidation, 1)}`}
                         </text>
                       </>
                     ) : null}
@@ -1693,10 +1693,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         textAnchor="middle"
                       >
                         ✕
-                        <title>{`Exit ${sg.exit.t?.slice(11, 16) ?? ""} at ${sg.exit.price.toFixed(1)} · ${res}${rm}`}</title>
+                        <title>{`Exit ${sg.exit.t?.slice(11, 16) ?? ""} at ${fx(sg.exit.price, 1)} · ${res}${rm}`}</title>
                       </text>
                     ) : null}
-                    <title>{`${buy ? "BUY" : "SELL"} · ${sg.family.replaceAll("_", " ").toLowerCase()} · ${sg.t.slice(0, 16).replace("T", " ")} · entry ${sg.entry.toFixed(1)} · stop ${sg.invalidation.toFixed(1)} · target ${sg.target === null ? "—" : sg.target.toFixed(1)} · ${sg.state.replaceAll("_", " ").toLowerCase()}${res ? ` (${res}${rm})` : ""} — display only`}</title>
+                    <title>{`${buy ? "BUY" : "SELL"} · ${sg.family.replaceAll("_", " ").toLowerCase()} · ${sg.t.slice(0, 16).replace("T", " ")} · entry ${fx(sg.entry, 1)} · stop ${fx(sg.invalidation, 1)} · target ${sg.target === null ? "—" : fx(sg.target, 1)} · ${sg.state.replaceAll("_", " ").toLowerCase()}${res ? ` (${res}${rm})` : ""} — display only`}</title>
                   </g>
                 );
               })}
@@ -1844,14 +1844,14 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                             textAnchor="end"
                             className="er-label"
                           >
-                            {label} {v.toFixed(0)}
+                            {label} {fx(v, 0)}
                           </text>
                         </g>
                       );
                     const lv = er.live;
                     return (
                       <g key={`er${er.day ?? ""}`} className="er">
-                        <title>{`Expected range ${er.day ?? ""}: open ${er.open.toFixed(0)}, σ ${er.sigma_pts.toFixed(0)} pts (${er.source === "vix" ? `India VIX at the open${er.vix_open ? ` ${er.vix_open.toFixed(2)}` : ""}` : "previous close ATM IV"}); typical day range ${er.range_pts.p50.toFixed(0)} pts (p80 ${er.range_pts.p80.toFixed(0)})${er.actual ? `; actual ${er.actual.low.toFixed(0)}–${er.actual.high.toFixed(0)}` : ""}`}</title>
+                        <title>{`Expected range ${er.day ?? ""}: open ${fx(er.open, 0)}, σ ${fx(er.sigma_pts, 0)} pts (${er.source === "vix" ? `India VIX at the open${er.vix_open ? ` ${fx(er.vix_open, 2)}` : ""}` : "previous close ATM IV"}); typical day range ${fx(er.range_pts.p50, 0)} pts (p80 ${fx(er.range_pts.p80, 0)})${er.actual ? `; actual ${fx(er.actual.low, 0)}–${fx(er.actual.high, 0)}` : ""}`}</title>
                         {band(er.up.p50, "up p50", "EH50")}
                         {band(er.up.p80, "up p80", "EH80")}
                         {band(er.up.p90, "up p90", "EH90")}
@@ -1942,7 +1942,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                             buy
                               ? y(be.l) + 8 + 18 * sl.e
                               : y(be.h) - 24 - 18 * sl.e,
-                            `Entry${nTxt} · ${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${sg.entry_premium.toFixed(2)}` : ""}`,
+                            `Entry${nTxt} · ${sg.sim ? "SIM " : ""}BUY ${sg.side}${sg.entry_premium !== undefined && sg.entry_premium !== null ? ` ₹${fx(sg.entry_premium, 2)}` : ""}`,
                             buy ? "buy ce" : "buy pe",
                             buy ? y(be.l) + 1 : y(be.h) - 1,
                           )
@@ -1954,7 +1954,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                             buy
                               ? y(bx.h) - 24 - 18 * sl.x
                               : y(bx.l) + 8 + 18 * sl.x,
-                            `Exit${nTxt} · ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${sg.exit_premium.toFixed(2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
+                            `Exit${nTxt} · ${sg.side}${sg.exit_premium !== undefined && sg.exit_premium !== null ? ` ₹${fx(sg.exit_premium, 2)}` : ""}${pnl === null ? "" : ` · ${pnl >= 0 ? "+" : "−"}₹${Math.abs(Math.round(pnl)).toLocaleString("en-IN")}`}`,
                             `exit ${pnl !== null && pnl >= 0 ? "win" : "loss"}`,
                             buy ? y(bx.h) - 1 : y(bx.l) + 1,
                           )
@@ -2068,7 +2068,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                           `tsl${String(k)}${sg.ts}`,
                           im,
                           m.stop_fut,
-                          `Trailing SL${nTxt}${k > 0 ? ` (${String(k + 1)})` : ""} ${m.stop_fut.toFixed(0)}`,
+                          `Trailing SL${nTxt}${k > 0 ? ` (${String(k + 1)})` : ""} ${fx(m.stop_fut, 0)}`,
                           "trail",
                         );
                         if (t) stops.push(t);
@@ -2087,7 +2087,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         `sl0${sg.ts}`,
                         ie,
                         sg.invalidation,
-                        `SL${nTxt} ${sg.invalidation.toFixed(0)}`,
+                        `SL${nTxt} ${fx(sg.invalidation, 0)}`,
                         "sl",
                       );
                       if (t0) stops.push(t0);

@@ -1,3 +1,9 @@
+/** A number to fixed decimals, or "—" when it is missing (a null field must never break the dashboard). */
+export function fx(v: number | null | undefined, d: number): string {
+  return v === null || v === undefined || !Number.isFinite(v)
+    ? "—"
+    : v.toFixed(d);
+}
 import type { LevelRow, Touches } from "./LevelTouch";
 
 /** The S/R battle engine's output (engine/ind/sr_battle.py, owner 2026-12-17 23:46). Display only: a signal here is
@@ -133,26 +139,27 @@ export interface SignalOption {
   readonly est_at_target: number | null;
 }
 const optLine = (o: SignalOption): string =>
-  `BUY ${o.strike.toFixed(0)} ${o.type} at ${o.buy_at.toFixed(2)} (ask, Δ ${o.delta.toFixed(2)}` +
-  `${o.spread_pct === null ? "" : `, spread ${o.spread_pct.toFixed(2)}%`})` +
+  `BUY ${fx(o.strike, 0)} ${o.type} at ${fx(o.buy_at, 2)} (ask, Δ ${fx(o.delta, 2)}` +
+  `${o.spread_pct === null ? "" : `, spread ${fx(o.spread_pct, 2)}%`})` +
   (o.cost_per_lot === null
     ? ""
-    : ` · ₹${o.cost_per_lot.toFixed(0)} per lot of ${String(o.lot)}`) +
-  ` · est. ${o.est_at_target === null ? "—" : o.est_at_target.toFixed(2)} at target, ` +
-  `${o.est_at_stop === null ? "—" : o.est_at_stop.toFixed(2)} at stop`;
+    : ` · ₹${fx(o.cost_per_lot, 0)} per lot of ${String(o.lot)}`) +
+  ` · est. ${o.est_at_target === null ? "—" : fx(o.est_at_target, 2)} at target, ` +
+  `${o.est_at_stop === null ? "—" : fx(o.est_at_stop, 2)} at stop`;
 export interface BattleSignal {
   readonly id: string;
   readonly family: string;
   readonly direction: "BUY" | "SELL";
   readonly level_id: string;
-  readonly level: number;
+  /** null on signals read back from earlier sessions (galadriel.sr_battle_signals) */
+  readonly level: number | null;
   readonly t: string;
   readonly entry: number;
   readonly invalidation: number;
   readonly target: number | null;
   readonly rr: number | null;
   readonly score: number;
-  readonly D: number;
+  readonly D: number | null;
   readonly state: string;
   readonly result?: string;
   readonly option?: SignalOption | null;
@@ -180,7 +187,7 @@ export interface BattleSignal {
     price: number;
     open_gain_pts: number;
   } | null;
-  readonly confidence: string;
+  readonly confidence?: string | null;
   readonly history: readonly { t: string; state: string; why: string }[];
 }
 export interface FavRow2 {
@@ -338,7 +345,7 @@ export function BattleLevelsCard({
     <div className="card lt-card">
       <b>
         Support / resistance battlefield (5-minute) · verdict threshold D ≥{" "}
-        {b ? b.threshold.toFixed(0) : "—"}
+        {b ? fx(b.threshold, 0) : "—"}
       </b>
       <div className="muted lt-grade">{gradeLine(b?.grading)}</div>
       <div className="lt-scroll lt-wide">
@@ -379,10 +386,10 @@ export function BattleLevelsCard({
                   <tr
                     key={r.id}
                     className={`${r.current ? "cur" : ""} ${r.flipped ? "flip" : r.role === "SUPPORT" ? "sup" : "res"}`}
-                    title={`${r.id} · ${r.low.toFixed(1)}–${r.high.toFixed(1)} · quality ${n0(r.quality?.score)}${d.shift ? ` · ${d.shift}` : ""}`}
+                    title={`${r.id} · ${fx(r.low, 1)}–${fx(r.high, 1)} · quality ${n0(r.quality?.score)}${d.shift ? ` · ${d.shift}` : ""}`}
                   >
                     <td>
-                      {o?.label ?? ""} {r.price.toFixed(0)}
+                      {o?.label ?? ""} {fx(r.price, 0)}
                     </td>
                     <td>
                       {r.role === "SUPPORT" ? "S" : "R"}
@@ -405,7 +412,7 @@ export function BattleLevelsCard({
                       {r.live
                         ? `live: ${sideWord(r.live.verdict)} ${r.live.D > 0 ? "+" : ""}${n0(r.live.D)}`
                         : r.last_touch
-                          ? `${sideWord(r.last_touch.verdict)} ${r.last_touch.t.slice(11, 16)}${r.last_touch.near_gap === null || r.last_touch.near_gap === undefined ? "" : ` · NEAR (${r.last_touch.near_gap.toFixed(1)} pts short)`}`
+                          ? `${sideWord(r.last_touch.verdict)} ${r.last_touch.t.slice(11, 16)}${r.last_touch.near_gap === null || r.last_touch.near_gap === undefined ? "" : ` · NEAR (${fx(r.last_touch.near_gap, 1)} pts short)`}`
                           : "—"}
                     </td>
                     <td
@@ -502,7 +509,7 @@ export function BattleFavourableCard({
                 <b>Signal contract:</b> {optLine(f.held)}
                 {f.held.bid_now === null
                   ? ""
-                  : ` · bid now ${f.held.bid_now.toFixed(2)} (${f.held.premium_change !== null && f.held.premium_change >= 0 ? "+" : ""}${f.held.premium_change?.toFixed(2) ?? "—"})`}
+                  : ` · bid now ${fx(f.held.bid_now, 2)} (${f.held.premium_change !== null && f.held.premium_change >= 0 ? "+" : ""}${f.held.premium_change?.toFixed(2) ?? "—"})`}
               </div>
             ) : null}
             <table className="lt-table">
@@ -531,20 +538,17 @@ export function BattleFavourableCard({
                     title={`${r.symbol ?? ""} · ${r.reason}`}
                   >
                     <td className={r.type === "CE" ? "up" : "down"}>
-                      {r.strike.toFixed(0)} {r.type}
+                      {fx(r.strike, 0)} {r.type}
                     </td>
-                    <td>{r.ltp === null ? "—" : r.ltp.toFixed(2)}</td>
+                    <td>{r.ltp === null ? "—" : fx(r.ltp, 2)}</td>
                     <td>
-                      {r.bid.toFixed(2)} / {r.ask.toFixed(2)} (
-                      {r.spread_pct === null
-                        ? "—"
-                        : `${r.spread_pct.toFixed(2)}%`}
-                      )
+                      {fx(r.bid, 2)} / {fx(r.ask, 2)} (
+                      {r.spread_pct === null ? "—" : `${fx(r.spread_pct, 2)}%`})
                     </td>
-                    <td>{r.delta === null ? "—" : r.delta.toFixed(2)}</td>
-                    <td>{r.gamma === null ? "—" : r.gamma.toFixed(4)}</td>
-                    <td>{r.theta === null ? "—" : r.theta.toFixed(1)}</td>
-                    <td>{r.vega === null ? "—" : r.vega.toFixed(1)}</td>
+                    <td>{r.delta === null ? "—" : fx(r.delta, 2)}</td>
+                    <td>{r.gamma === null ? "—" : fx(r.gamma, 4)}</td>
+                    <td>{r.theta === null ? "—" : fx(r.theta, 1)}</td>
+                    <td>{r.vega === null ? "—" : fx(r.vega, 1)}</td>
                     <td>
                       {r.iv === null
                         ? "—"
@@ -586,9 +590,9 @@ export function BattleSection({
         <b className={sideCls(bt.verdict.side)}>
           Touch verdict: {sideWord(bt.verdict.side)}
         </b>{" "}
-        · buyer {bt.buyer.toFixed(0)} / seller {bt.seller.toFixed(0)} · D{" "}
+        · buyer {fx(bt.buyer, 0)} / seller {fx(bt.seller, 0)} · D{" "}
         {bt.D > 0 ? "+" : ""}
-        {bt.D.toFixed(0)}
+        {fx(bt.D, 0)}
         {bt.verdict.side === "INCONCLUSIVE" && bt.verdict.lean
           ? ` (leans ${sideWord(bt.verdict.lean)})`
           : ""}
@@ -619,8 +623,8 @@ export function BattleSection({
               <td>{names[k] ?? k}</td>
               <td className={g.e > 0 ? "up" : g.e < 0 ? "down" : ""}>
                 {g.e > 0 ? "+" : ""}
-                {g.e.toFixed(2)}
-                {g.r < 1 ? ` (reliability ${g.r.toFixed(2)})` : ""}
+                {fx(g.e, 2)}
+                {g.r < 1 ? ` (reliability ${fx(g.r, 2)})` : ""}
                 {typeof g.detail["result"] === "string" &&
                 g.detail["result"] !== "NONE"
                   ? ` · ${words(g.detail["result"])}`
@@ -629,8 +633,8 @@ export function BattleSection({
                   ? ` · ${words(g.detail["reading"])}`
                   : ""}
               </td>
-              <td>{g.buyer.toFixed(1)}</td>
-              <td>{g.seller.toFixed(1)}</td>
+              <td>{fx(g.buyer, 1)}</td>
+              <td>{fx(g.seller, 1)}</td>
             </tr>
           ))}
         </tbody>
@@ -658,10 +662,10 @@ export function BattleSection({
           </b>
           {dec.family ? ` · ${familyName(dec.family)}` : ""}
           {dec.setup_score !== undefined
-            ? ` · setup score ${dec.setup_score.toFixed(0)}`
+            ? ` · setup score ${fx(dec.setup_score, 0)}`
             : ""}
           {dec.entry !== undefined
-            ? ` · entry ${dec.entry.toFixed(1)} · invalidation ${n0(dec.invalidation)} · target ${n0(dec.target)} · R:R ${dec.rr === null || dec.rr === undefined ? "—" : dec.rr.toFixed(2)}`
+            ? ` · entry ${fx(dec.entry, 1)} · invalidation ${n0(dec.invalidation)} · target ${n0(dec.target)} · R:R ${dec.rr === null || dec.rr === undefined ? "—" : fx(dec.rr, 2)}`
             : ""}
           {dec.gates.length > 0 ? (
             <ul className="gates">
@@ -714,28 +718,26 @@ export function BattleSignalCard({
         {buy ? "▲ BUY" : "▼ SELL"} · {familyName(s.family)}
       </b>
       <div className="muted">
-        {s.t.slice(11, 16)} IST 5-minute close · level {s.level.toFixed(0)} ·
-        setup score {s.score.toFixed(0)} ({s.confidence.toLowerCase()}) · D{" "}
-        {s.D > 0 ? "+" : ""}
-        {s.D.toFixed(0)}
+        {s.t.slice(11, 16)} IST 5-minute close · level {fx(s.level, 0)} · setup
+        score {fx(s.score, 0)} ({(s.confidence ?? "").toLowerCase()}) · D{" "}
+        {(s.D ?? 0) > 0 ? "+" : ""}
+        {fx(s.D, 0)}
       </div>
       <table>
         <tbody>
           <tr>
             <td>Entry reference</td>
-            <td>
-              {s.entry.toFixed(1)} (futures, the signal candle&apos;s close)
-            </td>
+            <td>{fx(s.entry, 1)} (futures, the signal candle&apos;s close)</td>
           </tr>
           <tr>
             <td>Invalidation</td>
-            <td>{s.invalidation.toFixed(1)} (a 5-minute close beyond it)</td>
+            <td>{fx(s.invalidation, 1)} (a 5-minute close beyond it)</td>
           </tr>
           <tr>
             <td>Target</td>
             <td>
-              {s.target === null ? "—" : s.target.toFixed(1)} (the next opposing
-              level) · R:R {s.rr === null ? "—" : s.rr.toFixed(2)}
+              {s.target === null ? "—" : fx(s.target, 1)} (the next opposing
+              level) · R:R {s.rr === null ? "—" : fx(s.rr, 2)}
             </td>
           </tr>
           <tr>
@@ -757,8 +759,8 @@ export function BattleSignalCard({
             <tr className="sr-warn">
               <td>⚠ 1-minute strike</td>
               <td>
-                {s.warning_1m.t.slice(11, 16)} at{" "}
-                {s.warning_1m.price.toFixed(1)}: {s.warning_1m.why}
+                {s.warning_1m.t.slice(11, 16)} at {fx(s.warning_1m.price, 1)}:{" "}
+                {s.warning_1m.why}
               </td>
             </tr>
           ) : null}
@@ -767,7 +769,7 @@ export function BattleSignalCard({
               <td>⚠ Pressure building</td>
               <td>
                 {s.warning_pressure.t.slice(11, 16)} at{" "}
-                {s.warning_pressure.price.toFixed(1)}: {s.warning_pressure.why}
+                {fx(s.warning_pressure.price, 1)}: {s.warning_pressure.why}
               </td>
             </tr>
           ) : null}
@@ -793,9 +795,9 @@ export function BattleSignalCard({
             <tr className="sr-warn">
               <td>⚠ {s.warning.action}</td>
               <td>
-                {s.warning.t.slice(11, 16)} at {s.warning.price.toFixed(1)}{" "}
-                (open {s.warning.open_gain_pts >= 0 ? "+" : ""}
-                {s.warning.open_gain_pts.toFixed(1)} pts):{" "}
+                {s.warning.t.slice(11, 16)} at {fx(s.warning.price, 1)} (open{" "}
+                {s.warning.open_gain_pts >= 0 ? "+" : ""}
+                {fx(s.warning.open_gain_pts, 1)} pts):{" "}
                 {s.warning.why.join("; ")}
               </td>
             </tr>

@@ -129,7 +129,7 @@ GROUP_NAMES = {"price_action": "Price action & rejection", "delta_cvd": "Delta &
                "options": "Options positioning", "context": "Market context"}  # fmt: skip
 DOM_DECAY = 0.75
 RHO_ASSUMED = 0.7
-RR_MIN = 1.5
+RR_MIN = 1.1  # owner 2026-12-21 00:08: reward-to-risk ≥ 1.1 for every signal / paper trade (was 1.5)
 COST_MULT = 2.0
 # owner 2026-12-18 11:32: a signal is tracked until the target, the stop, an exit warning, or the 15:15 IST close of
 # the day's tracking — no longer a fixed 6 candles (30 minutes)
@@ -157,7 +157,11 @@ DELTA_BAND = (0.45, 0.65)
 BREAKOUT_ONLY = False  # owner 2026-12-20 23:48: rejection setups A / B signal again (gate 11: held rejection)
 REJ_MIN_WICK = 0.4  # the touching candle's wick into the band, share of its range
 TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
-TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles (scale-only delta z)
+# aggressive flow with the break: z of the SUMMED delta of n candles = Σdelta / (σ·√n), σ = the robust delta scale
+# of the 24 candles before (owner 2026-12-21 00:08 asked whether it was mathematically right: the sum of n candles has a
+# spread √n times one candle's, so the old Σdelta / σ overstated z by √n). 0.35 on the corrected z is the same bar the
+# old 0.5 set for the usual two candles (0.5 / √2 ≈ 0.35), so nothing is loosened or tightened for two candles
+TRAP_MIN_DELTA_Z = 0.35
 TRAP_MIN_REL_VOLUME = 1.0  # fallback (no history): participation at least the recent median on the breakout candles
 # owner 2026-12-18 08:48: time-of-day relative volume — the breakout and confirmation candles' volume over the mean
 # volume of the same 5-minute slots in the stored sessions (the intraday median under-reads breaks after the open and
@@ -1014,8 +1018,9 @@ class SrBattle:
         disp = max(((float(x["c"]) - hi_b) if up else (lo_b - float(x["c"]))) for x in (a, cf)) / aa
         prior = [float(x["delta"]) for x in closed[max(0, ia - 24) : ia] if x.get("delta_known")]
         scale = 1.4826 * statistics.median([abs(x) for x in prior]) if len(prior) >= 3 else None
-        dsum = sum(float(x["delta"]) for x in (a, cf) if x.get("delta_known"))
-        dz = None if not scale else sgn * dsum / scale
+        kn = [x for x in (a, cf) if x.get("delta_known")]
+        dsum = sum(float(x["delta"]) for x in kn)
+        dz = None if not scale or not kn else sgn * dsum / (scale * math.sqrt(len(kn)))
         vols = [float(x.get("v") or 0) for x in closed[max(0, ia - 12) : ia]]
         rv = None if len(vols) < 3 or statistics.median(vols) <= 0 else (
             (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
@@ -1202,11 +1207,15 @@ class SrBattle:
         held_wait = False
         rej = fam in ("A_SUPPORT_REJECTION_BUY", "B_RESISTANCE_REJECTION_SELL")
         if rej:  # a rejection is not a break: its own anti-trap test (owner 2026-12-20 23:48)
-            nxt0 = next((b for b in closed if int(b["start"]) == int(rec["start"]) + 5), None)
             traps_d = [z for z in self.traps_seen.get(int(rec["start"]), [])
                        if z.get("side") == ("TRAPPED_BUYERS" if side > 0 else "TRAPPED_SELLERS")]  # fmt: skip
-            signs = self._rejection_check(closed, rec, nxt0, side, lo_b, hi_b)
+            rj = self._rejection_check(closed, rec, side, lo_b, hi_b)
+            signs = list(rj["signs"])
             signs += ["order book: liquidity sweep trapped the defenders on the touch" for _ in traps_d[:1]]
+            if rj["held"] and not signs:
+                cleared = {"conf_start": rj["conf_start"], "candles_after_touch": rj["candles_after_touch"]}
+            elif rj["waiting"] and not traps_d:
+                held_wait, signs = True, []
         elif brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps:
             held = self._held_retest(closed, str(rec["t"]), side > 0, lo_b, hi_b)
             if held is not None and held["clean"]:
@@ -1215,7 +1224,10 @@ class SrBattle:
             elif held is not None and held.get("waiting"):
                 held_wait = True
         gate(11, "Rejection held, no trap" if rej else "Breakout confirmed, no trap", not signs, (
-            "held rejection: wick, delta and volume with the defender" if rej else
+            (f"held rejection, confirmed {cleared.get('candles_after_touch')} candle(s) after the touch: wick, delta "
+             "and volume with the defender" if cleared is not None
+             else "rejection: watching the candles after the touch")
+            if rej else
             "trap flag cleared by a held retest: " + ", ".join(
             f"{k} {cleared.get(k)}" for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share",
                                               "candles_after_retest"))
@@ -1501,38 +1513,72 @@ class SrBattle:
             return round(proj, 1)
         return round(entry + sg * 2.0 * aa, 1)
 
-    def _rejection_check(  # noqa: PLR0917
-        self, closed: Sequence[Mapping[str, Any]], rec: Mapping[str, Any], nxt: Mapping[str, Any] | None, side: int,
-        lo_b: float, hi_b: float,
-    ) -> list[str]:  # fmt: skip
-        """Signs that a rejection at the level is NOT held (empty = held). The breakout's own limits, not loosened:
-        wick into the band ≥ REJ_MIN_WICK of the touch candle's range; summed delta z (touch + confirmation) ≥
-        TRAP_MIN_DELTA_Z the defender's way against the robust scale of the 24 candles before; RVol ≥ TRAP_MIN_RVOL."""
+    def _rejection_check(
+        self, closed: Sequence[Mapping[str, Any]], rec: Mapping[str, Any], side: int, lo_b: float, hi_b: float,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Is the rejection at the level held — judged on EVERY candle after the touch, not one (owner 2026-12-21
+        00:08: "the analysis should be dynamic, just like markets are").
+
+        The touch candle must leave a wick into the band ≥ REJ_MIN_WICK of its range and close on the defended side.
+        Then each candle j of the next HELD_RETEST_WINDOW is tried in turn, while every candle so far has held (no close
+        through the band): the first j at which (a) j closes beyond the band the defender's way with delta ≥
+        CONF_MIN_DELTA_SHARE of its volume, (b) the summed delta of the touch … j, as z = Σdelta / (σ·√n), is ≥
+        TRAP_MIN_DELTA_Z the defender's way and (c) RVol ≥ TRAP_MIN_RVOL on one of them, confirms; the entry is j's
+        close. Returns {"held", "waiting", "conf_start", "candles_after_touch", "signs"}."""
         i = next((k for k, b in enumerate(closed) if int(b["start"]) == int(rec["start"])), None)
         if i is None:
-            return ["touch candle not found"]
+            return {"held": False, "waiting": False, "signs": ["touch candle not found"]}
         x = closed[i]
         o, h, lo, c = (float(x[k]) for k in ("o", "h", "l", "c"))
         rng = h - lo
         wick = 0.0 if rng <= 0 else ((min(o, c) - lo) if side > 0 else (h - max(o, c))) / rng
-        out: list[str] = []
+        base: list[str] = []
         if wick < REJ_MIN_WICK:
-            out.append(f"no rejection wick ({wick:.0%} of the touch candle, min {REJ_MIN_WICK:.0%})")
+            base.append(f"no rejection wick ({wick:.0%} of the touch candle, min {REJ_MIN_WICK:.0%})")
         if (side > 0 and c < lo_b) or (side < 0 and c > hi_b):
-            out.append("the touch candle closed through the band")
-        cands = [x, *([nxt] if nxt is not None else [])]
+            base.append("the touch candle closed through the band")
+        if base:
+            return {"held": False, "waiting": False, "signs": base}
         prior = [float(b["delta"]) for b in closed[max(0, i - 24) : i] if b.get("delta_known")]
         scale = 1.4826 * statistics.median([abs(d) for d in prior]) if len(prior) >= 3 else None
-        known = [b for b in cands if b.get("delta_known")]
-        dz = None if not scale or not known else side * sum(float(b["delta"]) for b in known) / scale
-        if dz is None:
-            out.append("delta unknown")
-        elif dz < TRAP_MIN_DELTA_Z:
-            out.append(f"no defending flow (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
-        rv = [r for r in (rvol_of((b,), self.vol_slots) for b in cands) if r is not None]
-        if rv and max(rv) < TRAP_MIN_RVOL:
-            out.append(f"low relative volume (RVol {max(rv):.2f}× usual for this time, min {TRAP_MIN_RVOL})")
-        return out
+        last: list[str] = []
+        for j in range(i + 1, min(i + 1 + HELD_RETEST_WINDOW, len(closed))):
+            cj = float(closed[j]["c"])
+            if (side > 0 and cj < lo_b) or (side < 0 and cj > hi_b):
+                return {"held": False, "waiting": False,
+                        "signs": [f"{str(closed[j]['t'])[11:16]} closed through the band", *last]}  # fmt: skip
+            run = closed[i : j + 1]
+            kn = [b for b in run if b.get("delta_known")]
+            dz = (
+                None
+                if not scale or not kn
+                else side * sum(float(b["delta"]) for b in kn) / (scale * math.sqrt(len(kn)))
+            )
+            rv = [r for r in (rvol_of((b,), self.vol_slots) for b in run) if r is not None]
+            v, d = float(closed[j].get("v") or 0), closed[j].get("delta")
+            share = None if d is None or not closed[j].get("delta_known") or v <= 0 else side * float(d) / v
+            beyond = cj > hi_b if side > 0 else cj < lo_b
+            signs = []
+            if not beyond:
+                signs.append(f"{str(closed[j]['t'])[11:16]} has not closed beyond the band")
+            elif share is None or share < CONF_MIN_DELTA_SHARE:
+                signs.append(
+                    f"{str(closed[j]['t'])[11:16]} delta "
+                    f"{'unknown' if share is None else f'{share:+.0%}'} (needs ≥ +{CONF_MIN_DELTA_SHARE:.0%})"
+                )
+            if dz is None:
+                signs.append("delta unknown")
+            elif dz < TRAP_MIN_DELTA_Z:
+                signs.append(f"no defending flow over {len(run)} candles (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
+            if rv and max(rv) < TRAP_MIN_RVOL:
+                signs.append(f"low relative volume (RVol {max(rv):.2f}× usual for this time, min {TRAP_MIN_RVOL})")
+            if not signs:
+                return {"held": True, "waiting": False, "conf_start": int(closed[j]["start"]),
+                        "candles_after_touch": j - i, "signs": []}  # fmt: skip
+            last = signs
+        if i + HELD_RETEST_WINDOW >= len(closed):
+            return {"held": False, "waiting": True, "signs": last or ["waiting for the candles after the touch"]}
+        return {"held": False, "waiting": False, "signs": last}
 
     def _held_retest(
         self, closed: Sequence[Mapping[str, Any]], t: str, up: bool, lo_b: float, hi_b: float

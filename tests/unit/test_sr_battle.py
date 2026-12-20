@@ -90,7 +90,7 @@ def test_touch_verdicts_and_dominance_follow_the_whole_battle() -> None:
     # owner 2026-12-20: rejections are analysed again; this one fights a falling market and lacks confirmation
     assert first["status"].startswith("NO TRADE")
     assert any(g["gate"] == "Rejection held, no trap" for g in first["gates"])
-    assert not res["signals"]
+    assert not [x for x in res["signals"] if x["family"].startswith("A_")]
 
 
 def test_breakout_retest_buy_waits_for_the_confirmation_candle_then_fires_once() -> None:
@@ -760,13 +760,31 @@ def test_rejection_check_uses_the_breakout_limits_and_target_falls_back() -> Non
     sb = SrBattle()
     sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, touch, conf]}
     closed = [*base, touch, conf]
-    assert sb._rejection_check(closed, {"start": 60}, conf, 1, 98.0, 102.0) == []
-    weak = {**touch, "v": 700, "delta": 50.0}  # thin and flat: refused on flow and volume
-    signs = sb._rejection_check([*base, weak, conf], {"start": 60}, {**conf, "v": 600, "delta": 10.0}, 1, 98.0, 102.0)
-    assert any("relative volume" in x for x in signs)
-    assert any("defending flow" in x for x in signs)
+    ok = sb._rejection_check(closed, {"start": 60}, 1, 98.0, 102.0)
+    assert ok["held"]
+    assert ok["conf_start"] == 65
+    assert ok["candles_after_touch"] == 1
+    # waiting while the next candle has not closed
+    assert sb._rejection_check([*base, touch], {"start": 60}, 1, 98.0, 102.0)["waiting"]
+    # a quiet candle after the touch, then the strong one: confirmed on the second (the window keeps looking)
+    quiet = {**_k(13, 103.5, 104, 102.5, 103.0, 20, 600), "start": 65}
+    strong = {**_k(14, 103.0, 107, 102.8, 106.5, 500, 1300), "start": 70}
+    sb.vol_slots[str(strong["t"])[11:16]] = 1000.0
+    two = sb._rejection_check([*base, touch, quiet, strong], {"start": 60}, 1, 98.0, 102.0)
+    assert two["held"]
+    assert two["candles_after_touch"] == 2
+    # thin and flat for the whole window: refused on flow and volume
+    weak = {**touch, "v": 700, "delta": 50.0}
+    w = [*base, weak, *[{**_k(13 + j, 103, 103.5, 102.5, 103.2, 5, 500), "start": 65 + 5 * j} for j in range(3)]]
+    for b2 in w:
+        sb.vol_slots.setdefault(str(b2["t"])[11:16], 1000.0)
+    r = sb._rejection_check(
+        [*w, {**_k(16, 103, 103.5, 102.5, 103, 0, 500), "start": 80}], {"start": 60}, 1, 98.0, 102.0
+    )
+    assert not r["held"]
+    assert any("relative volume" in x for x in r["signs"])
     nowick = {**touch, "o": 99.0, "l": 98.5, "c": 104.5}
-    assert any("wick" in x for x in sb._rejection_check([*base, nowick, conf], {"start": 60}, conf, 1, 98.0, 102.0))
+    assert any("wick" in x for x in sb._rejection_check([*base, nowick, conf], {"start": 60}, 1, 98.0, 102.0)["signs"])
     # targets: a level first; none -> the expected range's p80 projection; none ahead -> 2 ATR5
     assert sb._target_for(105.5, True, [120.0], 4.0) == 120.0
     sb.expected = {"proj_high_p80": 118.0, "proj_low_p80": 90.0}

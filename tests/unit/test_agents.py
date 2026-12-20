@@ -706,8 +706,8 @@ def test_target_floors_at_min_rr_times_the_premium_risk() -> None:
     c.update(level_price=25528.0, target=None)  # invalidation 25523: 7 pts, 3.5 + 1.0 spread < the 5 % floor
     (p,) = trade_plans(v, reg, CFG, NOW)
     assert p["stop_premium"] == 95.95  # 101 × 0.95
-    assert p["target_floor"] == "MIN_RR x premium risk"
-    assert p["reward_risk"] >= 1.5
+    assert p.get("target_floor") in (None, "MIN_RR x premium risk")  # MIN_RR 1.1 (2026-12-21): often not needed
+    assert p["reward_risk"] >= CFG.risk.MIN_RR
     assert p.get("blocked") != "REWARD_RISK_BELOW_MIN_RR"
 
 
