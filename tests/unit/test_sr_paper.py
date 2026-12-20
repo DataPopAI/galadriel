@@ -82,3 +82,29 @@ def test_the_ai_strategies_stay_off_while_only_sr_paper_trading_is_on(tmp_path: 
     rt.think(NOW)
     rt.tick(NOW)
     assert rt.book.position is None  # no AI-strategy entry (paper_trading off)
+
+
+def test_signals_arriving_together_priority_and_conflict(tmp_path: Path) -> None:
+    """Owner 2026-12-21 (phase 2): opposite signals together are both skipped; same-side ones go by setup score."""
+    rt = _rt(tmp_path)
+    v = view()
+    v["battle"] = {"signals": []}
+    rt.view = v
+    rt.tick(NOW)
+    sell = {**_signal(), "id": "D:X:1", "direction": "SELL", "family": "D_BREAKDOWN_RETEST_SELL"}
+    v["battle"] = {"signals": [_signal(), sell]}
+    rt.tick(NOW + dt.timedelta(seconds=1))
+    assert rt.book.position is None
+    assert rt.orch.sr_paper.last["reason"] == "CONFLICTING_SIGNALS"
+    (tmp_path / "c").mkdir()
+    rt2 = _rt(tmp_path / "c")
+    v2 = view()
+    v2["battle"] = {"signals": []}
+    rt2.view = v2
+    rt2.tick(NOW)
+    low = {**_signal(), "id": "C:Y:2", "score": 60.0}
+    v2["battle"] = {"signals": [low, _signal()]}  # the 72-score signal goes first
+    rt2.tick(NOW + dt.timedelta(seconds=1))
+    pos = rt2.book.position
+    assert pos is not None
+    assert pos["decision_id"] == "SRB:C_BREAKOUT_RETEST_BUY:P25520:600"

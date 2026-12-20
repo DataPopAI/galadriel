@@ -199,11 +199,14 @@ FAST_MIN_CLOSE_LOC = 0.75  # closes in the top (bottom) quarter of its range
 # trapped traders / absorption at a level (owner 2026-12-19 20:03), families K (BUY) / L (SELL)
 TRAP_WICK = 0.4  # the candle that pierces the band leaves a wick ≥ 40 % of its range back toward the level
 TRAP_DELTA_SHARE = 0.2  # its delta ≥ 20 % of its volume — against the push (trapped) or with it (absorbed)
-TRAP_CONFIRM_WINDOW = 2  # a close back beyond the band's far side within 2 candles
+# owner 2026-12-21 01:30 (phase 2): every confirmation window is the same dynamic 3-candle window as rejections and
+# held retests — each candle is tried in turn while price holds, flow summed over the whole run (z = Σ/(σ·√n))
+TRAP_CONFIRM_WINDOW = 3  # trapped traders: a close back beyond the band's far side within 3 candles
 HELD_RETEST_WINDOW = (
     3  # a held retest may confirm on any of the 3 candles after it, while each holds (owner 2026-12-19)
 )
-REVERSAL_WINDOW = 2  # a failed break must close through the band's other side within 2 candles of the failure
+REVERSAL_WINDOW = 3  # a failed break must close through the band's other side within 3 candles of the failure
+BREAK_MAX_AGE_CANDLES = 12  # a breakout-retest needs a break confirmed within the last hour (12 five-minute candles)
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
 
@@ -1253,6 +1256,17 @@ class SrBattle:
                 signs = []
             elif held is not None and held.get("waiting"):
                 held_wait = True
+        conf_dyn: int | None = None
+        if not rej and brk is not None:
+            # phase 2: a breakout-retest needs a FRESH break — confirmed within BREAK_MAX_AGE_CANDLES of the retest
+            age = sum(1 for b in closed if str(brk["t"]) < str(b["t"]) <= t)
+            if age > BREAK_MAX_AGE_CANDLES:
+                signs.append(f"the break was confirmed {age} candles before this retest (max {BREAK_MAX_AGE_CANDLES})")
+            # phase 2: the confirmation may come on any of the next HELD_RETEST_WINDOW candles while price holds
+            if cleared is None and not provisional:
+                dyn = self._dyn_confirm(closed, rec, side, lo_b, hi_b)
+                conf_dyn = dyn["conf_start"]
+                held_wait = held_wait or bool(dyn["waiting"])
         gate(11, "Rejection held, no trap" if rej else "Breakout confirmed, no trap", not signs, (
             (f"held rejection, confirmed {cleared.get('candles_after_touch')} candle(s) after the touch: wick, delta "
              "and volume with the defender" if cleared is not None
@@ -1290,7 +1304,8 @@ class SrBattle:
                                                             if rec["missing"] else ""))  # fmt: skip
         # 6b confirmation candle: the candle AFTER the retest must close beyond the band the breakout's way
         # (a cleared trap flag: the candle whose close passed the held-retest test confirms)
-        conf_start = int(cleared["conf_start"]) if cleared is not None else int(rec["start"]) + 5
+        conf_start = (int(cleared["conf_start"]) if cleared is not None
+                      else conf_dyn if conf_dyn is not None else int(rec["start"]) + 5)  # fmt: skip
         nxt = next((b for b in closed if int(b["start"]) == conf_start), None)
         pending = (nxt is None or held_wait) and not provisional
         if nxt is not None:
@@ -1434,6 +1449,9 @@ class SrBattle:
         if not imp:
             return None
         ext = max(float(b["h"]) for b in imp) if up else min(float(b["l"]) for b in imp)
+        # owner 2026-12-21 (phase 2; 17 Dec 11:55): the impulse runs from the breakout's own start (its lowest 1-minute
+        # low for a BUY), not from the band's edge — measured from the edge, one ordinary dip read 82 % and cancelled
+        edge = min(float(b["l"]) for b in imp) if up else max(float(b["h"]) for b in imp)
         sgn = 1 if up else -1
         pb_i: int | None = None  # the bar that made the pullback's extreme
         deepest = 0.0
@@ -1561,6 +1579,12 @@ class SrBattle:
         for sg_ in self.signals.values():
             if "buildup" not in sg_:
                 sg_["buildup"] = self.buildup.get(str(sg_.get("level_id")))
+            if "regime" not in sg_:  # phase 2: recorded with every signal so grading can split by it later
+                st = _ist(sg_.get("t"))
+                hm = "" if st is None else st.strftime("%H:%M")
+                sg_["regime"] = {"time": "OPEN_15" if hm < "09:30" else "LAST_30" if hm >= "15:00" else "MID",
+                                 "expiry_day": bool(self.day_ctx.get("expiry_day")),
+                                 "day_type": (self.day_ctx.get("day_type") or None)}  # fmt: skip
         if self.path is not None and rec:
             try:
                 with self.path.with_name(f"buildup_{now.date().isoformat()}.jsonl").open("a") as fh:
@@ -1648,6 +1672,28 @@ class SrBattle:
         if i + HELD_RETEST_WINDOW >= len(closed):
             return {"held": False, "waiting": True, "signs": last or ["waiting for the candles after the touch"]}
         return {"held": False, "waiting": False, "signs": last}
+
+    @staticmethod
+    def _dyn_confirm(
+        closed: Sequence[Mapping[str, Any]], rec: Mapping[str, Any], side: int, lo_b: float, hi_b: float
+    ) -> dict[str, Any]:
+        """The breakout-retest's confirmation candle, judged dynamically (owner 2026-12-21, phase 2): the first of the
+        next HELD_RETEST_WINDOW candles that closes beyond the band the break's way with delta ≥ CONF_MIN_DELTA_SHARE
+        of its volume, while no candle before it closed back through the band. Returns its start, or ``waiting``
+        while the window is open, or neither (then gate 12 judges the candle after the retest, as before)."""
+        i = next((k for k, b in enumerate(closed) if int(b["start"]) == int(rec["start"])), None)
+        if i is None:
+            return {"conf_start": None, "waiting": False}
+        for j in range(i + 1, min(i + 1 + HELD_RETEST_WINDOW, len(closed))):
+            b = closed[j]
+            c = float(b["c"])
+            if (side > 0 and c < lo_b) or (side < 0 and c > hi_b):
+                return {"conf_start": None, "waiting": False}
+            v = float(b.get("v") or 0)
+            share = None if not b.get("delta_known") or v <= 0 else side * float(b["delta"]) / v
+            if ((c > hi_b) if side > 0 else (c < lo_b)) and share is not None and share >= CONF_MIN_DELTA_SHARE:
+                return {"conf_start": int(b["start"]), "waiting": False}
+        return {"conf_start": None, "waiting": i + HELD_RETEST_WINDOW >= len(closed)}
 
     def _held_retest(
         self, closed: Sequence[Mapping[str, Any]], t: str, up: bool, lo_b: float, hi_b: float
@@ -2132,7 +2178,7 @@ class SrBattle:
             return {"family": fam, "status": f"WATCHING THE FAILED {'BREAKDOWN' if buy else 'BREAKOUT'} FOR A "
                     "REVERSAL", "why": [f"failed at {str(fail['t'])[11:16]}; needs a 5-minute close "
                                         f"{'above' if buy else 'below'} {hi_b if buy else lo_b:.1f}"]}  # fmt: skip
-        trap = self._trap_check(closed, ia, ic, buy, lo_b, hi_b, self.vol_slots)
+        trap = self._trap_check(closed, ia, ic, buy, lo_b, hi_b, self.vol_slots, run=True)
         cf = closed[ic]
         aa = range5(closed[: ic + 1]) or 5.0
         ext = (min(float(b["l"]) for b in closed[i_att : ic + 1]) if buy

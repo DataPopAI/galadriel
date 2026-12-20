@@ -1332,9 +1332,21 @@ def _expected_days(conn: Any, day: dt.date, sessions: int = 30) -> list[dict[str
     return out
 
 
+def _wilson(k: int, n: int) -> list[float] | None:
+    """95 % Wilson interval of a hit rate k / n (phase 2, owner 2026-12-21: no setup is judged on a handful)."""
+    if not n:
+        return None
+    z, p = 1.96, k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return [round(max(0.0, c - h), 3), round(min(1.0, c + h), 3)]
+
+
 def _battle_record(conn: Any, day: dt.date) -> dict[str, Any]:
     """Earlier sessions' S/R battle grading: signal outcomes per family and the 3-candle verdict checks."""
-    fam = {r[0]: {"n": r[1], "target": r[2], "stopped": r[3], "time": r[4], "r": float(r[5]), "sessions": r[6]}
+    fam = {r[0]: {"n": r[1], "target": r[2], "stopped": r[3], "time": r[4], "r": float(r[5]), "sessions": r[6],
+                  "hit_ci95": _wilson(r[2], r[1]), "trusted": r[1] >= 20}
            for r in conn.execute(
                "SELECT family, count(*), count(*) FILTER (WHERE result = 'TARGET_REACHED'), "
                "count(*) FILTER (WHERE result = 'CLOSED_BEYOND_INVALIDATION'), "

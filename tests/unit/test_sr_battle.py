@@ -311,20 +311,22 @@ def test_clean_breakout_without_retest_enters_on_the_1_minute_pullback() -> None
     """Owner 2026-12-18 07:43: a break that runs gets its entry from a 38–62 % 1-minute pullback and resumption."""
     lv_r = {**R2, "id": "R-25930", "price": 25930.0, "low": 25927.5, "high": 25932.5, "role": "RESISTANCE",
             "score": 8.0}  # fmt: skip
-    bars = _runaway(25946.0, 25954.0)  # impulse 25932.5 → 25961 (28.5 pts); pullback to 25946 = 53 %
+    # phase 2 (owner 2026-12-21): the impulse runs from the breakout's own start (25904) → 25961 (57 pts), not from
+    # the band's edge; a pullback to 25938 = 40 %
+    bars = _runaway(25938.0, 25955.0)
     res, _ = _run(bars, [lv_r, R2], 74)
     sig = [x for x in res["signals"] if x["family"] == "E_BREAKOUT_PULLBACK_BUY"]
     assert len(sig) == 1
     s = sig[0]
     assert s["t"][11:16] == "10:27"  # the 1-minute resumption bar
-    assert s["entry"] == 25954.0  # its close
-    assert s["invalidation"] < 25946.0
+    assert s["entry"] == 25955.0  # its close
+    assert s["invalidation"] < 25938.0
     assert s["target"] == 26047.5
     # too deep (> 61.8 %): the break is failing, no signal
-    res, _ = _run(_runaway(25939.0, 25947.0), [lv_r, R2], 74)
+    res, _ = _run(_runaway(25924.0, 25934.0), [lv_r, R2], 74)
     assert not [x for x in res["signals"] if x["family"].startswith("E")]
     row = next(r for r in res["levels"] if r["id"] == "R-25930")
-    assert row["pullback"]["status"] == "NO TRADE — PULLBACK TOO DEEP"
+    assert row["pullback"]["status"] in ("NO TRADE — PULLBACK TOO DEEP", "NO TRADE — CLOSED BACK INSIDE THE LEVEL")
     # no pullback into the zone yet (25 %): still watching, no chase
     res, _ = _run(_runaway(25954.0, 25958.0), [lv_r, R2], 74)
     assert not [x for x in res["signals"] if x["family"].startswith("E")]

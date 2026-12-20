@@ -85,6 +85,7 @@ class SrPaper:
                 self.seen = {str(s["id"]) for s in sigs}
                 self._save(now)
                 return
+        fresh: list[Mapping[str, Any]] = []
         for s in sigs:
             sid = str(s["id"])
             if sid in self.seen:
@@ -97,7 +98,24 @@ class SrPaper:
             if t is None or (now - t).total_seconds() > ENTRY_MAX_AGE_MIN * 60:
                 self._note(now, s, "NOT_SENT", "SIGNAL_TOO_OLD")
                 continue
-            self._enter(now, view, s, armed, t_open, t_close)
+            fresh.append(s)
+        if not fresh:
+            return
+        # owner 2026-12-21 (phase 2): signals that arrive together — opposite directions cancel each other (neither is
+        # sent); otherwise the highest setup score, then the most gates passed, then the nearest target goes first
+        if len({str(s.get("direction")) for s in fresh}) > 1:
+            for s in fresh:
+                self._note(now, s, "NOT_SENT", "CONFLICTING_SIGNALS")
+            return
+
+        def rank(s: Mapping[str, Any]) -> tuple[float, int, float]:
+            dist = abs(float(s.get("target") or 0.0) - float(s.get("entry") or 0.0)) or 1e9
+            return -float(s.get("score") or 0.0), -sum(1 for g in s.get("gates") or [] if g.get("pass")), dist
+
+        fresh.sort(key=rank)
+        for s in fresh[1:]:
+            self._note(now, s, "NOT_SENT", f"LOWER_PRIORITY_THAN_{fresh[0].get('id')}")
+        self._enter(now, view, fresh[0], armed, t_open, t_close)
 
     # -- entry ----------------------------------------------------------------------------------------------------
     def _enter(  # noqa: PLR0917
