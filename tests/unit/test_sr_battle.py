@@ -881,3 +881,33 @@ def test_contested_break_resolved_later_is_a_buy() -> None:
     assert out2 is not None
     assert "NOT RESOLVED" in out2["status"]
     assert any("relative volume" in w for w in out2["why"])
+
+
+def test_contest_displacement_tiers_follow_the_evidence() -> None:
+    """Owner 2026-12-21 02:57: the resolving candle needs 0.15 ATR5 beyond the band with STRONG contest evidence
+    (flow, RVol ≥ 1.5, rising lows, order book or options agreeing), 0.20 with MODERATE, 0.30 with WEAK."""
+    lv = {"id": "R109", "price": 109.0, "low": 108.0, "high": 110.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R130", "price": 130.0, "low": 129.0, "high": 131.0}]
+    base = [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(24)]
+    att = _k(24, 108, 111, 107.5, 110.4, 400, 500)
+    fail = _k(25, 110.4, 111, 107.5, 108.2, -600, 900)
+    build = [_k(26, 108.2, 109.5, 107.6, 109.2, 300, 900), _k(27, 109.2, 109.8, 108.0, 109.5, 350, 900),
+             _k(28, 109.5, 109.9, 108.4, 109.7, 400, 900)]  # fmt: skip
+    res = _k(29, 109.7, 110.75, 109.5, 110.55, 600, 1500)  # only ~0.17 ATR5 beyond the band
+    ev = [{"kind": "BREAKOUT_ATTEMPT", "t": att["t"]},
+          {"kind": "FAILED_BREAKOUT", "t": fail["t"], "attempt_t": att["t"]},
+          {"kind": "BREAKOUT_ATTEMPT", "t": res["t"]}]  # fmt: skip
+    closed = [*base, att, fail, *build, res]
+    slots = {str(x["t"])[11:16]: 1000.0 for x in closed}
+    sb = SrBattle()
+    sb.vol_slots = slots
+    out = sb._rebreak("R109", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True, [])
+    assert out is not None
+    assert "NOT RESOLVED" in out["status"]  # moderate evidence: 0.20 needed
+    assert any("min 0.2 for moderate" in w for w in out["why"])
+    sb2 = SrBattle()
+    sb2.vol_slots = slots
+    sb2.buildup["R109"] = {"direction": "BUY", "families": {"liquidity": {"score": 0.5}}}  # the book agrees
+    out2 = sb2._rebreak("R109", lv, ev, closed, {}, tgt, [], {"score": 100.0}, True, [])
+    assert out2 is not None
+    assert out2["status"] == "BUY CONFIRMED"  # strong evidence: 0.15 is enough

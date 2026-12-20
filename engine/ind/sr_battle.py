@@ -207,8 +207,11 @@ HELD_RETEST_WINDOW = (
 )
 REVERSAL_WINDOW = 3  # a failed break must close through the band's other side within 3 candles of the failure
 REBREAK_WINDOW = 12  # O / P: a contested break is followed for up to 12 five-minute candles (an hour)
-REBREAK_MIN_DISP_ATR = 0.15  # the resolving candle closes ≥ 0.15 ATR5 beyond the band (the earlier tests stand in
-# for the missing distance; delta, RVol and wick limits unchanged)
+# the resolving candle's minimum close beyond the band, by how strong the contest's evidence is (owner 2026-12-21
+# 02:57): STRONG 0.15 ATR5 (flow z ≥ 2× the bar, RVol ≥ 1.5, lows rising, order book or options agreeing), MODERATE
+# 0.20 (the contest passes, nothing extra), WEAK 0.30 (flow z below 1.5× the bar). Delta, RVol, wick limits unchanged.
+REBREAK_DISP_TIERS = {"STRONG": 0.15, "MODERATE": 0.20, "WEAK": 0.30}
+REBREAK_MIN_DISP_ATR = REBREAK_DISP_TIERS["STRONG"]
 REBREAK_HOLD_ATR = 1.0  # while contested, no close more than 1 ATR5 back on the other side of the band
 BREAK_MAX_AGE_CANDLES = 12  # a breakout-retest needs a break confirmed within the last hour (12 five-minute candles)
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
@@ -2100,8 +2103,18 @@ class SrBattle:
             signs.append(f"no flow built over the {len(run)} candles (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
         if not fresh:
             signs.append("not a new extreme since the first attempt")
-        if disp < REBREAK_MIN_DISP_ATR:
-            signs.append(f"weak displacement ({disp:.2f} ATR5, min {REBREAK_MIN_DISP_ATR})")
+        bu = (self.buildup.get(lid) or {}).get("families") or {}
+        confirm = any(float((bu.get(f) or {}).get("score") or 0.0) * (1 if (self.buildup.get(lid) or {}).get(
+            "direction") == ("BUY" if up else "SELL") else -1) >= 0.2 for f in ("liquidity", "options"))  # fmt: skip
+        if dz is not None and dz >= 2 * TRAP_MIN_DELTA_Z and rv is not None and rv >= 1.5 and building and confirm:
+            tier = "STRONG"
+        elif dz is not None and dz < 1.5 * TRAP_MIN_DELTA_Z:
+            tier = "WEAK"
+        else:
+            tier = "MODERATE"
+        min_disp = REBREAK_DISP_TIERS[tier]
+        if disp < min_disp:
+            signs.append(f"weak displacement ({disp:.2f} ATR5, min {min_disp} for {tier.lower()} contest evidence)")
         if share is None or share < CONF_MIN_DELTA_SHARE:
             signs.append(f"resolving candle delta {'unknown' if share is None else f'{share:+.0%}'} "
                          f"(needs ≥ +{CONF_MIN_DELTA_SHARE:.0%})")  # fmt: skip
@@ -2132,7 +2145,8 @@ class SrBattle:
         gates = [
             {"n": 23, "gate": "Contest resolved", "pass": not signs,
              "why": "; ".join(signs) or f"first attempt {str(e0['t'])[11:16]}, {len(run)} candles, delta z "
-             f"{dz:+.2f}, displacement {disp:.2f} ATR5, RVol {rv}, delta {share:+.0%}"},
+             f"{dz:+.2f}, displacement {disp:.2f} ATR5 ({tier.lower()} evidence, min {min_disp}), RVol {rv}, "
+             f"delta {share:+.0%}"},
             pg,
             {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
             {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
