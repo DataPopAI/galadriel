@@ -36,6 +36,7 @@ from engine.ind.touch_analysis import TouchAnalyzer
 from engine.ob.desk import OrderbookDesk
 from engine.opt.buildup import futures_buildup
 from engine.opt.chain import parse_chain
+from engine.opt.chain_clean import ChainCleaner
 from engine.opt.depth import OptionDepth
 from engine.opt.desk import OptionsDesk
 from engine.opt.economics import CostSchedule
@@ -285,6 +286,8 @@ class LiveView:
         # options-based support / resistance (engine/opt/option_levels.py, owner 2026-12-19): the chart's and the
         # battle engine's levels once a chain with gamma has been seen; the level map stays for agents and plans
         self.optlv = OptionLevels()
+        self.chain_clean = ChainCleaner()
+        self._clean_ts: dt.datetime | None = None
         self.vix_open: float | None = None  # India VIX at the first chain snapshot of the session (expected range)
         # who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only
         self.touch = TouchAnalyzer()
@@ -1005,6 +1008,10 @@ class LiveView:
             if rows and any("gamma" in r for r in rows) and opts.get("snapshot_ts"):
                 ts = dt.datetime.fromisoformat(str(opts["snapshot_ts"]))
                 self.optlv.update(ts, opts, self._fut_price() or last)
+                if ts != self._clean_ts:  # the evidence layer's cleaned chain (owner 2026-12-21 01:30), every snapshot
+                    self._clean_ts = ts
+                    self.chain_clean.update(ts, rows, _num(opts.get("spot")))
+                    self.battle.chain_clean = self.chain_clean
             if self.optlv.built:
                 self.sr_zones = self.optlv.zones(self._fut_price() or last)
         except Exception:

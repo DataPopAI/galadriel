@@ -103,6 +103,7 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import json
+import logging
 import math
 import os
 import statistics
@@ -111,6 +112,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.ind.auction_marks import auction_refs, extremes
+from engine.ind.buildup import BuildUp
 from engine.ind.extras import jump_flag, jump_stat, lm_window
 from engine.ind.smc import smc_state
 from engine.ind.touch_analysis import IST, _clip, _f, _ist, bars_5m
@@ -119,6 +121,8 @@ from engine.opt.atr import WilderAtr, true_range
 from engine.opt.economics import CostSchedule, per_lot
 
 __all__ = ["GROUP_W", "SrBattle"]
+
+log = logging.getLogger(__name__)
 
 GROUP_W = {"price_action": 0.20, "delta_cvd": 0.18, "executed_flow": 0.15, "volume_profile": 0.08,
            "footprint": 0.12, "depth": 0.07, "options": 0.12, "context": 0.08}  # fmt: skip
@@ -270,6 +274,11 @@ class SrBattle:
         self.rows_at: dict[int, dict[tuple[str, float], dict[str, float]]] = {}
         self.traps_seen: dict[int, list[dict[str, Any]]] = {}
         self.early: dict[str, dict[str, Any]] = {}  # M / N: the early 1-minute entry's status per level
+        # the evidence layer (owner 2026-12-21 01:30, display / recording only): build-up per level, cleaned chain
+        self.buildup_calc = BuildUp()
+        self.buildup: dict[str, dict[str, Any]] = {}
+        self.chain_clean: Any = None
+        self._bu_min: str | None = None
         # the day's expected range (set by the live view): projected high / low at p80, futures (target fallback)
         self.expected: dict[str, Any] = {}
         self.desk_at: dict[int, dict[str, dict[str, float | None]]] = {}
@@ -505,6 +514,10 @@ class SrBattle:
         self.auction["failed"] = fails[-10:]
         self.auction["refs"] = [{"id": r["id"], "label": r["label"], "price": round(float(r["price"]), 1)}
                                 for r in refs]  # fmt: skip
+        try:
+            self._buildups(now, lv_by, closed, a, bars)
+        except Exception:  # the evidence layer never stops the engine
+            log.exception("build-up score failed")
         self._lifecycle(closed, bars)
         self._check_verdicts(closed)
         # forming candle: the provisional reading and any setup waiting for the close
@@ -537,6 +550,7 @@ class SrBattle:
             "favourable": self._favourable(rows, price, active, live_out),
             "grading": self.grading(self.prior_record),
             "auction": self.auction, "trapped": self.trapped, "early": self.early,
+            "chain_clean": None if self.chain_clean is None else self.chain_clean.summary(),
             "display_only": "Signals are analysis only: not sent to the Risk Desk or Execution; paper trading is off.",
         }  # fmt: skip
 
@@ -1516,6 +1530,45 @@ class SrBattle:
                 else "PULLBACK IN THE ZONE — WAITING FOR THE 1-MINUTE TRIGGER",
                 "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
                         f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
+
+    def _buildups(
+        self, now: dt.datetime, lv_by: Mapping[str, Mapping[str, Any]], closed: Sequence[Mapping[str, Any]],
+        a: float | None, bars: Sequence[Mapping[str, Any]],
+    ) -> None:  # fmt: skip
+        """Once a minute: the build-up score (engine/ind/buildup.py) of each level for a break away from the price,
+        kept on the level row, copied onto every signal at its creation and recorded per minute
+        (``buildup_<date>.jsonl``). Display / recording only: no gate reads it."""
+        minute = now.strftime("%H:%M")
+        if minute == self._bu_min or not closed:
+            return
+        self._bu_min = minute
+        last = float((bars[-1] if bars else closed[-1])["c"])
+        atr = a or range5(closed) or 5.0
+        ofi_sc = statistics.median(self.ofi_abs) if len(self.ofi_abs) >= 10 else None
+        rec: dict[str, Any] = {}
+        for lid, lv in lv_by.items():
+            if lv.get("state") == "UNLISTED":
+                continue
+            up = last < float(lv["price"])
+            feats = self.buildup_calc.features(lv, up, closed, atr, self.rows_at, self.samples, self.stacked_seen,
+                                               self.desk_at, self.chain_clean, now, ofi_sc)  # fmt: skip
+            if not feats:
+                continue
+            bu = self.buildup_calc.score(feats) | {"direction": "BUY" if up else "SELL", "t": now.isoformat()}
+            self.buildup[lid] = bu
+            rec[lid] = {"d": bu["direction"], "s": bu["score"], "agree": bu["agree"], "ok": bu["eligible"],
+                        "f": {f: x["score"] for f, x in bu["families"].items()}}  # fmt: skip
+        for sg_ in self.signals.values():
+            if "buildup" not in sg_:
+                sg_["buildup"] = self.buildup.get(str(sg_.get("level_id")))
+        if self.path is not None and rec:
+            try:
+                with self.path.with_name(f"buildup_{now.date().isoformat()}.jsonl").open("a") as fh:
+                    fh.write(json.dumps({"t": now.isoformat(timespec="seconds"), "levels": rec,
+                                         "chain": None if self.chain_clean is None else self.chain_clean.summary()})
+                             + "\n")  # fmt: skip
+            except OSError:
+                log.debug("build-up record not written", exc_info=True)
 
     def _target_for(self, entry: float, up: bool, opp: Sequence[float], aa: float) -> float | None:
         """The trade's target: the nearest valid opposing level; with none (owner 2026-12-20 23:48: never reject a
@@ -2615,6 +2668,7 @@ class SrBattle:
             "reversal": self.reversals.get(lid),
             "trapped": self.trapped.get(lid),
             "early": self.early.get(lid),
+            "buildup": self.buildup.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],
             "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,

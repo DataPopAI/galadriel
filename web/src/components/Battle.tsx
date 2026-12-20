@@ -124,6 +124,18 @@ export interface BattleLevel {
   readonly last_decision?: string | null;
   readonly current: boolean;
   readonly dist: number | null;
+  /** Evidence layer (owner 2026-12-21 01:30): build-up toward a break, display only. */
+  readonly buildup?: {
+    score: number;
+    direction: string;
+    agree: string[];
+    eligible: boolean;
+    overlap_measured: boolean;
+    families: Record<
+      string,
+      { score: number; weight?: number; features: Record<string, number> }
+    >;
+  } | null;
 }
 export interface SignalOption {
   readonly type: "CE" | "PE";
@@ -379,6 +391,9 @@ export function BattleLevelsCard({
                 <th>Fakeout</th>
                 <th>Level state</th>
                 <th>Hold p</th>
+                <th title="Build-up toward a break away from the price (0–100, 50 = neutral): price, flow, liquidity, options and greeks families, overlap discounted; display only — no trade uses it yet">
+                  Build-up
+                </th>
                 <th>Signal</th>
               </tr>
             </thead>
@@ -451,6 +466,26 @@ export function BattleLevelsCard({
                     <td>
                       {o
                         ? `${String(Math.round(o.hold_probability * 100))}%`
+                        : "—"}
+                    </td>
+                    <td
+                      title={
+                        r.buildup
+                          ? `${r.buildup.direction} build-up · families agreeing: ${r.buildup.agree.join(", ") || "none"}${r.buildup.eligible ? " (broad enough)" : ""}${r.buildup.overlap_measured ? "" : " · overlap not yet measured"}\n` +
+                            Object.entries(r.buildup.families)
+                              .map(
+                                ([f, x]) =>
+                                  `${f} ${fx(x.score, 2)} (w ${fx(x.weight, 2)}): ` +
+                                  Object.entries(x.features)
+                                    .map(([k, v]) => `${k} ${fx(v, 2)}`)
+                                    .join(", "),
+                              )
+                              .join("\n")
+                          : "not enough candles yet"
+                      }
+                    >
+                      {r.buildup
+                        ? `${fx(r.buildup.score, 0)} ${r.buildup.direction === "BUY" ? "▲" : "▼"}${r.buildup.eligible ? " ●" : ""}`
                         : "—"}
                     </td>
                     <td
