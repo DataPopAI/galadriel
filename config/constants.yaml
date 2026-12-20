@@ -357,6 +357,7 @@ opt:
   BREAK_HOLD_SEC: {value: 90, unit: s, src: "OPT §4.9, §11"}
   BREAK_OI_UNWIND_PCT: {value: 0.15, unit: frac, src: "OPT §4.9, §11; FUNCTION_CATALOG §13"}
   BREAK_WINDOW_MIN: {value: 10, unit: min, src: "OPT §4.9, §11"}
+  DATA_END_TIME: {value: "15:45", unit: time, src: "owner 2026-12-21 03:52: fetch and store every input (depth, data socket, 1-minute candles, option chain) until 15:45 each trading day; the F&O session the analysis and charts follow stays CHAIN_POLL_WINDOW"}
   CHAIN_POLL_WINDOW: {value: ["09:15", "15:30"], unit: list, src: "OPT §2.4, §11.2: index options trade 09:15-15:30"}
   CHAIN_SECONDARY_EVERY: {value: 4, unit: count, src: "OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget"}
   CHAIN_MONTHLY_EVERY: {value: 10, unit: count, status: provisional, src: "owner 2026-12-03: options tables for this month's and next month's (monthly) expiries; one monthly chain every Nth cycle, alternating, display only"}

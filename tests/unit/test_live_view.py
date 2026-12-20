@@ -258,14 +258,14 @@ def test_restart_resumes_from_a_checkpoint_identically(tmp_path: Path) -> None:
 
 def test_atrs_carry_on_from_the_previous_sessions(tmp_path: Path) -> None:
     """Owner 2026-12-21 03:42: the 5-minute S/R ATR, the swing ATR and the 1-minute ATR continue from earlier
-    sessions as on a charting platform, so they exist at 09:15; a futures roll does not bridge the closes."""
+    sessions as on a charting platform, so they exist at 09:15; on a futures roll the old contract's close is used."""
     from engine.ind import sr_battle
 
     hist = []
     for k, day in enumerate(("2026-12-01", "2026-12-02")):
         t0 = dt.datetime.fromisoformat(f"{day}T09:15:00+05:30")
         hist += [{"t": (t0 + dt.timedelta(minutes=i)).isoformat(), "h": 25010.0 + k, "l": 24990.0 + k,
-                  "c": 25000.0 + k, "session": day} for i in range(375)]  # fmt: skip
+                  "c": 25000.0 + k, "v": 100.0, "o": 25000.0 + k, "session": day} for i in range(375)]  # fmt: skip
     try:
         syms = {"2026-12-01": "NSE:NIFTY26DECFUT", "2026-12-02": "NSE:NIFTY26DECFUT"}
         lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL", "history": hist,
@@ -275,12 +275,18 @@ def test_atrs_carry_on_from_the_previous_sessions(tmp_path: Path) -> None:
         assert sr_battle.range5([]) == lv.atr_seed["atr5"]
         assert sr_battle.ATR_SEED["close"] == 25001.0
         assert lv.ob.swing_atr.value is not None
+        # VWAP continuous from the previous session (owner 2026-12-21 03:52): the desk's window opens with
+        # yesterday's last session of minutes and the history bars carry the continuous value
+        assert len(lv.ind.cont.groups) == lv.ind.cont_size
+        assert abs(lv.ind.cont.acc().value() - 25001.0) < 1e-6
+        assert hist[-1]["vwap"] == 25001.0
+        assert hist[375]["vwap"] == round((374 * 25000.0 + 25001.0) / 375, 2)  # no reset at the open
         assert lv.ob.atr_1m is None or lv.ob.atr_1m.value is not None
         rolled = {"2026-12-01": "NSE:NIFTY26NOVFUT", "2026-12-02": "NSE:NIFTY26NOVFUT"}
         LiveView(
             startup(), tmp_path / DAY, META, {"session_type": "NORMAL", "history": hist, "session_symbols": rolled}
         )
-        assert sr_battle.ATR_SEED["close"] is None  # today trades another contract: no overnight gap bridged
+        assert sr_battle.ATR_SEED["close"] == 25001.0  # a roll: the old contract's close (owner 2026-12-21 03:52)
         LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
         assert sr_battle.ATR_SEED is None
     finally:

@@ -145,7 +145,7 @@ def _from_ticks(symbol: str, day: str) -> list[dict[str, Any]]:
     for k in sorted(mins):
         px = mins[k]
         tm = dt.datetime.fromtimestamp(k, tz=IST)
-        if dt.time(9, 15) <= tm.time() <= dt.time(15, 30):
+        if dt.time(9, 15) <= tm.time() <= dt.time(15, 45):  # stored until 15:45 (owner 2026-12-21 03:52)
             out.append({"t": tm.isoformat(), "o": px[0], "h": max(px), "l": min(px), "c": px[-1], "v": None})
     return out
 

@@ -39,6 +39,7 @@ from engine.ind.vwap import (
     MinuteVwap,
     RollingVwap,
     VwapAcc,
+    WindowVwap,
     band_state,
     candle_price,
     position,
@@ -97,9 +98,13 @@ class IndicatorsDesk:
         self.bucket_ticks = round(self.ptick / self.tick)
         if abs(self.bucket_ticks * self.tick - self.ptick) > 1e-9:
             raise RuntimeError(f"PROFILE_TICK {self.ptick} is not a multiple of the tick {self.tick}: halt")
-        self.session = VwapAcc()
+        self.session = VwapAcc()  # today's own session VWAP: exchange-ATP reconciliation, archive, weekly
         self.minutes = MinuteVwap()
         self.rolling = RollingVwap(int(ind.ROLLING_VWAP_MIN))
+        # the fund's VWAP (published as vwap.session): continuous from the previous session (owner 2026-12-21)
+        self.cont_size = max(1, round((_secs(self.session_close) - _secs(self.session_open)) / 60))
+        self.cont = WindowVwap(self.cont_size)
+        self.cont_seed: list[tuple[int, VwapAcc]] = []  # the previous session's minutes (CANDLE tier)
         self.profile = Profile(self.ptick)
         self.prof_min: deque[tuple[int, dict[int, list[float]]]] = deque()
         self.naked = NakedPocs(int(ind.NAKED_POC_LOOKBACK), int(ind.MAX_NAKED_POCS))
@@ -148,6 +153,7 @@ class IndicatorsDesk:
         minute = ts_ns - ts_ns % NS_MIN
         self.session.add(px, qty, ts_ns)
         self.minutes.add(minute, px, qty, ts_ns)
+        self.cont.push(minute, self.minutes.groups[minute])
         k = price_ticks // self.bucket_ticks
         self.profile.add_bucket(
             k, qty if side == "BUY" else 0, qty if side == "SELL" else 0, qty if side not in ("BUY", "SELL") else 0
@@ -167,7 +173,7 @@ class IndicatorsDesk:
             self.low = (px, minute)
         for x in self.naked.on_price(px, self.session_date):
             self.consumed.append((x.price, x.origin_date.isoformat()))
-        z = self.session.z(px)
+        z = self.cont.acc().z(px)
         if z is not None:
             self.touched_2 |= abs(z) >= 2
             self.touched_3 |= abs(z) >= 3
@@ -188,7 +194,7 @@ class IndicatorsDesk:
         if self.closes:
             self.returns.append(math.log(c / self.closes[-1]))
         self.closes.append(c)
-        v = self.session.value()
+        v = self.cont.acc().value()
         if v is not None:
             self.vwap_at_close.append(v)
             self.close_minus_vwap.append(c - v)
@@ -235,6 +241,8 @@ class IndicatorsDesk:
             px = candle_price(method, o, h, lo, c)
             self.session.add(px, v, ts + NS_MIN - 1, candle=True)
             self.minutes.add(ts, px, v, ts + NS_MIN - 1, candle=True)
+            if ts in self.minutes.groups:
+                self.cont.push(ts, self.minutes.groups[ts])
             if self.first_px is None:
                 self.first_px = o
             if self.high is None or h > self.high[0]:
@@ -245,12 +253,34 @@ class IndicatorsDesk:
             self.on_bar_close(ts, o, h, lo, c)
         self.late_start = bool(bars)
 
+    def seed_previous(self, bars: Sequence[tuple[int, float, float, float, float, float]]) -> None:
+        """The previous sessions' 1-minute candles (minute ts ns, o, h, l, c, volume; oldest first): their last
+        ``cont_size`` minutes open the continuous VWAP window (CANDLE tier), so the fund's VWAP carries on from
+        yesterday's close instead of restarting at 09:15 (owner 2026-12-21 03:52). Call before any print."""
+        method = str(self.cfg.ind.CANDLE_VWAP_PRICE)
+        seed: list[tuple[int, VwapAcc]] = []
+        for ts, o, h, lo, c, v in bars:
+            if v and v > 0:
+                g = VwapAcc()
+                g.add(candle_price(method, o, h, lo, c), float(v), int(ts) + NS_MIN - 1, candle=True)
+                seed.append((int(ts), g))
+        self.cont_seed = seed[-self.cont_size :]
+        self._rebuild_cont()
+
+    def _rebuild_cont(self) -> None:
+        self.cont = WindowVwap(self.cont_size)
+        for ts, g in self.cont_seed:
+            self.cont.push(ts, g)
+        for ts in sorted(self.minutes.groups):
+            self.cont.push(ts, self.minutes.groups[ts])
+
     # -- restart recovery (§3 step 6, test 26) -------------------------------------------------------
 
     def to_state(self) -> dict[str, Any]:
         """Every accumulator, JSON-serialisable, for ``live_state`` every ``STATE_SNAPSHOT_SEC``."""
         return {
             "session": _acc(self.session),
+            "cont_seed": [[ts, _acc(g)] for ts, g in self.cont_seed],
             "minutes": {str(k): _acc(g) for k, g in self.minutes.groups.items()},
             "profile": [_kv(self.profile.buy), _kv(self.profile.sell), _kv(self.profile.uncl)],
             "profile_auction_vol": self.profile.auction_vol,
@@ -281,6 +311,9 @@ class IndicatorsDesk:
 
         self.session = _unacc(st["session"])
         self.minutes = MinuteVwap({int(k): _unacc(v) for k, v in st["minutes"].items()})
+        if st.get("cont_seed") is not None:
+            self.cont_seed = [(int(ts), _unacc(g)) for ts, g in st["cont_seed"]]
+        self._rebuild_cont()
         b, se, u = st["profile"]
         self.profile = Profile(
             self.ptick, "FOOTPRINT", _unkv(b), _unkv(se), _unkv(u), float(st.get("profile_auction_vol", 0.0))
@@ -496,13 +529,16 @@ class IndicatorsDesk:
             flags.append("PRINTS_UNAVAILABLE")
         if p is None:
             flags.append("HISTORY_UNAVAILABLE")
-        s = self.session
+        raw = self.session  # today's own session VWAP: what the exchange's ATP reports
+        s = self.cont.acc()  # the fund's VWAP, continuous from the previous session
         v, sd = s.value(), s.std()
         z = s.z(price)
-        rec = reconcile_atp(v, self.atp, s.w, self.feed_vol, float(ind.VWAP_DRIFT_WARN), float(ind.VWAP_DRIFT_FAIL))
+        rec = reconcile_atp(
+            raw.value(), self.atp, raw.w, self.feed_vol, float(ind.VWAP_DRIFT_WARN), float(ind.VWAP_DRIFT_FAIL)
+        )
         if rec.flag:
             flags.append(rec.flag)
-        if s.tier() in ("CANDLE", "MIXED"):
+        if raw.tier() in ("CANDLE", "MIXED"):
             flags.append("CANDLE_TIER")
         slope, slope_n = vwap_slope(self.vwap_at_close[-int(ind.VWAP_SLOPE_MIN) :], sd)
         now_min = now_ns - now_ns % NS_MIN
@@ -535,7 +571,7 @@ class IndicatorsDesk:
         weekly = None
         if p is not None and p.weekly is not None:
             wk = p.weekly.copy()
-            wk.merge(s)
+            wk.merge(raw)
             weekly = {"value": wk.value(), "tier": wk.tier()}
         ib = ib_range([(b.ts_min, b.high, b.low) for b in self.bars], IB_WINDOW_MIN)
         r1_idx = (_secs(R1_TIME) - _secs(self.session_open)) // 60 - 1  # the bar that closes at 09:45
@@ -562,7 +598,9 @@ class IndicatorsDesk:
                     "bands": s.bands(ks),
                     "tier": s.tier(),
                     "tick_volume_pct": s.tick_volume_pct(),
-                    "anchor_ts": _iso(self.open_ns),
+                    "anchor_ts": _iso(self.cont.groups[0][0]) if self.cont.groups else _iso(self.open_ns),
+                    "continuous": True,
+                    "window_min": self.cont_size,
                     "position_at_snapshot": position(price, v, float(ind.VWAP_AT_PTS)),
                     "distance_pts_at_snapshot": None if price is None or v is None else price - v,
                     "z_at_snapshot": z,
@@ -573,6 +611,13 @@ class IndicatorsDesk:
                     "touched_2": self.touched_2,
                     "touched_3": self.touched_3,
                     "crosses_today": vwap_crosses(self.close_minus_vwap),
+                },
+                # today's own session VWAP (resets at the open), as the exchange's ATP reports it
+                "daily": {
+                    "value": raw.value(),
+                    "stddev": raw.std(),
+                    "tier": raw.tier(),
+                    "anchor_ts": _iso(self.open_ns),
                 },
                 "rolling": {"minutes": int(ind.ROLLING_VWAP_MIN), "value": roll.value(), "tier": roll.tier()},
                 "previous_session": {

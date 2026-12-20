@@ -868,7 +868,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     else if (reg === "plot" && !hitDrawing(px, py)) resetAll();
   };
 
-  // the session VWAP when each tf bar's last minute closed; history bars carry their own session's VWAP
+  // the fund's continuous VWAP when each tf bar's last minute closed (history bars: the same continuous value)
   const curve = useMemo(() => {
     const c1 = eod.vwap_curve?.values ?? [];
     return bars.map((b) =>
@@ -1063,18 +1063,12 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
         </text>
       </g>
     );
-  // one line per session: VWAP restarts at every open, so sessions are never joined
+  // one continuous line through every session: the fund's VWAP carries on from the previous session and never
+  // resets at the open (owner 2026-12-21 03:52); a bar without a value is skipped, not a break
   const vwapPaths: string[] = [];
   {
-    let seg: string[] = [];
-    let day = "";
+    const seg: string[] = [];
     curve.forEach((v, i) => {
-      const d = bars[i]?.day ?? "";
-      if (d !== day) {
-        if (seg.length > 1) vwapPaths.push(seg.join(" "));
-        seg = [];
-        day = d;
-      }
       if (v !== null && i >= i0 - 1 && i <= i1)
         seg.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
     });

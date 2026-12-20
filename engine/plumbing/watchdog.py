@@ -42,7 +42,7 @@ AUTO_REFRESH_COOLDOWN_SEC = 60.0
 FEED_DESKS = ("orderbook", "indicators", "options")
 MARKET = (dt.time(9, 15), dt.time(15, 30))
 WINDOWS = {  # service → (start, end) in which it should be running on a weekday
-    "galadriel-recorder": (dt.time(8, 50), dt.time(15, 30)),
+    "galadriel-recorder": (dt.time(8, 50), dt.time(15, 45)),  # records until 15:45 (owner 2026-12-21 03:52)
     "galadriel-live": (dt.time(8, 55), dt.time(15, 45)),
     "galadriel-agents": (dt.time(8, 56), dt.time(15, 45)),
 }

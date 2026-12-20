@@ -30,9 +30,10 @@ from engine.ind.desk import IndicatorsDesk
 from engine.ind.expected_range import bands, load_calib, sigma_of
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
 from engine.ind.level_map import LevelMap
-from engine.ind.sr_battle import SrBattle, battle_path, set_atr_seed
+from engine.ind.sr_battle import SrBattle, battle_path, set_atr_seed, set_vwap_seed
 from engine.ind.sr_zones import sr_zones as sr_zones_calc
 from engine.ind.touch_analysis import TouchAnalyzer
+from engine.ind.vwap import continuous_vwap_series
 from engine.ob.desk import OrderbookDesk
 from engine.opt.atr import continuous_seed
 from engine.opt.buildup import futures_buildup
@@ -272,7 +273,7 @@ class LiveView:
             for hb in list(self.static.get("history") or [])[-120:]:
                 if hb.get("h") is not None and hb.get("l") is not None and hb.get("c") is not None:
                     self.asm.adx.update(float(hb["h"]), float(hb["l"]), float(hb["c"]))
-        self._seed_atr(cfg, str(fut["ticker"]))
+        self._seed_atr(cfg)
         self.eval_ns = int(cfg.exe.ENTRY_EVAL_SEC) * 1_000_000_000
         # trade opportunities for the chart's Buy / Sell tags: fired signals that pass every code entry gate,
         # followed to their outcome (owner 2026-12-06)
@@ -307,32 +308,51 @@ class LiveView:
                                       "candidates": [], "conflicts": []}  # fmt: skip
         self.ob.bar_sinks.append(self._on_bar)
 
-    def _seed_atr(self, cfg: Any, ticker: str) -> None:
+    def _seed_atr(self, cfg: Any) -> None:
         """ATRs as charting platforms compute them (owner 2026-12-21 03:42): one continuous Wilder series over the
         earlier sessions' candles and today's, so each ATR exists from 09:15 instead of after 14 of today's bars (5-min
-        ATR: ~10:25). Today's first bar takes the overnight gap from yesterday's close, except across a futures roll.
+        ATR: ~10:25). Today's first bar takes the overnight gap from yesterday's close — on a futures roll, the old
+        contract's close (owner 2026-12-21 03:52).
         Seeds the S/R battle engine's 5-minute ATR(14), the Orderbook Desk's swing ATR and its 1-minute ATR."""
         hist = [hb for hb in list(self.static.get("history") or []) if hb.get("session")]
-        syms = dict(self.static.get("session_symbols") or {})
         sessions = sorted({str(hb["session"]) for hb in hist})[-3:]  # 3 sessions: (13/14)^225 — any older bar weighs 0
         hist = [hb for hb in hist if str(hb["session"]) in sessions]
 
         def close_for(seed: Mapping[str, Any]) -> float | None:
-            same = not syms or syms.get(str(seed.get("session"))) in (None, ticker)
-            return seed.get("close") if same else None
+            return seed.get("close")
 
-        s5 = continuous_seed(hist, 14, 5, syms) if hist else {"value": None}
+        s5 = continuous_seed(hist, 14, 5) if hist else {"value": None}
         set_atr_seed({"value": s5["value"], "close": close_for(s5)} if s5.get("value") else None)
         exe = cfg.exe
-        sw = continuous_seed(hist, int(exe.SWING_ATR_WIN), int(exe.SWING_ATR_TF_MIN), syms) if hist else {}
+        sw = continuous_seed(hist, int(exe.SWING_ATR_WIN), int(exe.SWING_ATR_TF_MIN)) if hist else {}
         if sw.get("value"):
             self.ob.swing_atr.seed(sw["value"], close_for(sw))
         if self.ob.atr_1m is not None and hist:
-            s1 = continuous_seed(hist, int(self.ob.atr_1m.period), 1, syms)
+            s1 = continuous_seed(hist, int(self.ob.atr_1m.period), 1)
             if s1.get("value"):
                 self.ob.atr_1m.seed(s1["value"], close_for(s1))
                 self.ob.atr_for_traps = self.ob.atr_1m.value
         self.atr_seed = {"atr5": s5.get("value"), "swing": sw.get("value"), "sessions": sessions}
+        self._seed_vwap()
+
+    def _seed_vwap(self) -> None:
+        """VWAP continuous from the previous session (owner 2026-12-21 03:52, "make VWAP continuous everywhere"):
+        the Indicators Desk's VWAP window opens with the last session's 1-minute candles, the S/R battle engine's
+        catch-up uses the same window, and the history bars on the chart carry the continuous value (one line
+        through every session, no reset at the open)."""
+        hist = [hb for hb in list(self.static.get("history") or []) if hb.get("t")]
+        size = self.ind.cont_size
+        series = continuous_vwap_series(hist, size)
+        for hb, v in zip(hist, series, strict=True):
+            hb["vwap"] = v
+        rows = []
+        for hb in hist[-size:]:
+            if None in (hb.get("o"), hb.get("h"), hb.get("l"), hb.get("c")) or not hb.get("v"):
+                continue
+            ts = int(dt.datetime.fromisoformat(str(hb["t"])).timestamp()) * 1_000_000_000
+            rows.append((ts, float(hb["o"]), float(hb["h"]), float(hb["l"]), float(hb["c"]), float(hb["v"])))
+        self.ind.seed_previous(rows)
+        set_vwap_seed(hist[-size:], size)
 
     def _on_bar(self, b: Any) -> None:
         t = self.ob.tick
@@ -1081,13 +1101,12 @@ class LiveView:
         curve = [self.vwap_at.get(t, vnow if t == cur_ts else None) for t in all_ts]
         # a minute with no print-based point (before the recorder started, a gap) gets the candle VWAP:
         # cumulative typical price × volume of the exchange's 1-minute candles from the open
-        cpv = cv = 0.0
-        for i, br in enumerate(bars):
-            if br.get("h") is not None and br.get("l") is not None and br.get("c") is not None and br.get("v"):
-                cpv += (float(br["h"]) + float(br["l"]) + float(br["c"])) / 3 * float(br["v"])
-                cv += float(br["v"])
-            if curve[i] is None and cv > 0:
-                curve[i] = round(cpv / cv, 2)
+        # continuous like the desk's: the previous session's minutes open the window (owner 2026-12-21 03:52)
+        hist_tail = [hb for hb in list(self.static.get("history") or []) if hb.get("t")][-self.ind.cont_size :]
+        fb = continuous_vwap_series([*hist_tail, *bars], self.ind.cont_size)[len(hist_tail) :]
+        for i in range(len(bars)):
+            if curve[i] is None and fb[i] is not None:
+                curve[i] = fb[i]
         sigma = [self.sd_at.get(t, vs.get("stddev") if t == cur_ts else None) for t in all_ts]
         today, profile, prof_rows, last = self._today_profile(bars)
         live_lv: list[tuple[float, str, str]] = list(self.static.get("archive_levels") or [])
@@ -1313,8 +1332,6 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             "naked_pocs": prev.get("naked_pocs") or [], "archive_levels": archive_levels(conn, day),
             "vol_history": _vol_history(conn, day),
             "history": history_bars(conn, day, int(cfg.ind.SR_LOOKBACK_SESSIONS)),
-            # the contract of each earlier session: a continuous ATR does not bridge a futures roll (owner 2026-12-21)
-            "session_symbols": _safe(lambda: _session_symbols(conn, day), {}),
             "profile_prev": prev.get("profile") or [],
             "level_context": level_context(conn, day, cfg),
             # the S/R battle engine's context (owner 2026-12-18 01:01): 14 sessions for the daily ATR and the noise
@@ -1326,15 +1343,6 @@ def _static(cfg: Any, day: dt.date, t_open: dt.time, t_close: dt.time, stype: st
             "prev_atm_iv": _safe(lambda: _prev_atm_iv(conn, day), None),
             "battle_past": _safe(lambda: _battle_past(conn, day), []),
         }  # fmt: skip
-
-
-def _session_symbols(conn: Any, day: dt.date, n: int = 10) -> dict[str, str]:
-    rows = conn.execute(
-        "SELECT session_date, max(symbol) FROM galadriel.candles_1m WHERE instrument = 'FUT' AND session_date <= %s "
-        "GROUP BY 1 ORDER BY 1 DESC LIMIT %s",
-        (day, n),
-    ).fetchall()
-    return {r[0].isoformat(): str(r[1]) for r in rows if r[1]}
 
 
 def _safe(fn: Any, default: Any) -> Any:

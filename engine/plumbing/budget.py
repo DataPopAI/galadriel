@@ -311,6 +311,8 @@ def data_budget(cfg: object, root: Path) -> ApiBudget:
     every = int(opt.CHAIN_SECONDARY_EVERY)
     per_cycle = 1.0 + (1.0 / every if every > 0 else 0.0)
     a, b = (dt.time.fromisoformat(x) for x in opt.CHAIN_POLL_WINDOW)
+    de = getattr(opt, "DATA_END_TIME", None)
+    b = max(b, de if isinstance(de, dt.time) else b)  # polled until 15:45
     margin = int(sysc.API_HISTORY_RESERVE_MARGIN)
 
     def reserve() -> int:

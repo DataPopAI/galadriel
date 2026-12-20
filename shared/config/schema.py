@@ -351,6 +351,7 @@ class OptionsConfig(_Desk):
     BREAK_OI_UNWIND_PCT: float  # set; OPT §4.9, §11; FUNCTION_CATALOG §13
     BREAK_WINDOW_MIN: int  # set; OPT §4.9, §11
     CHAIN_MONTHLY_EVERY: int  # provisional; owner 2026-12-03: options tables for this month's and next month's (monthly) expiries; one monthly chain every Nth cycle, alternating, display only
+    DATA_END_TIME: dt.time  # set; owner 2026-12-21 03:52: fetch and store every input until 15:45
     CHAIN_POLL_WINDOW: tuple[str, ...]  # set; OPT §2.4, §11.2: index options trade 09:15-15:30
     CHAIN_REFRESH_SEC: Mapping[str, float]  # set; OPT §2.4, §11; M35
     CHAIN_SECONDARY_EVERY: int  # set; OPT §3.1 (the next expiry for reference), polled every Nth cycle to fit the daily budget

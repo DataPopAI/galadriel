@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -27,8 +27,10 @@ __all__ = [
     "Reconcile",
     "RollingVwap",
     "VwapAcc",
+    "WindowVwap",
     "band_state",
     "candle_price",
+    "continuous_vwap_series",
     "position",
     "reconcile_atp",
     "vwap_crosses",
@@ -177,6 +179,63 @@ class RollingVwap:
         if current is not None:
             acc.merge(current)
         return acc
+
+
+@dataclass
+class WindowVwap:
+    """The fund's VWAP, continuous from one session to the next (owner 2026-12-21 03:52, "make VWAP continuous
+    everywhere"): a rolling VWAP over the last ``size`` traded minutes — one session's worth (375) — so it never
+    resets at the open. Yesterday's minutes (CANDLE tier, from the stored 1-minute candles) roll off one by one as
+    today's arrive: at 09:15 it continues from yesterday's closing VWAP, and by the close it equals today's own
+    session VWAP. Counted in traded minutes, not clock time, so the overnight gap does not empty the window (the
+    TradingView Rolling VWAP's "minimum values" rule, by construction)."""
+
+    size: int
+    groups: deque[tuple[int, VwapAcc]] = field(default_factory=deque)
+    _closed: VwapAcc | None = None  # all but the newest minute, rebuilt when a minute rolls
+
+    def push(self, minute_ts: int, g: VwapAcc) -> None:
+        """A new minute's group (the same object keeps filling while that minute is open)."""
+        if self.groups and minute_ts <= self.groups[-1][0]:
+            return
+        self.groups.append((minute_ts, g))
+        while len(self.groups) > self.size:
+            self.groups.popleft()
+        self._closed = None
+
+    def acc(self) -> VwapAcc:
+        if not self.groups:
+            return VwapAcc()
+        if self._closed is None:
+            agg = VwapAcc()
+            for _, g in list(self.groups)[:-1]:
+                agg.merge(g)
+            self._closed = agg
+        out = self._closed.copy()
+        out.merge(self.groups[-1][1])
+        return out
+
+
+def continuous_vwap_series(bars: Sequence[Mapping[str, object]], size: int) -> list[float | None]:
+    """``WindowVwap`` over 1-minute candles (``h``, ``l``, ``c``, ``v``; typical price), one value per bar, oldest
+    first: the chart's and the replays' continuous VWAP. A bar without volume keeps the previous value."""
+    win: deque[tuple[float, float]] = deque()
+    pv = vol = 0.0
+    out: list[float | None] = []
+    for b in bars:
+        h, lo, c, v = (b.get(k) for k in ("h", "l", "c", "v"))
+        if isinstance(h, int | float) and isinstance(lo, int | float) and isinstance(c, int | float) \
+                and isinstance(v, int | float) and v > 0:  # fmt: skip
+            x = (float(h) + float(lo) + float(c)) / 3 * float(v)
+            win.append((x, float(v)))
+            pv += x
+            vol += float(v)
+            while len(win) > size:
+                ox, ov = win.popleft()
+                pv -= ox
+                vol -= ov
+        out.append(round(pv / vol, 2) if vol > 0 else None)
+    return out
 
 
 @dataclass(frozen=True, slots=True)

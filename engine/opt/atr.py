@@ -61,8 +61,9 @@ def continuous_seed(
 ) -> dict[str, Any]:  # fmt: skip
     """Wilder ATR(``period``) on ``tf_min``-minute bars built from earlier sessions' 1-minute bars (oldest first, each
     with ``t``, ``h``, ``l``, ``c`` and ``session``), run as one continuous series the way charting platforms do:
-    the first bar of a session takes its true range from the previous session's close (the overnight gap) — except
-    across a futures roll (``symbols``: session → contract), where it is the bar's own range. Buckets start at each
+    the first bar of a session takes its true range from the previous session's close (the overnight gap), the old
+    contract's close across a futures roll (owner 2026-12-21 03:52). Research only: with ``symbols`` (session →
+    contract) a roll is not bridged; the live view passes none. Buckets start at each
     session's first minute. Returns {"value", "close", "symbol", "session"} (value None when too few bars)."""
     w = WilderAtr(period)
     last_sess: str | None = None

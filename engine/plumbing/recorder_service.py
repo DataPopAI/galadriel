@@ -48,6 +48,20 @@ UNDERLYING = "NIFTY"
 VIX = "INDIAVIX"
 CHAIN_SYMBOL = "NSE:NIFTY50-INDEX"  # options-chain-v3 takes the -INDEX underlying
 POST_CLOSE_MIN = 10
+
+
+def data_end(cfg: Any) -> dt.time:
+    """Until when every input is fetched and stored (opt.DATA_END_TIME, 15:45; owner 2026-12-21 03:52)."""
+    v = getattr(cfg.opt, "DATA_END_TIME", None)
+    return v if isinstance(v, dt.time) else dt.time.fromisoformat(str(v or cfg.opt.CHAIN_POLL_WINDOW[1]))
+
+
+def chain_window(cfg: Any) -> tuple[dt.time, dt.time]:
+    """The option chain is polled from the session open until DATA_END_TIME (never before CHAIN_POLL_WINDOW's end)."""
+    a, b = (dt.time.fromisoformat(str(x)) for x in cfg.opt.CHAIN_POLL_WINDOW)
+    return a, max(b, data_end(cfg))
+
+
 TOKEN_POLL_SEC = 20
 
 
@@ -248,7 +262,8 @@ class RecorderService:
         chain_thread = self._start_chain_poller(rec, recorder, today)
         candle_thread = self._start_candle_poller(rec, recorder, today, fut.ticker, hours)
 
-        end = dt_combine(today, hours.close) + POST_CLOSE_MIN * 60
+        # record until DATA_END_TIME (15:45, owner 2026-12-21 03:52) or the close + POST_CLOSE_MIN, whichever is later
+        end = max(dt_combine(today, hours.close) + POST_CLOSE_MIN * 60, dt_combine(today, data_end(self.cfg)) + 120)
         last_health = 0.0
         req = refresh_path("request")
         seen_req = _mtime(req)  # a Refresh asked before this process started is not repeated
@@ -314,7 +329,7 @@ class RecorderService:
         stale = float(self.cfg.ob.STALE_MS) / 1000.0
         now_m = time.monotonic()
         actions: list[str] = []
-        a, b = (dt.time.fromisoformat(x) for x in self.cfg.opt.CHAIN_POLL_WINDOW)
+        a, b = chain_window(self.cfg)
         in_window = a <= ist_now().time() < b
         silent = None if tbt.stats.last_msg_mono is None else now_m - tbt.stats.last_msg_mono
         if hours.is_open(ist_now().time()) and (not tbt.stats.connected or silent is None or silent > stale):
@@ -330,7 +345,7 @@ class RecorderService:
         if in_window and not chain_thread.is_alive():
             chain_thread = self._start_chain_poller(cur, recorder, today)
             actions.append("chain poller restarted")
-        if ist_now().time() < hours.close and not candle_thread.is_alive():
+        if ist_now().time() < max(hours.close, data_end(self.cfg)) and not candle_thread.is_alive():
             candle_thread = self._start_candle_poller(cur, recorder, today, recorder_ticker(data_symbols), hours)
             actions.append("candle poller restarted")
 
@@ -418,7 +433,7 @@ class RecorderService:
             self.guard.on_http_429,
             int(opt.CHAIN_MONTHLY_EVERY),
         )
-        a, b = (dt.time.fromisoformat(x) for x in opt.CHAIN_POLL_WINDOW)
+        a, b = chain_window(self.cfg)
 
         def loop() -> None:
             assert self.poller is not None
@@ -526,7 +541,7 @@ def _start_candle_poller_impl(svc: Any, rec: TokenRecord, recorder: Recorder, to
     svc.candles = CandlePoller(fetch, lambda ns, obj: recorder.json("candles", ns, 0, obj), svc.budget,
                                svc.guard.on_http_429)  # fmt: skip
     t_open = dt_combine(today, hours.open)
-    t_end = dt_combine(today, hours.close) + 120
+    t_end = max(dt_combine(today, hours.close), dt_combine(today, data_end(svc.cfg))) + 120
 
     late = time.time() > t_open + 60  # started after the open (sign-in after 09:15): back-fill option OI
     backfilled = False

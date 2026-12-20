@@ -34,9 +34,12 @@ def test_services_not_running_in_their_window_are_started() -> None:
     acts, _ = decide(FRI, st(FRI), {**ALL_ON, "galadriel-recorder": False, "galadriel-agents": False}, {})
     assert ("START", "galadriel-recorder", "not running in its window") in acts
     assert ("START", "galadriel-agents", "not running in its window") in acts
-    late = FRI.replace(hour=15, minute=40)
+    late = FRI.replace(hour=15, minute=40)  # the recorder stores data until 15:45 (owner 2026-12-21 03:52)
     acts, _ = decide(late, st(late), {**ALL_ON, "galadriel-recorder": False}, {})
-    assert acts == []  # after 15:30 the recorder is not restarted
+    assert ("START", "galadriel-recorder", "not running in its window") in acts
+    later = FRI.replace(hour=15, minute=50)
+    acts, _ = decide(later, st(later), {**ALL_ON, "galadriel-recorder": False}, {})
+    assert acts == []  # after 15:45 the recorder is not restarted
     sat = FRI + dt.timedelta(days=1)
     assert decide(sat, None, {}, {})[0] == []  # weekends: nothing
 

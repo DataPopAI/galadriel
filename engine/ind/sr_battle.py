@@ -3215,19 +3215,29 @@ class SrBattle:
         return {"rows": out, "for": want, "why": why, "price": price, "held": held}
 
 
+VWAP_SEED: tuple[list[Mapping[str, Any]], int] | None = None  # (previous session's 1-minute bars, window)
+
+
+def set_vwap_seed(bars: Sequence[Mapping[str, Any]] | None, size: int = 375) -> None:
+    """The previous session's 1-minute candles for the continuous VWAP (owner 2026-12-21 03:52); None: today only."""
+    global VWAP_SEED  # noqa: PLW0603 — one engine per process and session
+    VWAP_SEED = (list(bars), int(size)) if bars else None
+
+
 def _vwap_until(bars: Sequence[Mapping[str, Any]], end: dt.datetime) -> float | None:
-    """Session VWAP of the 1-minute bars that ended by ``end`` (typical price × volume)."""
-    pv = vol = 0.0
+    """The fund's VWAP after the 1-minute bars that ended by ``end``: continuous from the previous session (a rolling
+    window of one session's traded minutes, engine/ind/vwap.WindowVwap), typical price × volume."""
+    from engine.ind.vwap import continuous_vwap_series  # noqa: PLC0415
+
+    seed, size = VWAP_SEED if VWAP_SEED else ([], 375)
+    upto = []
     for b in bars:
         t = _ist(b.get("t"))
         if t is None or t + dt.timedelta(minutes=1) > end:
             continue
-        h, lo, c, v = (_f(b.get(k)) for k in ("h", "l", "c", "v"))
-        if h is None or lo is None or c is None or not v:
-            continue
-        pv += (h + lo + c) / 3 * v
-        vol += v
-    return pv / vol if vol else None
+        upto.append(b)
+    vals = continuous_vwap_series([*seed, *upto], size if seed else 10**9)
+    return vals[-1] if vals else None
 
 
 def vol_slots(hist: Sequence[Mapping[str, Any]]) -> dict[str, float]:
