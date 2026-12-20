@@ -805,3 +805,45 @@ def test_held_retest_flow_adds_up_every_candle_from_the_retest() -> None:
     assert pair["delta_z"] > 0  # the pair alone looks like buying
     assert run["delta_z"] < pair["delta_z"]  # the whole run shows the selling in between
     assert any("aggressive flow" in x for x in run["trap_signs"])
+
+
+def test_early_one_minute_entry_after_a_sound_breakout_candle() -> None:
+    """Owner 2026-12-21 00:59 (families M / N): the breakout candle judged alone arms an entry on the next five
+    1-minute bars — a retracement into band … body-middle that closes back up (better price), or a directional
+    close beyond the breakout high (no chase); a weak breakout candle never arms it."""
+    lv = {"id": "R109", "price": 109.0, "low": 108.0, "high": 110.0, "state": "ACTIVE"}
+    tgt = [lv, {"id": "R125", "price": 125.0, "low": 124.0, "high": 126.0}]
+    base = [_k(i, 105, 107, 103, 105 + (i % 2), (-1) ** i * 300, 1000) for i in range(24)]
+    brk = _k(24, 109, 113.5, 108.5, 113, 600, 1500)  # 0.75 ATR beyond, +40 % delta, RVol 1.5, 10 % wick back
+    closed = [*base, brk]
+    ev = [{"kind": "BREAKOUT_ATTEMPT", "t": brk["t"]}]
+
+    def m1(k: int, o: float, h: float, lo: float, c: float, d: float) -> dict[str, Any]:  # noqa: PLR0917
+        t = (T0 + dt.timedelta(minutes=5 * 25 + k)).isoformat()
+        return {"t": t, "o": o, "h": h, "l": lo, "c": c, "v": 300.0, "delta": d, "forming": False}
+
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in closed}
+    args = (ev, closed, {}, tgt, [], {"score": 100.0}, True)
+    armed = sb._early("R109", lv, *args, [])
+    assert armed is not None
+    assert armed["status"].startswith("EARLY ENTRY ARMED")
+    # minute 1 runs on, minute 2 dips to 110.5 (inside band … body middle 111) and closes back up with buying
+    bars = [m1(0, 113, 113.8, 112.6, 113.4, 40), m1(1, 113.4, 113.5, 110.5, 112.8, 30)]
+    out = sb._early("R109", lv, *args, bars)
+    assert out is not None
+    assert out["status"] == "BUY CONFIRMED"
+    s = sb.signals[out["signal_id"]]
+    assert (s["family"], s["trigger"], s["entry"]) == ("M_EARLY_BREAKOUT_BUY", "RETRACEMENT", 112.8)
+    assert s["entry"] < brk["c"]  # a better price than the breakout close
+    assert s["invalidation"] < 110.5
+    # one entry per break: the fast / pullback entries stand aside
+    assert sb._fast_for("R109", brk["t"])
+    # a weak breakout candle (thin, flat delta) never arms
+    sb2 = SrBattle()
+    sb2.vol_slots = sb.vol_slots
+    weak = _k(24, 109, 111, 108.5, 110.8, 20, 600)
+    out2 = sb2._early("R109", lv, [{"kind": "BREAKOUT_ATTEMPT", "t": weak["t"]}], [*base, weak], {}, tgt, [],
+                      {"score": 100.0}, True, bars)  # fmt: skip
+    assert out2 is not None
+    assert out2["status"].startswith("NO EARLY ENTRY")

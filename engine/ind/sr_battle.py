@@ -184,6 +184,10 @@ PB_MIN, PB_MAX = 0.382, 0.618
 # fast entry (owner 2026-12-18 11:40): enter at the close of the breakout candle itself when that one candle already
 # shows a clean break — stricter than the two-candle test because it stands alone — else at the confirmation
 # candle's close when the confirmed break is clean. Never on a forming candle (it could repaint).
+# early 1-minute entry after a sound breakout candle — families M / N (owner 2026-12-21 00:59)
+EARLY_MIN_DELTA_Z = 0.5  # the breakout candle's own delta z (one candle: Σ/(σ·√1)) the break's way
+EARLY_WINDOW_MIN = 5  # the five 1-minute bars after the breakout candle, until the next 5-minute close
+EARLY_MAX_CHASE_ATR = 0.25  # a directional 1-minute entry no more than this beyond the breakout candle's close
 FAST_MIN_DISP_ATR = 0.5  # the close ≥ 0.5 ATR5 beyond the band
 FAST_MIN_DELTA_Z = 1.0  # that candle's delta z ≥ 1.0 the break's way
 FAST_MIN_DELTA_SHARE = 0.10  # delta ≥ 10 % of its volume the break's way
@@ -265,6 +269,7 @@ class SrBattle:
         # GEX / gamma flip / PCR / 25-delta risk reversal at the candle's first and last publish
         self.rows_at: dict[int, dict[tuple[str, float], dict[str, float]]] = {}
         self.traps_seen: dict[int, list[dict[str, Any]]] = {}
+        self.early: dict[str, dict[str, Any]] = {}  # M / N: the early 1-minute entry's status per level
         # the day's expected range (set by the live view): projected high / low at p80, futures (target fallback)
         self.expected: dict[str, Any] = {}
         self.desk_at: dict[int, dict[str, dict[str, float | None]]] = {}
@@ -466,6 +471,13 @@ class SrBattle:
             )
             if fe is not None:
                 self.fast[lid] = fe
+            ee = self._early(
+                lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid), live_now, bars
+            )
+            if ee is not None:
+                self.early[lid] = ee
+            else:
+                self.early.pop(lid, None)
             rv = self._reversal(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid),
                                 live_now)  # fmt: skip
             if rv is not None:
@@ -524,7 +536,7 @@ class SrBattle:
             "live": live_out, "levels": table, "signals": sigs[-40:], "active_signals": active,
             "favourable": self._favourable(rows, price, active, live_out),
             "grading": self.grading(self.prior_record),
-            "auction": self.auction, "trapped": self.trapped,
+            "auction": self.auction, "trapped": self.trapped, "early": self.early,
             "display_only": "Signals are analysis only: not sent to the Risk Desk or Execution; paper trading is off.",
         }  # fmt: skip
 
@@ -1614,7 +1626,7 @@ class SrBattle:
         """Whether a fast-entry signal was already taken for this level's break (one entry per break)."""
         tag = str(attempt_t or "")[11:16]
         return bool(tag) and any(
-            str(x.get("family", "")).startswith(("I_", "J_")) and str(x.get("level_id")) == lid
+            str(x.get("family", "")).startswith(("I_", "J_", "M_", "N_")) and str(x.get("level_id")) == lid
             and str(x.get("attempt_t", ""))[11:16] == tag for x in self.signals.values()
         )  # fmt: skip
 
@@ -1758,6 +1770,140 @@ class SrBattle:
         }  # fmt: skip
         self.dirty = True
         return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+
+    def _early(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
+        closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
+        rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, live_now: bool,
+        bars: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families M (early breakout BUY) / N (early breakdown SELL), owner 2026-12-21 00:59: judge the fresh 5-minute
+        breakout candle on its own, then enter on one of the next five 1-minute bars at a better price.
+
+        Armed when the breakout candle that just closed passes, alone, the breakout's limits: a close ≥ 0.3 ATR5
+        beyond the band, delta ≥ +5 % of its volume and delta z ≥ EARLY_MIN_DELTA_Z the break's way, RVol ≥ 1.1, a wick
+        back toward the level < 50 %, no CVD divergence; plus level quality, context and live data. Then, on the
+        1-minute bars until the next 5-minute close, the first of:
+        * RETRACEMENT — the bar dips into the zone between the band and the middle of the breakout candle's body and
+          closes back the break's way (a green bar, or a close in the top half of its range; mirrored for SELL) with
+          1-minute delta ≥ 0 the break's way: entry at its close, stop the dip's extreme ∓ 0.1 ATR5;
+        * DIRECTIONAL — the bar closes beyond the breakout candle's extreme with delta ≥ +5 % of its volume, no more
+          than EARLY_MAX_CHASE_ATR beyond the breakout close: entry at its close, stop the band's far side ∓ 0.1 ATR5;
+        each with the 1-minute pressure gate and R:R ≥ RR_MIN. A 1-minute close back inside the band cancels it.
+        One entry per break across M/N, I/J (and the C/D / E/F entries stand aside for that break)."""
+        att = next((e for e in reversed(events) if e["kind"] in ("BREAKOUT_ATTEMPT", "BREAKDOWN_ATTEMPT")), None)
+        if att is None or not closed:
+            return None
+        up = att["kind"] == "BREAKOUT_ATTEMPT"
+        fam = "M_EARLY_BREAKOUT_BUY" if up else "N_EARLY_BREAKDOWN_SELL"
+        direction = "BUY" if up else "SELL"
+        sgn = 1 if up else -1
+        i = next((k for k, b in enumerate(closed) if str(b["t"]) == str(att["t"])), None)
+        t_att = _ist(att["t"])
+        if i is None or t_att is None:
+            return None
+        if self._fast_for(lid, att["t"]):
+            taken = next((x for x in self.signals.values() if str(x.get("level_id")) == lid
+                          and str(x.get("attempt_t", ""))[11:16] == str(att["t"])[11:16]), None)  # fmt: skip
+            return None if taken is None or not str(taken["family"]).startswith(("M_", "N_")) else {
+                "family": fam, "status": f"{direction} TAKEN EARLY", "signal_id": taken["id"]}  # fmt: skip
+        w0 = t_att + dt.timedelta(minutes=5)
+        w1 = w0 + dt.timedelta(minutes=EARLY_WINDOW_MIN)
+        if i < len(closed) - 2 or (i == len(closed) - 2 and (_ist(closed[-1]["t"]) or w0) >= w0 + dt.timedelta(
+                minutes=EARLY_WINDOW_MIN)):  # fmt: skip
+            return None  # the window is over: the other entries carry on
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        x = closed[i]
+        o5, h5, l5, c5 = (float(x[k]) for k in ("o", "h", "l", "c"))
+        aa = range5(closed[: i + 1]) or 5.0
+        chk = self._trap_check(closed, i, i, up, lo_b, hi_b, self.vol_slots, run=True)
+        signs = list(chk["trap_signs"])
+        dz = chk.get("delta_z")
+        if dz is not None and dz < EARLY_MIN_DELTA_Z and not any("aggressive flow" in z for z in signs):
+            signs.append(f"breakout candle delta z {dz:+.2f} (min +{EARLY_MIN_DELTA_Z})")
+        signs = [z.replace("confirmation candle", "breakout candle") for z in signs]
+        q = float((quality or {}).get("score") or 0.0)
+        bias = ctx.get("bias")
+        counter = (bias == "BEARISH" and up) or (bias == "BULLISH" and not up)
+        armed = [
+            {"n": 21, "gate": "Sound breakout candle", "pass": not signs,
+             "why": "; ".join(signs) or ", ".join(f"{k} {chk.get(k)}" for k in (
+                 "displacement_atr", "delta_z", "rvol", "conf_delta_share", "wick"))},
+            {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+            {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+             "why": f"market bias {bias}" + ("; countertrend" if counter else "")},
+            {"n": 6, "gate": "Data quality", "pass": live_now,
+             "why": "live" if live_now else "decided in a catch-up after a restart"},
+        ]  # fmt: skip
+        if not all(g["pass"] for g in armed):
+            return {"family": fam, "status": "NO EARLY ENTRY — BREAKOUT CANDLE NOT SOUND ENOUGH", "gates": armed,
+                    "why": [g["why"] for g in armed if not g["pass"]]}  # fmt: skip
+        mid = (o5 + c5) / 2
+        zone = max(hi_b, mid) if up else min(lo_b, mid)  # how far back a 1-minute dip may come: band … body middle
+        mins = [b for b in bars if not b.get("forming") and (t := _ist(b.get("t"))) is not None and w0 <= t < w1]
+        why: list[str] = []
+        for b in mins:
+            o, h, lo, c = (float(b[k]) for k in ("o", "h", "l", "c"))
+            if (c < hi_b) if up else (c > lo_b):
+                return {"family": fam, "status": "NO EARLY ENTRY — CLOSED BACK INSIDE THE LEVEL", "gates": armed,
+                        "why": [f"{str(b['t'])[11:16]} 1-minute close {c:.1f} back in the band"]}  # fmt: skip
+            d1, v1 = _f(b.get("delta")), float(b.get("v") or 0)
+            share = None if d1 is None or v1 <= 0 else sgn * d1 / v1
+            rng = max(h - lo, 1e-9)
+            dipped = lo <= zone if up else h >= zone
+            back = (c > o or (c - lo) / rng >= 0.5) if up else (c < o or (h - c) / rng >= 0.5)
+            retr = dipped and back and d1 is not None and sgn * d1 >= 0
+            dirn = (
+                ((c > h5) if up else (c < l5))
+                and share is not None
+                and share >= CONF_MIN_DELTA_SHARE
+                and sgn * (c - c5) <= EARLY_MAX_CHASE_ATR * aa
+            )
+            if not (retr or dirn):
+                continue
+            trig = "RETRACEMENT" if retr else "DIRECTIONAL"
+            entry = c
+            stop = ((lo if retr else lo_b) - 0.1 * aa) if up else ((h if retr else hi_b) + 0.1 * aa)
+            opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                          and str(z.get("id")) != lid) if up else sorted(
+                (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+                 and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+            target = self._target_for(entry, up, opp, aa)
+            risk = abs(entry - stop)
+            rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+            econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+            option = self._contract(rows, direction, entry, stop, target)
+            pg = self._entry_pressure_gate(direction, option, bars, str(b["t"]))
+            g7 = {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+                  and (econ is None or bool(econ.get("edge_ok"))),
+                  "why": "no target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"}  # fmt: skip
+            g22 = {"n": 22, "gate": "1-minute entry", "pass": True,
+                   "why": f"{trig.lower()} on {str(b['t'])[11:16]}: close {c:.1f}, delta "
+                   f"{'?' if share is None else f'{share:+.0%}'}"}  # fmt: skip
+            gates = [*armed, g22, pg, g7, {"n": 9, "gate": "Risk controls", "pass": True, "why": GATE9_WHY}]
+            if not (pg["pass"] and g7["pass"]):
+                why = [f"{str(b['t'])[11:16]} {trig.lower()}: " + "; ".join(
+                    str(g["why"]) for g in (pg, g7) if not g["pass"])]  # fmt: skip
+                continue
+            sid = f"{fam}:{lid}:{str(att['t'])[11:16]}"
+            self.signals[sid] = {
+                "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+                "band": [lo_b, hi_b], "t": b["t"], "attempt_t": att["t"], "trigger": trig,
+                "entry": round(entry, 2), "invalidation": round(stop, 2), "option": option,
+                "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+                "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+                "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+                "history": [{"t": b["t"], "state": f"{direction}_CONFIRMED", "price": round(entry, 2),
+                             "why": f"early 1-minute {trig.lower()} entry after the {str(att['t'])[11:16]} breakout "
+                             f"candle", "option": option}],
+            }  # fmt: skip
+            self.dirty = True
+            return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+        if len(mins) >= EARLY_WINDOW_MIN:
+            return {"family": fam, "status": "NO EARLY ENTRY IN THE 5 MINUTES", "gates": armed,
+                    "why": why or ["no retracement or directional 1-minute entry"]}  # fmt: skip
+        return {"family": fam, "status": "EARLY ENTRY ARMED — WATCHING THE 1-MINUTE BARS", "gates": armed,
+                "why": why}  # fmt: skip
 
     def _trapped(  # noqa: PLR0917
         self, lid: str, lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any],
@@ -2468,6 +2614,7 @@ class SrBattle:
             "pullback": self.pullbacks.get(lid),
             "reversal": self.reversals.get(lid),
             "trapped": self.trapped.get(lid),
+            "early": self.early.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],
             "current": price is not None and float(lv["low"]) - 3 <= price <= float(lv["high"]) + 3,
