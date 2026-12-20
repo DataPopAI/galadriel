@@ -206,6 +206,10 @@ HELD_RETEST_WINDOW = (
     3  # a held retest may confirm on any of the 3 candles after it, while each holds (owner 2026-12-19)
 )
 REVERSAL_WINDOW = 3  # a failed break must close through the band's other side within 3 candles of the failure
+REBREAK_WINDOW = 12  # O / P: a contested break is followed for up to 12 five-minute candles (an hour)
+REBREAK_MIN_DISP_ATR = 0.15  # the resolving candle closes ≥ 0.15 ATR5 beyond the band (the earlier tests stand in
+# for the missing distance; delta, RVol and wick limits unchanged)
+REBREAK_HOLD_ATR = 1.0  # while contested, no close more than 1 ATR5 back on the other side of the band
 BREAK_MAX_AGE_CANDLES = 12  # a breakout-retest needs a break confirmed within the last hour (12 five-minute candles)
 PB_WINDOW_MIN = 30  # the pullback setup lives 30 minutes after the confirmation candle closes
 
@@ -277,6 +281,7 @@ class SrBattle:
         self.rows_at: dict[int, dict[tuple[str, float], dict[str, float]]] = {}
         self.traps_seen: dict[int, list[dict[str, Any]]] = {}
         self.early: dict[str, dict[str, Any]] = {}  # M / N: the early 1-minute entry's status per level
+        self.rebreak: dict[str, dict[str, Any]] = {}  # O / P: a contested break's resolution, per level
         # the evidence layer (owner 2026-12-21 01:30, display / recording only): build-up per level, cleaned chain
         self.buildup_calc = BuildUp()
         self.buildup: dict[str, dict[str, Any]] = {}
@@ -490,6 +495,12 @@ class SrBattle:
                 self.early[lid] = ee
             else:
                 self.early.pop(lid, None)
+            rb = self._rebreak(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid), live_now,
+                               bars)  # fmt: skip
+            if rb is not None:
+                self.rebreak[lid] = rb
+            else:
+                self.rebreak.pop(lid, None)
             rv = self._reversal(lid, lv, events.get(lid) or [], closed, ctx, targets, rows, quality.get(lid),
                                 live_now)  # fmt: skip
             if rv is not None:
@@ -1725,7 +1736,7 @@ class SrBattle:
         """Whether a fast-entry signal was already taken for this level's break (one entry per break)."""
         tag = str(attempt_t or "")[11:16]
         return bool(tag) and any(
-            str(x.get("family", "")).startswith(("I_", "J_", "M_", "N_")) and str(x.get("level_id")) == lid
+            str(x.get("family", "")).startswith(("I_", "J_", "M_", "N_", "O_", "P_")) and str(x.get("level_id")) == lid
             and str(x.get("attempt_t", ""))[11:16] == tag for x in self.signals.values()
         )  # fmt: skip
 
@@ -2003,6 +2014,151 @@ class SrBattle:
                     "why": why or ["no retracement or directional 1-minute entry"]}  # fmt: skip
         return {"family": fam, "status": "EARLY ENTRY ARMED — WATCHING THE 1-MINUTE BARS", "gates": armed,
                 "why": why}  # fmt: skip
+
+    def _rebreak(  # noqa: PLR0917
+        self, lid: str, lv: Mapping[str, Any], events: Sequence[Mapping[str, Any]],
+        closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any], targets: Sequence[Mapping[str, Any]],
+        rows: Sequence[Mapping[str, Any]], quality: Mapping[str, Any] | None, live_now: bool,
+        bars: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any] | None:  # fmt: skip
+        """Families O (contested breakout resolved up → BUY) / P (down → SELL), owner 2026-12-21 02:23: "just selling
+        at one candle we can't ignore the future possibilities of a directional move".
+
+        A break attempt that was refused — it failed back through the level, or it confirmed with trap signs (18 Dec
+        10:05 at ~25690: +33 % delta on 0.46× volume, then −34 % at 10:10) — opens a CONTEST at that level for up to
+        REBREAK_WINDOW candles. While it lasts the engine keeps reading every candle:
+        * price HOLDS near the level (no close more than REBREAK_HOLD_ATR back on the other side of the band);
+        * buyers keep BUILDING (for a BUY): lows not lower in the window's second half than its first, and the summed
+          delta of the whole contest (z = Σ/(σ·√n)) ≥ TRAP_MIN_DELTA_Z the break's way;
+        * the RESOLVING candle (the one that just closed) closes beyond the band by ≥ REBREAK_MIN_DISP_ATR and above
+          every close since the first attempt, with delta ≥ +5 % of its volume, RVol ≥ 1.1 (the volume limit is kept)
+          and a wick back toward the level < 50 %.
+        The entry is that close (18 Dec: the 10:40 breakout). Stop: the contest's lowest low (not more than 0.5 ATR5
+        beyond the band) ∓ 0.1 ATR5; the same quality / context / live / 1-minute pressure / R:R gates. One entry per
+        contest, and none when another setup already entered at this level since the first attempt."""
+        if len(closed) < 4:
+            return None
+        last = closed[-1]
+        lo_b, hi_b = float(lv["low"]), float(lv["high"])
+        lc = float(last["c"])
+        up = lc > hi_b
+        if not up and lc >= lo_b:
+            return None
+        sgn = 1 if up else -1
+        kinds = ("BREAKOUT_ATTEMPT",) if up else ("BREAKDOWN_ATTEMPT",)
+        idx = {str(b["t"]): i for i, b in enumerate(closed)}
+        n = len(closed)
+        first = None
+        for e in events:  # the earliest refused attempt this way within the window
+            i0 = idx.get(str(e["t"]))
+            if e["kind"] not in kinds or i0 is None or i0 >= n - 1 or n - 1 - i0 > REBREAK_WINDOW:
+                continue
+            res = next((x for x in events if str(x.get("attempt_t")) == str(e["t"])), None)
+            refused = res is None or res["kind"].startswith("FAILED") or res["kind"].endswith(
+                ("_UNCONFIRMED", "_STALLED")) or ("clean" in res and not res.get("clean"))  # fmt: skip
+            if refused:
+                first = (i0, e)
+                break
+        if first is None:
+            return None
+        i0, e0 = first
+        fam = "O_REBREAK_BUY" if up else "P_REBREAK_SELL"
+        direction = "BUY" if up else "SELL"
+        sid = f"{fam}:{lid}:{str(e0['t'])[11:16]}"
+        if sid in self.signals:
+            return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
+        if any(str(x.get("level_id")) == lid and str(x.get("t")) >= str(e0["t"]) for x in self.signals.values()):
+            return None  # another setup already entered at this level during the contest
+        win = list(closed[i0 : n - 1])
+        aa = range5(closed) or 5.0
+        back = REBREAK_HOLD_ATR * aa
+        hold = all((float(b["c"]) >= lo_b - back) if up else (float(b["c"]) <= hi_b + back) for b in win)
+        half = max(1, len(win) // 2)
+        ext1 = [float(b["l"]) if up else float(b["h"]) for b in win[:half]]
+        ext2 = [float(b["l"]) if up else float(b["h"]) for b in win[half:]] or ext1
+        building = (min(ext2) >= min(ext1)) if up else (max(ext2) <= max(ext1))
+        run = [*win, last]
+        prior = [float(b["delta"]) for b in closed[max(0, i0 - 24) : i0] if b.get("delta_known")]
+        scale = 1.4826 * statistics.median([abs(d) for d in prior]) if len(prior) >= 3 else None
+        kn = [float(b["delta"]) for b in run if b.get("delta_known")]
+        dz = None if not scale or not kn else sgn * sum(kn) / (scale * math.sqrt(len(kn)))
+        fresh = (lc > max(float(b["c"]) for b in win)) if up else (lc < min(float(b["c"]) for b in win))
+        disp = ((lc - hi_b) if up else (lo_b - lc)) / aa
+        v, d = float(last.get("v") or 0), (float(last["delta"]) if last.get("delta_known") else None)
+        share = None if d is None or v <= 0 else sgn * d / v
+        rv = rvol_of((last,), self.vol_slots)
+        o, h, lo = float(last["o"]), float(last["h"]), float(last["l"])
+        wick = ((min(o, lc) - lo) if up else (h - max(o, lc))) / max(h - lo, 1e-9)
+        signs = []
+        if not hold:
+            signs.append(f"price fell more than {REBREAK_HOLD_ATR} ATR5 back through the level during the contest")
+        if not building:
+            signs.append("the contest's lows kept falling" if up else "the contest's highs kept rising")
+        if dz is None:
+            signs.append("delta unknown")
+        elif dz < TRAP_MIN_DELTA_Z:
+            signs.append(f"no flow built over the {len(run)} candles (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
+        if not fresh:
+            signs.append("not a new extreme since the first attempt")
+        if disp < REBREAK_MIN_DISP_ATR:
+            signs.append(f"weak displacement ({disp:.2f} ATR5, min {REBREAK_MIN_DISP_ATR})")
+        if share is None or share < CONF_MIN_DELTA_SHARE:
+            signs.append(f"resolving candle delta {'unknown' if share is None else f'{share:+.0%}'} "
+                         f"(needs ≥ +{CONF_MIN_DELTA_SHARE:.0%})")  # fmt: skip
+        if rv is not None and rv < TRAP_MIN_RVOL:
+            signs.append(f"low relative volume (RVol {rv:.2f}×, min {TRAP_MIN_RVOL})")
+        if wick >= TRAP_MAX_WICK:
+            signs.append(f"resolving candle rejected back toward the level ({wick:.0%} wick)")
+        q = float((quality or {}).get("score") or 0.0)
+        bias = ctx.get("bias")
+        counter = (bias == "BEARISH" and up) or (bias == "BULLISH" and not up)
+        entry = lc
+        cext = min(float(b["l"]) for b in run) if up else max(float(b["h"]) for b in run)
+        cext = max(cext, lo_b - 0.5 * aa) if up else min(cext, hi_b + 0.5 * aa)
+        stop = cext - sgn * 0.1 * aa
+        opp = sorted(float(z["low"]) for z in targets if float(z["low"]) >= entry + 0.5 * aa
+                      and str(z.get("id")) != lid) if up else sorted(
+            (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
+             and str(z.get("id")) != lid), reverse=True)  # fmt: skip
+        target = self._target_for(entry, up, opp, aa)
+        risk = abs(entry - stop)
+        rr = None if target is None or risk <= 0 else abs(target - entry) / risk
+        econ = self._economics(rows, direction, None if target is None else abs(target - entry))
+        option = self._contract(rows, direction, entry, stop, target)
+        lt = _ist(last["t"])
+        pg = (self._entry_pressure_gate(direction, option, bars, (lt + dt.timedelta(minutes=4)).isoformat())
+              if bars and lt is not None else {"n": 18, "gate": "1-minute pressure", "pass": True,
+                                                "why": "no 1-minute bars: not judged"})  # fmt: skip
+        gates = [
+            {"n": 23, "gate": "Contest resolved", "pass": not signs,
+             "why": "; ".join(signs) or f"first attempt {str(e0['t'])[11:16]}, {len(run)} candles, delta z "
+             f"{dz:+.2f}, displacement {disp:.2f} ATR5, RVol {rv}, delta {share:+.0%}"},
+            pg,
+            {"n": 2, "gate": "Valid level", "pass": q >= QUALITY_MIN, "why": f"level quality {q:.0f}"},
+            {"n": 5, "gate": "Context", "pass": not counter and not ctx.get("jump"),
+             "why": f"market bias {bias}" + ("; countertrend" if counter else "")},
+            {"n": 6, "gate": "Data quality", "pass": live_now,
+             "why": "live" if live_now else "decided in a catch-up after a restart"},
+            {"n": 7, "gate": "Risk / reward", "pass": rr is not None and rr >= RR_MIN
+             and (econ is None or bool(econ.get("edge_ok"))),
+             "why": "no target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
+            {"n": 9, "gate": "Risk controls", "pass": True, "why": GATE9_WHY},
+        ]  # fmt: skip
+        if not all(g["pass"] for g in gates):
+            return {"family": fam, "status": f"CONTESTED SINCE {str(e0['t'])[11:16]} — NOT RESOLVED", "gates": gates,
+                    "why": [str(g["why"]) for g in gates if not g["pass"]]}  # fmt: skip
+        self.signals[sid] = {
+            "id": sid, "family": fam, "direction": direction, "level_id": lid, "level": float(lv["price"]),
+            "band": [lo_b, hi_b], "t": last["t"], "attempt_t": last["t"], "first_attempt_t": e0["t"],
+            "trigger": "CONTEST RESOLVED", "entry": round(entry, 2), "invalidation": round(stop, 2), "option": option,
+            "target": None if target is None else round(target, 2), "rr": None if rr is None else round(rr, 2),
+            "score": round(min(100.0, 50 + 10 * (rr or 0) + (q - 40) / 2), 1), "D": 0.0,
+            "state": f"{direction}_CONFIRMED", "confidence": "MEDIUM", "gates": gates,
+            "history": [{"t": last["t"], "state": f"{direction}_CONFIRMED", "price": round(entry, 2),
+                         "why": f"contest since {str(e0['t'])[11:16]} resolved the break's way", "option": option}],
+        }  # fmt: skip
+        self.dirty = True
+        return {"family": fam, "status": f"{direction} CONFIRMED", "signal_id": sid}
 
     def _trapped(  # noqa: PLR0917
         self, lid: str, lv: Mapping[str, Any], closed: Sequence[Mapping[str, Any]], ctx: Mapping[str, Any],
@@ -2714,6 +2870,7 @@ class SrBattle:
             "reversal": self.reversals.get(lid),
             "trapped": self.trapped.get(lid),
             "early": self.early.get(lid),
+            "rebreak": self.rebreak.get(lid),
             "buildup": self.buildup.get(lid),
             "signal": signal, "last_decision": None if last is None else (last.get("decision") or {}).get("status"),
             "signal_id": None if sig is None else sig["id"],

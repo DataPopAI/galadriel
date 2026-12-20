@@ -312,6 +312,8 @@ const FAMILY: Record<string, string> = {
   L_TRAPPED_BUYERS_SELL: "Trapped buyers SELL",
   M_EARLY_BREAKOUT_BUY: "Early 1-min breakout BUY",
   N_EARLY_BREAKDOWN_SELL: "Early 1-min breakdown SELL",
+  O_REBREAK_BUY: "Contested breakout resolved BUY",
+  P_REBREAK_SELL: "Contested breakdown resolved SELL",
 };
 export const familyName = (f: string | null | undefined): string =>
   f ? (FAMILY[f] ?? f) : "—";
