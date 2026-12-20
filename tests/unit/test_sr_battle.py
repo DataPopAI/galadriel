@@ -87,7 +87,9 @@ def test_touch_verdicts_and_dominance_follow_the_whole_battle() -> None:
     # buyer dominance is not a BUY: the first two touches fight a falling market (countertrend gate)
     first = at[0]["decision"]
     assert first["family"] == "A_SUPPORT_REJECTION_BUY"
-    assert first["status"] == "NO TRADE — REJECTION SETUPS ARE OFF"  # owner 2026-12-18: confirmed breakouts only
+    # owner 2026-12-20: rejections are analysed again; this one fights a falling market and lacks confirmation
+    assert first["status"].startswith("NO TRADE")
+    assert any(g["gate"] == "Rejection held, no trap" for g in first["gates"])
     assert not res["signals"]
 
 
@@ -745,3 +747,28 @@ def test_option_map_near_the_open_strike_goes_to_its_bigger_side_and_ids_follow_
     z2 = ol.zones(25635.0)
     assert not any(x["slot"] == "FLIP" for x in z2)
     assert any("gamma flip" in s for x in z2 for s in x["sources"])
+
+
+def test_rejection_check_uses_the_breakout_limits_and_target_falls_back() -> None:
+    """Owner 2026-12-20 23:48: a held rejection needs a wick into the band ≥ 40 %, defending delta z ≥ 0.5 and RVol ≥
+    1.1 (not loosened); with no opposing level the target is the projected p80 extreme, else 2 ATR5."""
+    base = _base_above()
+    for i, b in enumerate(base):
+        b["start"] = i * 5
+    touch = {**_k(12, 104, 105, 97, 103.5, 900, 1600), "start": 60}  # 86 % lower wick, buying, volume 1.6x
+    conf = {**_k(13, 103.5, 106, 103, 105.5, 400, 1200), "start": 65}
+    sb = SrBattle()
+    sb.vol_slots = {str(x["t"])[11:16]: 1000.0 for x in [*base, touch, conf]}
+    closed = [*base, touch, conf]
+    assert sb._rejection_check(closed, {"start": 60}, conf, 1, 98.0, 102.0) == []
+    weak = {**touch, "v": 700, "delta": 50.0}  # thin and flat: refused on flow and volume
+    signs = sb._rejection_check([*base, weak, conf], {"start": 60}, {**conf, "v": 600, "delta": 10.0}, 1, 98.0, 102.0)
+    assert any("relative volume" in x for x in signs)
+    assert any("defending flow" in x for x in signs)
+    nowick = {**touch, "o": 99.0, "l": 98.5, "c": 104.5}
+    assert any("wick" in x for x in sb._rejection_check([*base, nowick, conf], {"start": 60}, conf, 1, 98.0, 102.0))
+    # targets: a level first; none -> the expected range's p80 projection; none ahead -> 2 ATR5
+    assert sb._target_for(105.5, True, [120.0], 4.0) == 120.0
+    sb.expected = {"proj_high_p80": 118.0, "proj_low_p80": 90.0}
+    assert sb._target_for(105.5, True, [], 4.0) == 118.0
+    assert sb._target_for(117.0, True, [], 4.0) == 125.0  # the projection is too close: 2 ATR5

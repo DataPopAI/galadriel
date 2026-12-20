@@ -977,6 +977,12 @@ class LiveView:
                 prev_iv = self.static.get("prev_atm_iv")
                 sig, table = sigma_of(self.vix_open, _num(prev_iv))
                 today = bands(o, sig, table, self.static.get("expected_calib") or {}, hi, lo, minute)
+                if today is not None:  # the battle engine's target when no level lies ahead (owner 2026-12-20)
+                    lvx = today.get("live") or {}
+                    self.battle.expected = {
+                        "proj_high_p80": (lvx.get("proj_high") or {}).get("p80") or today["up"]["p80"],
+                        "proj_low_p80": (lvx.get("proj_low") or {}).get("p80") or today["down"]["p80"],
+                    }
                 if today is not None and self.optlv.band_pts is None:  # the options map's fixed band (p90 moves)
                     self.optlv.band_pts = max(today["up"]["p90"] - o, o - today["down"]["p90"])
                 if today is not None:

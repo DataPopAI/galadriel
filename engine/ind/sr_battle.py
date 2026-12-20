@@ -65,8 +65,14 @@ on closed 5-minute candles (before 14 exist: their median true range, an early r
   in the reversing third (CLV ≥ 0.67 / ≤ 0.33) — a liquidity grab, and a reversal only with that response;
 * FLIP: a confirmed break makes the level's battle role the opposite one (its id and history are kept).
 
-SIGNALS ONLY ON CONFIRMED, CLEAN BREAKOUTS (owner 2026-12-18 07:27): the rejection families A and B are analysed
-but never signal (BREAKOUT_ONLY). A breakout-retest signal needs (gate 11) a CLEAN confirmed break — a close
+REJECTIONS ARE BACK ON (owner 2026-12-20 23:48: "a system that can catch all types of moves"; they were off from
+2026-12-18 07:27, BREAKOUT_ONLY). A support-rejection BUY (A) / resistance-rejection SELL (B) needs (gate 11) a HELD
+REJECTION with the breakout's own limits, not loosened — the touching candle leaves a wick ≥ 40 % of its range into the
+band and closes on the defended side; summed delta z of the touch and confirmation candles ≥ 0.5 the defender's way;
+RVol ≥ 1.1 (touch or confirmation candle vs the same 5-minute slots of the stored sessions); no order-book trap
+against the defender — and (gate 12) the candle AFTER the touch closing beyond the band the defender's way with delta
+≥ +5 % of its volume; the entry is that close. Gates 1–8 as for every family.
+A breakout-retest signal needs (gate 11) a CLEAN confirmed break — a close
 ≥ 0.3 ATR5 beyond the band, aggressive delta with it (z ≥ 0.5 over the attempt and confirmation candles), volume
 ≥ the recent median, a confirmation candle without a ≥ 50 % wick back, no CVD divergence — nothing undoing it before
 the retest (an opposite attempt, a sweep, a failed break), no liquidity sweep trapping the breakout side on the
@@ -148,7 +154,8 @@ SETUP_MIN = 55.0
 DELTA_BAND = (0.45, 0.65)
 # owner 2026-12-18 07:27: signals ONLY on confirmed breakouts — never on fake breakouts or traps. The rejection
 # families (A, B) stay analysed and shown in the popover but never issue a signal.
-BREAKOUT_ONLY = True
+BREAKOUT_ONLY = False  # owner 2026-12-20 23:48: rejection setups A / B signal again (gate 11: held rejection)
+REJ_MIN_WICK = 0.4  # the touching candle's wick into the band, share of its range
 TRAP_MIN_DISPLACEMENT_ATR = 0.3  # the breakout must CLOSE at least this far beyond the band (attempt or confirmation)
 TRAP_MIN_DELTA_Z = 0.5  # aggressive flow with the break on the breakout candles (scale-only delta z)
 TRAP_MIN_REL_VOLUME = 1.0  # fallback (no history): participation at least the recent median on the breakout candles
@@ -254,6 +261,8 @@ class SrBattle:
         # GEX / gamma flip / PCR / 25-delta risk reversal at the candle's first and last publish
         self.rows_at: dict[int, dict[tuple[str, float], dict[str, float]]] = {}
         self.traps_seen: dict[int, list[dict[str, Any]]] = {}
+        # the day's expected range (set by the live view): projected high / low at p80, futures (target fallback)
+        self.expected: dict[str, Any] = {}
         self.desk_at: dict[int, dict[str, dict[str, float | None]]] = {}
         self.exec_sizes: list[float] = []
         self.day_ctx: dict[str, Any] = {}
@@ -1191,14 +1200,23 @@ class SrBattle:
         # as a breakout (displacement, delta z, RVol, confirmation delta, wick, CVD), the break is accepted
         cleared = None
         held_wait = False
-        if brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps:
+        rej = fam in ("A_SUPPORT_REJECTION_BUY", "B_RESISTANCE_REJECTION_SELL")
+        if rej:  # a rejection is not a break: its own anti-trap test (owner 2026-12-20 23:48)
+            nxt0 = next((b for b in closed if int(b["start"]) == int(rec["start"]) + 5), None)
+            traps_d = [z for z in self.traps_seen.get(int(rec["start"]), [])
+                       if z.get("side") == ("TRAPPED_BUYERS" if side > 0 else "TRAPPED_SELLERS")]  # fmt: skip
+            signs = self._rejection_check(closed, rec, nxt0, side, lo_b, hi_b)
+            signs += ["order book: liquidity sweep trapped the defenders on the touch" for _ in traps_d[:1]]
+        elif brk is not None and "clean" in brk and not brk.get("clean") and not after and not traps:
             held = self._held_retest(closed, str(rec["t"]), side > 0, lo_b, hi_b)
             if held is not None and held["clean"]:
                 cleared = held
                 signs = []
             elif held is not None and held.get("waiting"):
                 held_wait = True
-        gate(11, "Breakout confirmed, no trap", not signs, ("trap flag cleared by a held retest: " + ", ".join(
+        gate(11, "Rejection held, no trap" if rej else "Breakout confirmed, no trap", not signs, (
+            "held rejection: wick, delta and volume with the defender" if rej else
+            "trap flag cleared by a held retest: " + ", ".join(
             f"{k} {cleared.get(k)}" for k in ("displacement_atr", "delta_z", "rvol", "conf_delta_share",
                                               "candles_after_retest"))
             if cleared is not None else "clean break: " + ", ".join(
@@ -1259,7 +1277,7 @@ class SrBattle:
             opp = sorted((float(z["high"]) for z in all_lv if float(z["high"]) <= entry - 0.5 * aa
                           and str(z.get("id")) != str(rec["level_id"]) and z.get("state") != "RETIRED"),
                          reverse=True)  # fmt: skip
-        target = opp[0] if opp else None
+        target = self._target_for(entry, direction == "BUY", opp, aa)
         risk = abs(entry - stop)
         rr = None if target is None or risk <= 0 else abs(target - entry) / risk
         econ = self._economics(rows, direction, None if target is None else abs(target - entry))
@@ -1418,7 +1436,7 @@ class SrBattle:
                               and str(z.get("id")) != lid), reverse=False) if up else sorted(
                     (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
                      and str(z.get("id")) != lid), reverse=True)  # fmt: skip
-                target = opp[0] if opp else None
+                target = self._target_for(entry, direction == "BUY", opp, aa)
                 risk = abs(entry - stop)
                 rr = None if target is None or risk <= 0 else abs(target - entry) / risk
                 econ = self._economics(rows, direction, None if target is None else abs(target - entry))
@@ -1470,6 +1488,51 @@ class SrBattle:
                 else "PULLBACK IN THE ZONE — WAITING FOR THE 1-MINUTE TRIGGER",
                 "why": [f"impulse {abs(ext - edge):.1f} pts; deepest pullback {deepest:.0%} "
                         f"(entry zone {PB_MIN:.0%}–{PB_MAX:.0%})"]}  # fmt: skip
+
+    def _target_for(self, entry: float, up: bool, opp: Sequence[float], aa: float) -> float | None:
+        """The trade's target: the nearest valid opposing level; with none (owner 2026-12-20 23:48: never reject a
+        trade for want of a level), the day's projected high / low at p80 (engine/ind/expected_range.py) when it is
+        at least 0.5 ATR5 beyond the entry, else a measured move of 2 ATR5. R:R ≥ RR_MIN still applies to it."""
+        if opp:
+            return float(opp[0])
+        sg = 1.0 if up else -1.0
+        proj = _f((self.expected or {}).get("proj_high_p80" if up else "proj_low_p80"))
+        if proj is not None and (proj - entry) * sg >= 0.5 * aa:
+            return round(proj, 1)
+        return round(entry + sg * 2.0 * aa, 1)
+
+    def _rejection_check(  # noqa: PLR0917
+        self, closed: Sequence[Mapping[str, Any]], rec: Mapping[str, Any], nxt: Mapping[str, Any] | None, side: int,
+        lo_b: float, hi_b: float,
+    ) -> list[str]:  # fmt: skip
+        """Signs that a rejection at the level is NOT held (empty = held). The breakout's own limits, not loosened:
+        wick into the band ≥ REJ_MIN_WICK of the touch candle's range; summed delta z (touch + confirmation) ≥
+        TRAP_MIN_DELTA_Z the defender's way against the robust scale of the 24 candles before; RVol ≥ TRAP_MIN_RVOL."""
+        i = next((k for k, b in enumerate(closed) if int(b["start"]) == int(rec["start"])), None)
+        if i is None:
+            return ["touch candle not found"]
+        x = closed[i]
+        o, h, lo, c = (float(x[k]) for k in ("o", "h", "l", "c"))
+        rng = h - lo
+        wick = 0.0 if rng <= 0 else ((min(o, c) - lo) if side > 0 else (h - max(o, c))) / rng
+        out: list[str] = []
+        if wick < REJ_MIN_WICK:
+            out.append(f"no rejection wick ({wick:.0%} of the touch candle, min {REJ_MIN_WICK:.0%})")
+        if (side > 0 and c < lo_b) or (side < 0 and c > hi_b):
+            out.append("the touch candle closed through the band")
+        cands = [x, *([nxt] if nxt is not None else [])]
+        prior = [float(b["delta"]) for b in closed[max(0, i - 24) : i] if b.get("delta_known")]
+        scale = 1.4826 * statistics.median([abs(d) for d in prior]) if len(prior) >= 3 else None
+        known = [b for b in cands if b.get("delta_known")]
+        dz = None if not scale or not known else side * sum(float(b["delta"]) for b in known) / scale
+        if dz is None:
+            out.append("delta unknown")
+        elif dz < TRAP_MIN_DELTA_Z:
+            out.append(f"no defending flow (delta z {dz:+.2f}, min +{TRAP_MIN_DELTA_Z})")
+        rv = [r for r in (rvol_of((b,), self.vol_slots) for b in cands) if r is not None]
+        if rv and max(rv) < TRAP_MIN_RVOL:
+            out.append(f"low relative volume (RVol {max(rv):.2f}× usual for this time, min {TRAP_MIN_RVOL})")
+        return out
 
     def _held_retest(
         self, closed: Sequence[Mapping[str, Any]], t: str, up: bool, lo_b: float, hi_b: float
@@ -1597,7 +1660,7 @@ class SrBattle:
                       and str(z.get("id")) != lid) if up else sorted(
             (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
              and str(z.get("id")) != lid), reverse=True)  # fmt: skip
-        target = opp[0] if opp else None
+        target = self._target_for(entry, direction == "BUY", opp, aa)
         risk = abs(entry - stop)
         rr = None if target is None or risk <= 0 else abs(target - entry) / risk
         econ = self._economics(rows, direction, None if target is None else abs(target - entry))
@@ -1712,7 +1775,7 @@ class SrBattle:
                              and str(z.get("id")) != lid) if buy else sorted(
                     (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
                      and str(z.get("id")) != lid), reverse=True)  # fmt: skip
-                target = opp[0] if opp else None
+                target = self._target_for(entry, direction == "BUY", opp, aa)
                 risk = abs(entry - stop)
                 rr = None if target is None or risk <= 0 else abs(target - entry) / risk
                 econ = self._economics(rows, direction, None if target is None else abs(target - entry))
@@ -1831,7 +1894,7 @@ class SrBattle:
                       and str(z.get("id")) != lid) if buy else sorted(
             (float(z["high"]) for z in targets if float(z["high"]) <= entry - 0.5 * aa
              and str(z.get("id")) != lid), reverse=True)  # fmt: skip
-        target = opp[0] if opp else None
+        target = self._target_for(entry, direction == "BUY", opp, aa)
         risk = abs(entry - stop)
         rr = None if target is None or risk <= 0 else abs(target - entry) / risk
         econ = self._economics(rows, direction, None if target is None else abs(target - entry))
