@@ -790,3 +790,18 @@ def test_rejection_check_uses_the_breakout_limits_and_target_falls_back() -> Non
     sb.expected = {"proj_high_p80": 118.0, "proj_low_p80": 90.0}
     assert sb._target_for(105.5, True, [], 4.0) == 118.0
     assert sb._target_for(117.0, True, [], 4.0) == 125.0  # the projection is too close: 2 ATR5
+
+
+def test_held_retest_flow_adds_up_every_candle_from_the_retest() -> None:
+    """Owner 2026-12-21 00:36: the held-retest check sums delta over the retest … candidate run (z = Σ/(σ·√n)), so a
+    selling candle in between is not skipped."""
+    base = _base_above(24)
+    retest = _k(24, 104, 105, 102.5, 104.5, 300, 1200)
+    sell = _k(25, 104.5, 105, 103, 103.5, -900, 1200)  # heavy selling in between
+    cand = _k(26, 103.5, 107, 103.4, 106.8, 400, 1200)
+    closed = [*base, retest, sell, cand]
+    pair = SrBattle._trap_check(closed, 24, 26, True, 98.0, 102.0)
+    run = SrBattle._trap_check(closed, 24, 26, True, 98.0, 102.0, run=True)
+    assert pair["delta_z"] > 0  # the pair alone looks like buying
+    assert run["delta_z"] < pair["delta_z"]  # the whole run shows the selling in between
+    assert any("aggressive flow" in x for x in run["trap_signs"])

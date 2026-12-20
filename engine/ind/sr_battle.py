@@ -1006,6 +1006,7 @@ class SrBattle:
         lo_b: float,
         hi_b: float,
         slots: Mapping[str, float] | None = None,
+        run: bool = False,
     ) -> dict[str, Any]:
         """The anti-trap test of a confirmed breakout (owner 2026-12-18 07:27): the break is CLEAN only when all of
         displacement (a close ≥ 0.3 ATR5 beyond the band), aggressive flow with it (summed delta z ≥ 0.5 over the
@@ -1018,7 +1019,10 @@ class SrBattle:
         disp = max(((float(x["c"]) - hi_b) if up else (lo_b - float(x["c"]))) for x in (a, cf)) / aa
         prior = [float(x["delta"]) for x in closed[max(0, ia - 24) : ia] if x.get("delta_known")]
         scale = 1.4826 * statistics.median([abs(x) for x in prior]) if len(prior) >= 3 else None
-        kn = [x for x in (a, cf) if x.get("delta_known")]
+        # ``run`` (a held retest, owner 2026-12-21 00:36): the flow and volume of EVERY candle from the retest to the
+        # candidate, so a strong candle can neither hide nor be hidden by a weak one; else the break's two candles
+        seq = list(closed[ia : ic + 1]) if run else [a, cf]
+        kn = [x for x in seq if x.get("delta_known")]
         dsum = sum(float(x["delta"]) for x in kn)
         dz = None if not scale or not kn else sgn * dsum / (scale * math.sqrt(len(kn)))
         vols = [float(x.get("v") or 0) for x in closed[max(0, ia - 12) : ia]]
@@ -1026,7 +1030,7 @@ class SrBattle:
             (float(a.get("v") or 0) + float(cf.get("v") or 0)) / 2 / statistics.median(vols))  # fmt: skip
         # the stronger of the two candles (owner 2026-12-18 10:56): a quiet attempt candle must not hide a heavy
         # confirmation candle (18 Dec 10:35 / 10:40 at 25697 averaged 0.76 while 10:40 alone was 1.13)
-        rv_each = [x for x in (rvol_of((a,), slots), rvol_of((cf,), slots)) if x is not None]
+        rv_each = [x for x in (rvol_of((b,), slots) for b in seq) if x is not None]
         rvol = max(rv_each) if rv_each else None
         cfv, cfd = float(cf.get("v") or 0), (float(cf["delta"]) if cf.get("delta_known") else None)
         cf_share = None if cfd is None or cfv <= 0 else sgn * cfd / cfv
@@ -1597,7 +1601,7 @@ class SrBattle:
             if not (cj > hi_b if up else cj < lo_b):
                 return {**(last or {}), "clean": False, "held": False, "why": f"{str(closed[j]['t'])[11:16]} closed "
                         "back inside / through the band"}  # fmt: skip
-            chk = self._trap_check(closed, i, j, up, lo_b, hi_b, self.vol_slots)
+            chk = self._trap_check(closed, i, j, up, lo_b, hi_b, self.vol_slots, run=True)
             if chk.get("clean"):
                 return {**chk, "conf_start": int(closed[j]["start"]), "conf_t": str(closed[j]["t"]),
                         "candles_after_retest": j - i}  # fmt: skip
