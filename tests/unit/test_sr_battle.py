@@ -838,6 +838,12 @@ def test_early_one_minute_entry_after_a_sound_breakout_candle() -> None:
     s = sb.signals[out["signal_id"]]
     assert (s["family"], s["trigger"], s["entry"]) == ("M_EARLY_BREAKOUT_BUY", "RETRACEMENT", 112.8)
     assert s["entry"] < brk["c"]  # a better price than the breakout close
+    # the learning engine's record of the setup: its numbers, entry / stop / target and that every gate passed
+    cand = next(c for c in sb.cands.values() if c["family"] == "M_EARLY_BREAKOUT_BUY")
+    assert cand["passed"]
+    assert cand["untuned"] == []
+    assert cand["entry"] == 112.8
+    assert {"disp", "rr", "atr", "stop_buf"} <= set(cand["m"])
     assert s["invalidation"] < 110.5
     # one entry per break: the fast / pullback entries stand aside
     assert sb._fast_for("R109", brk["t"])

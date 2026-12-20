@@ -214,6 +214,18 @@ REVERSAL_WINDOW = 3  # a failed break must close through the band's other side w
 # stops (owner 2026-12-21 03:19): beyond the setup's own extreme AND the previous candle's low (high for a SELL), with
 # a 0.2 ATR5 buffer (was 0.1 — about the size of ordinary tick noise, so wicks stopped out good trades)
 STOP_BUFFER_ATR = 0.2
+# reasons the learning engine can tune (a failed gate whose every reason contains one of these)
+TUNABLE_KEYS = (
+    "displacement",
+    "flow",
+    "delta z",
+    "relative volume",
+    "participation",
+    "of its volume",
+    "wick",
+    "R:R",
+    "level quality",
+)
 REBREAK_WINDOW = 12  # O / P: a contested break is followed for up to 12 five-minute candles (an hour)
 # the resolving candle's minimum close beyond the band, by how strong the contest's evidence is (owner 2026-12-21
 # 02:57): STRONG 0.15 ATR5 (flow z ≥ 2× the bar, RVol ≥ 1.5, lows rising, order book or options agreeing), MODERATE
@@ -276,6 +288,71 @@ def range5_series(b5: Sequence[Mapping[str, Any]], n: int = 14) -> list[float | 
     return out
 
 
+# settings the learning engine may change (agents/strategy_learner.py, owner 2026-12-21 03:19): it writes
+# <state>/learning/overrides.json and every SrBattle applies it when it starts (each session)
+LEARNABLE = (
+    "BREAK_DISP_TIERS.NORMAL",
+    "BREAK_DISP_TIERS.STRONG",
+    "BREAK_DISP_TIERS.VERY_STRONG",
+    "REBREAK_DISP_TIERS.STRONG",
+    "REBREAK_DISP_TIERS.MODERATE",
+    "REBREAK_DISP_TIERS.WEAK",
+    "QUALITY_MIN",
+    "STOP_BUFFER_ATR",
+    "TRAP_MAX_WICK",
+    "TRAP_MIN_RVOL",
+    "TRAP_MIN_DELTA_Z",
+    "CONF_MIN_DELTA_SHARE",
+    "RR_MIN",
+)
+
+
+def apply_overrides(path: Path | None = None) -> dict[str, float]:
+    """Set this module's learnable settings from the learning engine's overrides (none, or an unreadable file: the
+    defaults stand). Only LEARNABLE names are applied; returns what was applied."""
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+
+    p = path or (state_dir() / "learning" / "overrides.json")
+    try:
+        params = (json.loads(p.read_text()) or {}).get("params") or {}
+    except (OSError, ValueError):
+        return {}
+    return apply_overrides_dict(params if isinstance(params, dict) else {})
+
+
+def apply_overrides_dict(params: Mapping[str, Any]) -> dict[str, float]:
+    """Set the LEARNABLE settings named in ``params``; returns what was applied."""
+    done: dict[str, float] = {}
+    g = globals()
+    for name, val in params.items():
+        if name not in LEARNABLE or not isinstance(val, (int, float)):
+            continue
+        if "." in name:
+            d, k = name.split(".", 1)
+            if isinstance(g.get(d), dict) and k in g[d]:
+                g[d][k] = float(val)
+                done[name] = float(val)
+        elif name in g:
+            g[name] = float(val)
+            done[name] = float(val)
+    if "REBREAK_DISP_TIERS.STRONG" in done:
+        g["REBREAK_MIN_DISP_ATR"] = g["REBREAK_DISP_TIERS"]["STRONG"]
+    return done
+
+
+def current_params() -> dict[str, float]:
+    """The learnable settings as the engine uses them now."""
+    g = globals()
+    out: dict[str, float] = {}
+    for name in LEARNABLE:
+        if "." in name:
+            d, k = name.split(".", 1)
+            out[name] = float(g[d][k])
+        else:
+            out[name] = float(g[name])
+    return out
+
+
 class SrBattle:
     def __init__(self, path: Path | None = None, costs: CostSchedule | None = None, lot: int = 65) -> None:
         self.path, self.costs, self.lot = path, costs, lot
@@ -293,6 +370,9 @@ class SrBattle:
         self.traps_seen: dict[int, list[dict[str, Any]]] = {}
         self.early: dict[str, dict[str, Any]] = {}  # M / N: the early 1-minute entry's status per level
         self.rebreak: dict[str, dict[str, Any]] = {}  # O / P: a contested break's resolution, per level
+        self.cands: dict[str, dict[str, Any]] = {}  # every setup evaluation, for the learning engine
+        self.learned = apply_overrides() if path is not None else {}  # live only; tests and replays use the code
+        self._cands_loaded = False
         # the evidence layer (owner 2026-12-21 01:30, display / recording only): build-up per level, cleaned chain
         self.buildup_calc = BuildUp()
         self.buildup: dict[str, dict[str, Any]] = {}
@@ -1415,6 +1495,12 @@ class SrBattle:
                "breakout": None if brk is None else {k: brk.get(k) for k in (
                    "t", "attempt_t", "displacement_atr", "delta_z", "rel_volume", "wick", "cvd_divergence", "clean",
                    "trap_signs")}}  # fmt: skip
+        if not out["pending"] and not provisional:  # the learning engine's record (owner 2026-12-21 03:19)
+            b0 = brk or {}
+            self._cand(fam, str(rec["level_id"]), (nxt or rec)["t"], direction, entry, stop, target, gates, 5,
+                       {"disp": b0.get("displacement_atr"), "dz": b0.get("delta_z"), "rvol": b0.get("rvol"),
+                        "share": b0.get("conf_delta_share"), "wick": b0.get("wick"), "tier": b0.get("tier"),
+                        "disp_min": b0.get("disp_min"), "rr": rr, "q": q, "atr": aa})  # fmt: skip
         if (
             ok
             and not provisional
@@ -1561,6 +1647,7 @@ class SrBattle:
                     {"n": 9, "gate": "Risk controls", "pass": True,
                      "why": GATE9_WHY},
                 ]  # fmt: skip
+                self._cand(fam, lid, b["t"], direction, entry, stop, target, gates, 1, {"rr": rr, "q": q, "atr": aa})
                 if not all(g["pass"] for g in gates):
                     return {"family": fam, "status": "NO TRADE — INSUFFICIENT CONFIRMATION", "gates": gates,
                             "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
@@ -1617,6 +1704,21 @@ class SrBattle:
                 sg_["regime"] = {"time": "OPEN_15" if hm < "09:30" else "LAST_30" if hm >= "15:00" else "MID",
                                  "expiry_day": bool(self.day_ctx.get("expiry_day")),
                                  "day_type": (self.day_ctx.get("day_type") or None)}  # fmt: skip
+        if self.path is not None and self.cands:  # the learning engine's candidates of the day (rewritten whole)
+            try:
+                cp = self.path.with_name(f"candidates_{now.date().isoformat()}.json")
+                if not self._cands_loaded:  # a restart keeps the morning's candidates
+                    self._cands_loaded = True
+                    if cp.exists():
+                        old = {
+                            f"{c['family']}:{c['level_id']}:{str(c['t'])[11:16]}": c for c in json.loads(cp.read_text())
+                        }
+                        self.cands = old | self.cands
+                tmp = cp.with_suffix(".tmp")
+                tmp.write_text(json.dumps(list(self.cands.values()), default=str))
+                tmp.replace(cp)
+            except (OSError, ValueError, KeyError):
+                log.debug("candidates not written", exc_info=True)
         if self.path is not None and rec:
             try:
                 with self.path.with_name(f"buildup_{now.date().isoformat()}.jsonl").open("a") as fh:
@@ -1625,6 +1727,31 @@ class SrBattle:
                              + "\n")  # fmt: skip
             except OSError:
                 log.debug("build-up record not written", exc_info=True)
+
+    def _cand(  # noqa: PLR0917
+        self, fam: str | None, lid: str, t: Any, direction: str | None, entry: float | None, stop: float | None,
+        target: float | None, gates: Sequence[Mapping[str, Any]], bar_min: int, m: Mapping[str, Any],
+    ) -> None:  # fmt: skip
+        """The learning engine's record of one setup evaluation (agents/strategy_learner.py, owner 2026-12-21 03:19):
+        its numbers (``m``), entry / stop / target, whether every gate passed, and the failed reasons the learner
+        cannot tune (context, data, pressure, structure …) — a candidate with any of those is never re-admitted."""
+        if fam is None or entry is None or stop is None:
+            return
+        untuned = []
+        for g in gates:
+            if g.get("pass"):
+                continue
+            for part in (x.strip() for x in str(g.get("why") or "").split(";") if x.strip()):
+                if not any(k in part for k in TUNABLE_KEYS):
+                    untuned.append(f"{g.get('n')}:{part[:60]}")
+        self.cands[f"{fam}:{lid}:{str(t)[11:16]}"] = {
+            "family": fam, "level_id": lid, "t": str(t), "bar_min": bar_min, "direction": direction,
+            "entry": round(float(entry), 2), "stop": round(float(stop), 2),
+            "target": None if target is None else round(float(target), 2),
+            "passed": all(g.get("pass") for g in gates), "untuned": untuned,
+            "m": {k: (round(float(v), 4) if isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+                  for k, v in [*m.items(), ("stop_buf", STOP_BUFFER_ATR)] if v is not None},
+        }  # fmt: skip
 
     def _bu_confirm(self, lid: str, up: bool) -> bool:
         """Whether the evidence layer's order-book or options family agrees (score ≥ 0.2) with a break this way."""
@@ -1899,6 +2026,26 @@ class SrBattle:
             {"n": 9, "gate": "Risk controls", "pass": True,
              "why": GATE9_WHY},
         ]  # fmt: skip
+        self._cand(
+            fam,
+            lid,
+            cf["t"],
+            direction,
+            entry,
+            stop,
+            target,
+            gates,
+            5,
+            {
+                "disp": chk.get("displacement_atr"),
+                "dz": chk.get("delta_z"),
+                "rvol": chk.get("rvol"),
+                "share": chk.get("conf_delta_share"),
+                "rr": rr,
+                "q": q,
+                "atr": aa,
+            },
+        )
         if not all(g["pass"] for g in gates):
             return {"family": fam, "status": f"NO FAST ENTRY ON THE {trigger}", "gates": gates,
                     "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
@@ -2032,6 +2179,10 @@ class SrBattle:
                    "why": f"{trig.lower()} on {str(b['t'])[11:16]}: close {c:.1f}, delta "
                    f"{'?' if share is None else f'{share:+.0%}'}"}  # fmt: skip
             gates = [*armed, g22, pg, g7, {"n": 9, "gate": "Risk controls", "pass": True, "why": GATE9_WHY}]
+            self._cand(fam, lid, b["t"], direction, entry, stop, target, gates, 1,
+                       {"disp": chk.get("displacement_atr"), "dz": chk.get("delta_z"), "rvol": chk.get("rvol"),
+                        "share": chk.get("conf_delta_share"), "wick": chk.get("wick"), "tier": chk.get("tier"),
+                        "disp_min": chk.get("disp_min"), "rr": rr, "q": q, "atr": aa})  # fmt: skip
             if not (pg["pass"] and g7["pass"]):
                 why = [f"{str(b['t'])[11:16]} {trig.lower()}: " + "; ".join(
                     str(g["why"]) for g in (pg, g7) if not g["pass"])]  # fmt: skip
@@ -2194,6 +2345,29 @@ class SrBattle:
              "why": "no target" if rr is None else f"R:R {rr:.2f} (min {RR_MIN})"},
             {"n": 9, "gate": "Risk controls", "pass": True, "why": GATE9_WHY},
         ]  # fmt: skip
+        self._cand(
+            fam,
+            lid,
+            last["t"],
+            direction,
+            entry,
+            stop,
+            target,
+            gates,
+            5,
+            {
+                "disp": disp,
+                "dz": dz,
+                "rvol": rv,
+                "share": share,
+                "wick": wick,
+                "tier": tier,
+                "disp_min": min_disp,
+                "rr": rr,
+                "q": q,
+                "atr": aa,
+            },
+        )
         if not all(g["pass"] for g in gates):
             return {"family": fam, "status": f"CONTESTED SINCE {str(e0['t'])[11:16]} — NOT RESOLVED", "gates": gates,
                     "why": [str(g["why"]) for g in gates if not g["pass"]]}  # fmt: skip
@@ -2321,6 +2495,18 @@ class SrBattle:
                     {"n": 9, "gate": "Risk controls", "pass": True,
                      "why": GATE9_WHY},
                 ]  # fmt: skip
+                self._cand(
+                    fam,
+                    lid,
+                    last["t"],
+                    direction,
+                    entry,
+                    stop,
+                    target,
+                    gates,
+                    5,
+                    {"wick": wick, "trap_share": share, "rvol": rv, "share": lshare, "rr": rr, "q": q, "atr": aa},
+                )
                 if not all(g["pass"] for g in gates):
                     return {"family": fam, "status": f"NO TRADE — {pattern} NOT CONFIRMED", "gates": gates,
                             "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip
@@ -2422,6 +2608,31 @@ class SrBattle:
             {"n": 9, "gate": "Risk controls", "pass": True,
              "why": GATE9_WHY},
         ]  # fmt: skip
+        self._cand(
+            fam,
+            lid,
+            cf["t"],
+            direction,
+            entry,
+            stop,
+            target,
+            gates,
+            5,
+            {
+                **{
+                    "disp": trap.get("displacement_atr"),
+                    "dz": trap.get("delta_z"),
+                    "rvol": trap.get("rvol"),
+                    "share": trap.get("conf_delta_share"),
+                    "wick": trap.get("wick"),
+                    "tier": trap.get("tier"),
+                    "disp_min": trap.get("disp_min"),
+                },
+                "rr": rr,
+                "q": q,
+                "atr": aa,
+            },
+        )
         if not all(g["pass"] for g in gates):
             return {"family": fam, "status": "NO TRADE — REVERSAL NOT CONFIRMED", "gates": gates,
                     "why": [g["why"] for g in gates if not g["pass"]]}  # fmt: skip

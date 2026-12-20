@@ -22,6 +22,9 @@ fi
 if [[ -f "$REC/$today/chain.galrec" ]]; then
   .venv/bin/python tools/chain_archive.py day "$today" || rc=1
 fi
+# every recorded day: the S/R battle learning engine (owner 2026-12-21 03:19; agents/strategy_learner.py) grades the
+# last 30 days' setups, rolls back or applies one safe-bounded change for the next session, and writes the AI review
+.venv/bin/python tools/strategy_learn.py || rc=1
 # every trading day: reconcile the day's paper / live trades into the Trading Journal (trade_log). Idempotent by
 # trade_id; the supervisor already journals live through the WAL — this catches anything the WAL could not write
 # (owner 2026-12-14 05:04). Exit 2 = a day still has trades missing from the journal (logged, alerts the unit).
