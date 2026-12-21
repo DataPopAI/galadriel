@@ -1,0 +1,170 @@
+"""Post-session store for the swing watchlist (owner 2026-12-21 13:55; engine/plumbing/swing_store.py).
+
+    tools/swing_archive.py [--day YYYY-MM-DD] [--no-replay] [--no-history]
+
+Run by ops/postsession.sh every trading day. Steps, each independent (one failing never stops the others):
+
+1. replay the day's recording: per stock future its order flow per minute and its order-book day summary;
+2. the recorded stock option-chain polls → one snapshot per 15 minutes per stock;
+3. candles from the history API (futures and cash, 1-minute and daily; a first run backfills 90 days of minutes
+   and 400 days of daily bars; later runs fetch only what is missing) — refused 08:45–15:45 on weekdays;
+4. each stock's liquidity grade for the day.
+
+Uses ENGINE_DSN and the dashboard's Fyers token. Idempotent: a re-run rewrites the day's summaries and adds nothing
+twice."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import psycopg
+
+from engine.plumbing import swing_store as ss
+from engine.plumbing.clock import ist_now
+from engine.plumbing.paths import recordings_dir
+from engine.plumbing.recorder import Kind, read_stream
+from shared.config import startup
+
+MIN_BACKFILL_DAYS, DAILY_BACKFILL_DAYS = 90, 400
+
+
+def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
+    """The watchlist as the recorder resolved it (session META), else the config names (cash lines only)."""
+    if session is not None and (session / "data.galrec").exists():
+        last = None
+        for rec in read_stream(session / "data.galrec"):
+            if rec.kind is Kind.META:
+                m = rec.json()
+                if "watchlist" in m:
+                    last = m
+        if last is not None:
+            return [dict(w) for w in last["watchlist"]]
+    return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in cfg.system.WATCHLIST]
+
+
+def _hours(session: Path) -> tuple[dt.time, dt.time]:
+    from tools.ob_replay import _hours as h  # noqa: PLC0415
+    from tools.ob_replay import _meta  # noqa: PLC0415
+
+    return h(_meta(session), None)
+
+
+def replay(conn: Any, cfg: Any, session: Path, watch: list[dict[str, Any]], day: dt.date) -> dict[str, Any]:
+    t_open, t_close = _hours(session)
+    res = ss.replay_watchlist(session, [w for w in watch if w.get("fut")], cfg, t_open, t_close)
+    out = {}
+    for name, r in res.items():
+        rows = ss.flow_rows(name, r, day)
+        with conn.transaction(), conn.cursor() as cur:
+            cur.executemany(ss.FLOW_SQL, rows)
+            cur.execute(ss.OB_SQL, (name, day, r["symbol"], json.dumps(r["summary"], default=str),
+                                    json.dumps(r["quality"], default=str)))  # fmt: skip
+        out[name] = {"minutes": len(rows), "samples": r["summary"]["samples"]}
+    return out
+
+
+def chains(conn: Any, session: Path, day: dt.date) -> dict[str, int]:
+    p = session / "chain_sw.galrec"
+    if not p.exists():
+        return {}
+    objs = ((r.local_ns, r.json()) for r in read_stream(p) if r.kind is Kind.JSON)
+    rows = ss.chain_rows(objs, day)
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(ss.CHAIN_SQL, rows)
+    per: dict[str, int] = {}
+    for r in rows:
+        per[r[0]] = per.get(r[0], 0) + 1
+    return per
+
+
+def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date) -> dict[str, Any]:
+    from engine.plumbing.backfill_jobs import _market_window  # noqa: PLC0415
+
+    if (why := _market_window()) is not None:
+        return {"skipped": why}
+    client = ss.history_client(cfg)
+    out: dict[str, Any] = {}
+    for w in watch:
+        name, got = str(w["name"]), dict[str, Any]()
+        for kind, sym in (("FUT", w.get("fut")), ("EQ", w.get("eq"))):
+            if not sym:
+                continue
+            for tf, res, back in (("1m", "1", MIN_BACKFILL_DAYS), ("1d", "D", DAILY_BACKFILL_DAYS)):
+                last = ss.last_candle(conn, name, kind, tf)
+                start = day - dt.timedelta(days=back) if last is None else last.date()
+                if kind == "FUT" and tf == "1m" and w.get("expiry"):
+                    start = max(start, day - dt.timedelta(days=MIN_BACKFILL_DAYS))
+                try:
+                    cs = client.candles(str(sym), res, start, day, f"swing {name} {kind} {tf}", oi=kind == "FUT")
+                except Exception as exc:  # one stock's failure is reported, the rest continue
+                    got[f"{kind}_{tf}"] = f"error: {exc!r}"[:200]
+                    continue
+                rows = ss.candle_rows(name, kind, tf, str(sym), cs)
+                with conn.transaction(), conn.cursor() as cur:
+                    cur.executemany(ss.CANDLE_SQL, rows)
+                got[f"{kind}_{tf}"] = len(rows)
+        out[name] = got
+    out["requests"] = client.requests
+    return out
+
+
+def grades(conn: Any, day: dt.date, watch: list[dict[str, Any]]) -> dict[str, str]:
+    out = {}
+    for w in watch:
+        name = str(w["name"])
+        r = conn.execute("SELECT summary FROM galadriel.swing_ob_daily WHERE underlying = %s AND session_date = %s",
+                         (name, day)).fetchone()  # fmt: skip
+        s = (r[0] if r else None) or {}
+        turnover = ss.day_turnover(conn, name, day)
+        if turnover is None and not s:
+            continue
+        g, m = ss.liquidity(turnover, s.get("spread_ticks_median"), s.get("depth5_value_median"))
+        conn.execute(ss.LIQ_SQL, (name, day, g, json.dumps(m, default=str)))
+        out[name] = g
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--day", type=dt.date.fromisoformat, default=ist_now().date())
+    ap.add_argument("--no-replay", action="store_true")
+    ap.add_argument("--no-history", action="store_true")
+    a = ap.parse_args()
+    cfg = startup()
+    session: Path | None = recordings_dir() / a.day.isoformat()
+    if session is not None and not session.exists():
+        session = None
+    watch = _watch(session, cfg)
+    report: dict[str, Any] = {"day": a.day.isoformat(), "stocks": [w["name"] for w in watch]}
+    with psycopg.connect(os.environ["ENGINE_DSN"], autocommit=True, connect_timeout=10) as conn:
+        steps: list[tuple[str, Any]] = []
+        if session is not None and not a.no_replay:
+            steps.append(("replay", lambda: replay(conn, cfg, session, watch, a.day)))
+        if session is not None:
+            steps.append(("chains", lambda: chains(conn, session, a.day)))
+        if not a.no_history:
+            steps.append(("history", lambda: history(conn, cfg, watch, a.day)))
+        steps.append(("liquidity", lambda: grades(conn, a.day, watch)))
+        for name, fn in steps:
+            t0 = time.monotonic()
+            try:
+                report[name] = fn()
+            except Exception as exc:  # each step is independent
+                report[name] = {"error": repr(exc)[:300]}
+            report[f"{name}_sec"] = round(time.monotonic() - t0, 1)
+    print(json.dumps(report, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -38,6 +38,9 @@ class SystemConfig(_Desk):
     FYERS_TRANSACTION_LIMITS: Mapping[str, Any]  # set; Fyers API v3 Plans & Limits (fyers.in/api-docs/v3/getting-started/plans-and-limits, read 2026-12-02); notice of 16 Oct 2026. Exceeding the per-minute limit >3 times a day blocks the user for the day
     RUNTIME_PROMPT_MAX_TOKENS: int  # set; M26.11
     TBT_OPTION_RECENTER_SEC: int  # provisional; Least time between re-centring the option depth strikes on spot (each re-centre resubscribes two sockets and waits for their snapshots)
+    WATCHLIST: list[str]  # set; owner 2026-12-21 13:55: swing watchlist
+    WATCHLIST_CHAIN_SEC: int  # set; provisional
+    WATCHLIST_CHAIN_STRIKES: int  # set
     TBT_OPTION_STRIKES: Mapping[str, float]  # set; Owner 2026-12-07 09:54: Prime TBT depth for the trade expiry's at-the-money options. Prime: 15 TBT symbols, 3 connections × 5 (Plans & Limits page, read 2026-12-07); futures keep connection 1, the 5 strikes nearest spot stream CE on connection 2 and PE on connection 3. STANDARD: 1 symbol (the futures) — none
     VETO_TTL_SEC: int  # set; M26.11, M33.3
 

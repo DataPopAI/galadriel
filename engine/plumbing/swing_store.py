@@ -1,0 +1,408 @@
+"""The swing watchlist's daily store (owner 2026-12-21 13:55; migrations/0031_swing.sql; tools/swing_archive.py).
+
+After each session, for every watchlist stock:
+
+1. **Order book and order flow** — one pass over the day's recording drives one Orderbook Desk (with its Indicators
+   Desk for the profile input) per stock future: the same code the Nifty desk runs, fed only that ticker's TBT depth
+   and data-socket ticks. Stored: per minute the classified volume, delta, cumulative delta and footprint
+   (``swing_flow_1m``); per day the order-book summary sampled every ``SAMPLE_SEC`` — imbalance I1–I50 and OFI,
+   absorption events, stacked-imbalance clusters, icebergs, big / pulled / cancelled orders, trap zones and signals,
+   spread and top-5 depth (``swing_ob_daily``).
+2. **Option chains** — one snapshot per ``CHAIN_SNAPSHOT_MIN`` per stock from the recorded polls: per-strike OI, OI
+   change, IV, LTP, volume and greeks, and a summary — walls, PCR, max pain, ATM IV (``swing_chain``).
+3. **Candles** — futures and cash, 1-minute and daily, from the history API (``swing_candles``; the chart's
+   30-minute to weekly bars are built from them).
+4. **Liquidity grade** — HIGH / MEDIUM / LOW from the day's futures turnover, the median spread in ticks and the
+   top-5 depth value (``swing_liquidity``).
+
+Per-stock settings: the profile / footprint bucket is ~0.05 % of the price on the stock's own tick (the Nifty's
+5-point bucket would be 1 % of a 500-rupee stock); everything else is the desks' own (percentile priors calibrate
+per symbol)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import statistics
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from engine.plumbing.clock import IST
+
+log = logging.getLogger("galadriel.swing")
+
+SAMPLE_SEC = 5  # order-book summary sampling (a swing view needs the day's picture, not every second)
+CHAIN_SNAPSHOT_MIN = 15
+IMB_KEYS = ("I1", "I5", "I10", "I20", "I50")
+MAX_ITEMS = 200
+# liquidity (futures): turnover in rupees per day; spread in ticks; top-5 depth (both sides) in rupees
+LIQ_HIGH_TURNOVER, LIQ_MED_TURNOVER = 2_000e7, 500e7  # ₹2,000 cr / ₹500 cr
+LIQ_MAX_SPREAD_TICKS, LIQ_MIN_DEPTH = 3.0, 1e7  # downgrade one step beyond 3 ticks or under ₹1 cr top-5 depth
+
+
+def profile_tick(price: float, tick: float) -> float:
+    """~0.05 % of the price, a whole number of ticks (at least one)."""
+    n = max(1, round(price * 0.0005 / tick))
+    return round(n * tick, 6)
+
+
+NIFTY_REF = 25_800.0  # the price the desks' point settings were calibrated at (Nifty futures, Dec 2026)
+OB_PTS = ("CLUSTER_BAND_PTS", "CLUSTER_CLEAR_PTS", "MIN_COVERAGE_PTS", "POOL_BUFFER_MIN_PTS", "POOL_MIN_SWING_PTS",
+          "ROUND_NUMBER_STEP", "TRAP_DIST_FLOOR_PTS")  # fmt: skip
+IND_PTS = ("SR_MERGE_PTS", "GAP_PTS", "SWING_PTS", "VWAP_AT_PTS")
+
+
+def stock_cfg(cfg: Any, price: float, tick: float) -> Any:
+    """The desks' settings for one stock: the bucket at ~0.05 % of its price, and every setting in index points
+    scaled by price ÷ NIFTY_REF (at least one tick) — the same distances in percent as on the Nifty."""
+    pt = profile_tick(price, tick)
+    f = price / NIFTY_REF
+
+    def scale(sec: Any, keys: Sequence[str]) -> dict[str, float]:
+        out = {}
+        for k in keys:
+            v = getattr(sec, k, None)
+            if isinstance(v, int | float):
+                out[k] = max(tick, round(round(float(v) * f / tick) * tick, 6))
+        return out
+
+    ob = cfg.ob.model_copy(update={**scale(cfg.ob, OB_PTS), "FOOTPRINT_TICK": pt})
+    ind = cfg.ind.model_copy(update={**scale(cfg.ind, IND_PTS), "PROFILE_TICK": pt})
+    return cfg.model_copy(update={"ob": ob, "ind": ind})
+
+
+def _ist(ns: int) -> dt.datetime:
+    return dt.datetime.fromtimestamp(ns / 1e9, tz=IST)
+
+
+class _Summary:
+    """The day's order-book picture from periodic samples of one desk's snapshot."""
+
+    def __init__(self) -> None:
+        self.imb: dict[str, list[float]] = defaultdict(list)
+        self.ofi: list[float] = []
+        self.spread_ticks: list[float] = []
+        self.depth5: list[float] = []
+        self.items: dict[str, dict[str, Any]] = {k: {} for k in ("absorption", "signals", "trap_zones", "clusters")}
+        self.rows: dict[float, dict[str, float]] = {}
+
+    def sample(self, snap: Mapping[str, Any], desk: Any) -> None:
+        imb = snap.get("imbalance") or {}
+        for k in IMB_KEYS:
+            if isinstance(imb.get(k), int | float):
+                self.imb[k].append(float(imb[k]))
+        if isinstance(snap.get("ofi_depth3"), int | float):
+            self.ofi.append(float(snap["ofi_depth3"]))
+        st = desk.book.spread_ticks()
+        if st is not None:
+            self.spread_ticks.append(float(st))
+        top = desk.book._top(5)
+        if top:
+            self.depth5.append(sum((bq * bp + aq * ap) * desk.tick for bp, bq, ap, aq in top))
+        for key in self.items:
+            for it in snap.get(key) or []:
+                if not isinstance(it, Mapping):
+                    continue
+                k = str(it.get("zone_id") or it.get("id") or json.dumps(it, sort_keys=True, default=str)[:300])
+                if k not in self.items[key] and len(self.items[key]) < MAX_ITEMS:
+                    self.items[key][k] = dict(it)
+        for r in snap.get("per_row") or []:
+            if not isinstance(r, Mapping) or r.get("price") is None:
+                continue
+            p = float(r["price"])
+            zero = dict.fromkeys(("big", "iceberg", "cancelled", "pulled", "executed", "absorbed", "resting_max"), 0.0)
+            row = self.rows.setdefault(p, {"price": p, **zero})
+            row["big"] += 1.0 if r.get("big_tag") else 0.0
+            row["iceberg"] = max(row["iceberg"], float(r.get("iceberg_score") or 0.0))
+            row["cancelled"] = max(row["cancelled"], float(r.get("cancelled_lots") or 0.0))
+            row["pulled"] = max(row["pulled"], float(r.get("pulled_est") or 0.0))
+            row["executed"] = max(row["executed"], float(r.get("executed") or 0.0))
+            row["absorbed"] += 1.0 if r.get("absorbed") else 0.0
+            row["resting_max"] = max(row["resting_max"], float(r.get("resting_lots") or 0.0))
+
+    def result(self) -> dict[str, Any]:
+        def stats(xs: Sequence[float]) -> dict[str, Any] | None:
+            if not xs:
+                return None
+            return {"mean": round(statistics.fmean(xs), 4), "median": round(statistics.median(xs), 4),
+                    "buy_share": round(sum(x >= 0.2 for x in xs) / len(xs), 3),
+                    "sell_share": round(sum(x <= -0.2 for x in xs) / len(xs), 3), "n": len(xs)}  # fmt: skip
+
+        notable = sorted(
+            (r for r in self.rows.values() if r["big"] or r["iceberg"] >= 0.5 or r["absorbed"] or r["cancelled"]),
+            key=lambda r: -(r["big"] + 5 * r["iceberg"] + r["absorbed"] + r["cancelled"] / 10),
+        )[:60]
+        return {
+            "imbalance": {k: stats(v) for k, v in self.imb.items()},
+            "ofi_depth3": None
+            if not self.ofi
+            else {"sum": round(sum(self.ofi)), "mean": round(statistics.fmean(self.ofi), 2)},
+            "spread_ticks_median": None if not self.spread_ticks else statistics.median(self.spread_ticks),
+            "depth5_value_median": None if not self.depth5 else round(statistics.median(self.depth5)),
+            "absorption": list(self.items["absorption"].values()),
+            "signals": list(self.items["signals"].values()),
+            "trap_zones": list(self.items["trap_zones"].values()),
+            "clusters": list(self.items["clusters"].values()),
+            "rows": notable,
+            "samples": len(self.imb.get("I1", [])),
+        }
+
+
+def replay_watchlist(session: Path, watch: Sequence[Mapping[str, Any]], cfg: Any, t_open: dt.time,
+                     t_close: dt.time) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """One pass over the session's ``tbt`` and ``data`` streams, one Orderbook + Indicators Desk per stock future.
+    Returns per stock: ``bars`` (footprint minutes), ``summary`` (order-book day picture), ``quality``."""
+    from engine.ind.desk import IndicatorsDesk  # noqa: PLC0415
+    from engine.ob.desk import OrderbookDesk  # noqa: PLC0415
+    from engine.plumbing.recorder import Kind  # noqa: PLC0415
+    from engine.plumbing.replay import merged  # noqa: PLC0415
+    from engine.plumbing.tbt_decode import decode_depth  # noqa: PLC0415
+
+    day = dt.date.fromisoformat(session.name)
+    desks: dict[str, Any] = {}
+    inds: dict[str, Any] = {}
+    sums: dict[str, _Summary] = {}
+    names: dict[str, str] = {}
+    pending = {str(w["fut"]): w for w in watch}
+    sample_ns = SAMPLE_SEC * 1_000_000_000
+    ind_ns = int(cfg.ind.PUBLISH_SEC) * 1_000_000_000
+    next_s = next_i = None
+
+    def make(ticker: str, price: float) -> None:
+        w = pending.pop(ticker)
+        tick = float(w["tick"])
+        c = stock_cfg(cfg, price, tick)
+        d = OrderbookDesk(c, ticker, tick, int(w["lot"]), day, t_open, t_close, prior={})
+        i = IndicatorsDesk(c, ticker, tick, day, t_open, t_close)
+        i.attach(d)
+        desks[ticker], inds[ticker], sums[ticker], names[ticker] = d, i, _Summary(), str(w["name"])
+
+    for stream, rec in merged(session, ["tbt", "data"]):
+        if next_s is None:
+            next_s = rec.local_ns - rec.local_ns % sample_ns + sample_ns
+            next_i = rec.local_ns - rec.local_ns % ind_ns + ind_ns
+        assert next_i is not None
+        while rec.local_ns >= next_i:
+            for t, i in inds.items():
+                i.snapshot(next_i)
+                desks[t].profile = i.profile_input(next_i)
+            next_i += ind_ns
+        while rec.local_ns >= next_s:
+            for t, d in desks.items():
+                if d._open_ns <= next_s < d._close_ns:
+                    sums[t].sample(d.publish_snapshot(next_s), d)
+            next_s += sample_ns
+        if stream == "tbt" and rec.kind is Kind.RAW:
+            _err, ups = decode_depth(rec.payload)
+            for u in ups:
+                if u.ticker in desks:
+                    desks[u.ticker].on_depth(u, rec.local_ns)
+                elif u.ticker in pending and u.snapshot:
+                    lv = [x for x in u.levels if x.price_paise]
+                    first = lv[0].price_paise if lv else None
+                    if first:
+                        make(u.ticker, first / 100.0)
+                        desks[u.ticker].on_depth(u, rec.local_ns)
+        elif stream == "data" and rec.kind is Kind.JSON:
+            msg = rec.json()
+            sym = msg.get("symbol") if isinstance(msg, dict) else None
+            if sym in desks:
+                inds[sym].on_feed(msg.get("avg_trade_price"), msg.get("vol_traded_today"), rec.exch_ns or rec.local_ns)
+                desks[sym].on_quote(msg, rec.local_ns, rec.exch_ns)
+    out: dict[str, dict[str, Any]] = {}
+    for t, d in desks.items():
+        q = d.cvd.session_q
+        out[names[t]] = {
+            "symbol": t,
+            "bars": list(d.fp.bars),
+            "tick": d.tick,
+            "summary": sums[t].result(),
+            "quality": {
+                "tbt_updates": d.book.updates,
+                "sequence_gaps": d.book.sequence_gaps,
+                "heals": d.book.heals,
+                "unclassified_pct": d.fp.unclassified_pct(),
+                "classified": {str(k): v for k, v in q.items()},
+                "bars": len(d.fp.bars),
+            },
+        }
+    for t, w in pending.items():
+        log.warning("watchlist %s (%s): no TBT snapshot in the recording", w["name"], t)
+    return out
+
+
+def flow_rows(name: str, res: Mapping[str, Any], day: dt.date) -> list[tuple[Any, ...]]:
+    tick, cvd, rows = float(res["tick"]), 0, []
+    for b in res["bars"]:
+        buy = sum(c.ask_vol for c in b.cells.values())
+        sell = sum(c.bid_vol for c in b.cells.values())
+        cvd += int(b.delta)
+        cells = [[round(k * tick, 4), c.bid_vol, c.ask_vol, c.uncl] for k, c in sorted(b.cells.items())]
+        rows.append((name, _ist(b.bar_ts), day, res["symbol"], int(b.volume), int(buy), int(sell),
+                     int(b.unclassified), int(b.delta), cvd, json.dumps(cells)))  # fmt: skip
+    return rows
+
+
+# -- option chains ----------------------------------------------------------------------------------------------
+
+
+def chain_snapshot(
+    resp: Mapping[str, Any],
+) -> tuple[dt.date | None, float | None, dict[str, Any], list[dict[str, Any]]]:
+    """(expiry, spot, summary, strikes) from one Fyers option-chain response."""
+    data = resp.get("data") or {}
+    rows = [r for r in data.get("optionsChain") or [] if isinstance(r, Mapping)]
+    spot = next((float(r["ltp"]) for r in rows if r.get("option_type") in ("", None) and r.get("ltp")), None)
+    exp = None
+    for e in data.get("expiryData") or []:
+        try:
+            exp = dt.datetime.strptime(str(e["date"]), "%d-%m-%Y").date()
+            break
+        except (KeyError, ValueError):
+            continue
+    by: dict[float, dict[str, Any]] = {}
+    for r in rows:
+        side = r.get("option_type")
+        if side not in ("CE", "PE") or r.get("strike_price") is None:
+            continue
+        k = float(r["strike_price"])
+        e = by.setdefault(k, {"strike": k})
+        for f_out, f_in in (("oi", "oi"), ("oich", "oich"), ("ltp", "ltp"), ("vol", "volume"), ("iv", "iv"),
+                            ("delta", "delta"), ("gamma", "gamma"), ("theta", "theta"), ("vega", "vega")):  # fmt: skip
+            if r.get(f_in) is not None:
+                e[f"{side.lower()}_{f_out}"] = r[f_in]
+    strikes = [by[k] for k in sorted(by)]
+    ce = {s["strike"]: float(s.get("ce_oi") or 0) for s in strikes}
+    pe = {s["strike"]: float(s.get("pe_oi") or 0) for s in strikes}
+    summary: dict[str, Any] = {"pcr": None, "call_walls": [], "put_walls": [], "max_pain": None, "atm_iv": None,
+                               "ce_oi": sum(ce.values()), "pe_oi": sum(pe.values())}  # fmt: skip
+    if strikes:
+        if summary["ce_oi"]:
+            summary["pcr"] = round(summary["pe_oi"] / summary["ce_oi"], 3)
+        ref = spot if spot is not None else strikes[len(strikes) // 2]["strike"]
+        summary["call_walls"] = [
+            k for k, _ in sorted(((k, v) for k, v in ce.items() if k >= ref), key=lambda x: -x[1])[:3]
+        ]
+        summary["put_walls"] = [
+            k for k, _ in sorted(((k, v) for k, v in pe.items() if k <= ref), key=lambda x: -x[1])[:3]
+        ]
+        pain = {k: sum(max(0.0, k - s) * pe[s] + max(0.0, s - k) * ce[s] for s in ce) for k in ce}
+        summary["max_pain"] = min(pain, key=lambda k: pain[k]) if pain else None
+        atm = min(strikes, key=lambda s: abs(s["strike"] - ref))
+        ivs = [float(v) for v in (atm.get("ce_iv"), atm.get("pe_iv")) if isinstance(v, int | float) and v > 0]
+        summary["atm_iv"] = round(statistics.fmean(ivs), 2) if ivs else None
+        summary["atm"] = atm["strike"]
+    return exp, spot, summary, strikes
+
+
+def chain_rows(objs: Iterable[tuple[int, Mapping[str, Any]]], day: dt.date) -> list[tuple[Any, ...]]:
+    """One snapshot per stock per CHAIN_SNAPSHOT_MIN (the last poll in each window) from recorded ``chain_sw``."""
+    last: dict[tuple[str, int], tuple[int, Mapping[str, Any]]] = {}
+    win = CHAIN_SNAPSHOT_MIN * 60 * 1_000_000_000
+    for ns, obj in objs:
+        resp = obj.get("resp")
+        if not isinstance(resp, Mapping) or resp.get("s") != "ok":
+            continue
+        last[(str(obj.get("underlying")), ns // win)] = (ns, resp)
+    rows = []
+    for (name, _w), (ns, resp) in sorted(last.items()):
+        exp, spot, summary, strikes = chain_snapshot(resp)
+        rows.append(
+            (name, _ist(ns), day, exp, spot, json.dumps(summary, default=str), json.dumps(strikes, default=str))
+        )
+    return rows
+
+
+# -- liquidity ---------------------------------------------------------------------------------------------------
+
+
+def liquidity(turnover: float | None, spread_ticks: float | None, depth5: float | None) -> tuple[str, dict[str, Any]]:
+    """HIGH / MEDIUM / LOW from the futures' turnover, then one step down for a wide spread or a thin top 5."""
+    steps = ["LOW", "MEDIUM", "HIGH"]
+    t = turnover or 0.0
+    k = 2 if t >= LIQ_HIGH_TURNOVER else 1 if t >= LIQ_MED_TURNOVER else 0
+    why = [f"turnover ₹{t / 1e7:,.0f} cr"]
+    if spread_ticks is not None and spread_ticks > LIQ_MAX_SPREAD_TICKS:
+        k = max(0, k - 1)
+        why.append(f"median spread {spread_ticks:g} ticks (> {LIQ_MAX_SPREAD_TICKS:g})")
+    if depth5 is not None and depth5 < LIQ_MIN_DEPTH:
+        k = max(0, k - 1)
+        why.append(f"top-5 depth ₹{depth5 / 1e5:,.0f} lakh (< ₹{LIQ_MIN_DEPTH / 1e5:,.0f} lakh)")
+    return steps[k], {"turnover": round(t), "spread_ticks": spread_ticks, "depth5_value": depth5, "why": "; ".join(why)}
+
+
+def history_client(cfg: Any) -> Any:
+    """A budgeted history client on the dashboard's Fyers token (the SDK stays in engine/plumbing, GAL003)."""
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    from fyers_apiv3 import fyersModel  # noqa: PLC0415
+
+    from engine.plumbing.backfill_jobs import _market_window  # noqa: PLC0415
+    from engine.plumbing.budget import RateLimitGuard, data_budget  # noqa: PLC0415
+    from engine.plumbing.fyers_auth import TokenStore, auth_check  # noqa: PLC0415
+    from engine.plumbing.history import HistoryClient  # noqa: PLC0415
+    from engine.plumbing.paths import sdk_log_dir, state_dir, token_path  # noqa: PLC0415
+
+    rec = TokenStore(token_path(), os.environ["DASHBOARD_LOGIN_SECRET"]).load()
+    auth_check(rec, time.time_ns(), log_dir=str(sdk_log_dir()))
+    assert rec is not None
+    model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False,
+                                  log_path=str(sdk_log_dir()))  # fmt: skip
+    budget = data_budget(cfg, state_dir() / "api_ledger")
+    caps = {k: int(v) for k, v in cfg.system.FYERS_HISTORY_MAX_DAYS.items()}
+    return HistoryClient(model, budget, RateLimitGuard(budget), caps, stop_check=_market_window)
+
+
+# -- database ----------------------------------------------------------------------------------------------------
+
+CANDLE_SQL = (
+    "INSERT INTO galadriel.swing_candles (underlying, kind, tf, ts, symbol, open, high, low, close, volume, oi) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, kind, tf, ts) DO UPDATE SET "
+    "open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close, "
+    "volume = EXCLUDED.volume, oi = EXCLUDED.oi, symbol = EXCLUDED.symbol"
+)
+FLOW_SQL = (
+    "INSERT INTO galadriel.swing_flow_1m (underlying, ts, session_date, symbol, volume, buy_vol, sell_vol, uncl_vol, "
+    "delta, cvd, cells) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, ts) DO NOTHING"
+)
+OB_SQL = (
+    "INSERT INTO galadriel.swing_ob_daily (underlying, session_date, symbol, summary, quality) VALUES (%s,%s,%s,%s,%s) "
+    "ON CONFLICT (underlying, session_date) DO UPDATE SET summary = EXCLUDED.summary, quality = EXCLUDED.quality"
+)
+CHAIN_SQL = (
+    "INSERT INTO galadriel.swing_chain (underlying, ts, session_date, expiry, spot, summary, strikes) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, ts) DO NOTHING"
+)
+LIQ_SQL = (
+    "INSERT INTO galadriel.swing_liquidity (underlying, session_date, grade, metrics) VALUES (%s,%s,%s,%s) "
+    "ON CONFLICT (underlying, session_date) DO UPDATE SET grade = EXCLUDED.grade, metrics = EXCLUDED.metrics"
+)
+
+
+def candle_rows(name: str, kind: str, tf: str, symbol: str, candles: Iterable[Any]) -> list[tuple[Any, ...]]:
+    out = []
+    for c in candles:
+        ts = dt.datetime.combine(c.trade_date, dt.time(0, 0), IST) if tf == "1d" else c.ist
+        out.append((name, kind, tf, ts, symbol, c.open, c.high, c.low, c.close, c.volume, c.oi))
+    return out
+
+
+def last_candle(conn: Any, name: str, kind: str, tf: str) -> dt.datetime | None:
+    r = conn.execute("SELECT max(ts) FROM galadriel.swing_candles WHERE underlying = %s AND kind = %s AND tf = %s",
+                     (name, kind, tf)).fetchone()  # fmt: skip
+    return r[0] if r else None
+
+
+def day_turnover(conn: Any, name: str, day: dt.date) -> float | None:
+    """The futures' traded value on ``day`` (Σ volume × typical price over its 1-minute candles)."""
+    r = conn.execute(
+        "SELECT sum(volume * (high + low + close) / 3) FROM galadriel.swing_candles WHERE underlying = %s AND "
+        "kind = 'FUT' AND tf = '1m' AND ts >= %s AND ts < %s",
+        (name, dt.datetime.combine(day, dt.time(0, 0), IST), dt.datetime.combine(day + dt.timedelta(days=1),
+                                                                                  dt.time(0, 0), IST)),
+    ).fetchone()  # fmt: skip
+    return None if r is None or r[0] is None else float(r[0])

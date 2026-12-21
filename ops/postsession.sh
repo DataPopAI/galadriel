@@ -22,6 +22,9 @@ fi
 if [[ -f "$REC/$today/chain.galrec" ]]; then
   .venv/bin/python tools/chain_archive.py day "$today" || rc=1
 fi
+# every recorded day: the swing watchlist's store (owner 2026-12-21 13:55; tools/swing_archive.py) — each stock's order
+# flow and order-book summary from the recording, its option-chain snapshots, candles and liquidity grade
+.venv/bin/python tools/swing_archive.py || rc=1
 # every recorded day: the S/R battle learning engine (owner 2026-12-21 03:19; agents/strategy_learner.py) grades the
 # last 30 days' setups, rolls back or applies one safe-bounded change for the next session, and writes the AI review
 .venv/bin/python tools/strategy_learn.py || rc=1

@@ -56,7 +56,9 @@ class Settings:
     paper_trading: bool = False
     # owner 2026-12-19 23:13: paper-trade the S/R battle engine's BUY / SELL signals (agents/sr_paper.py) through the
     # same Risk Desk, PaperBroker and Supervisor; START still arms it. ``paper_trading`` keeps the AI strategies off
-    sr_battle_paper: bool = True
+    # owner 2026-12-21 13:55: the Nifty intraday system is stopped (the platform becomes a swing-trading watchlist):
+    # no S/R paper trades. The recorder keeps the Nifty data; the live view still serves the chart
+    sr_battle_paper: bool = False
     entry_cycle_min_gap_sec: float = 5.0  # entry decisions (code only now) at most this often
     report_ttl_sec: float = 90.0  # a specialist report is usable this long (agents/protocol.py)
     strategies_min_gap_sec: float = 120.0  # the Strategies agent (Opus) advises at most this often, asynchronously

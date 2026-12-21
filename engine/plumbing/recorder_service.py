@@ -41,6 +41,8 @@ from engine.plumbing.paths import recordings_dir, refresh_path, sdk_log_dir, sta
 from engine.plumbing.recorder import Recorder
 from engine.plumbing.supervisor import Backoff, GapTracker, MarketHours
 from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master
+from engine.plumbing.watchlist import StockChainPoller, tbt_groups
+from engine.plumbing.watchlist import resolve as resolve_watchlist
 from shared.config import startup
 
 log = logging.getLogger("galadriel.recorder")
@@ -94,6 +96,9 @@ class RecorderService:
         self.spot_ltp: float | None = None  # newest spot LTP from the data socket (option depth re-centring)
         self.data_sink: Any = None
         self.opt_depth: OptionDepthFeeds | None = None  # ATM option TBT depth (FYERS Prime)
+        self.tbt_watch: list[TbtFeed] = []  # the watchlist futures' depth connections (owner 2026-12-21)
+        self.stock_chains: StockChainPoller | None = None
+        self.watch: list[Any] = []
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -190,10 +195,14 @@ class RecorderService:
                 options += [i.ticker for i in master.options_around(UNDERLYING, exp, ref, n_side)]
         log.info("data socket: %d option legs (%s plan: %d strikes each side, %d expiries)",
                  len(options), plan, n_side, n_exp)  # fmt: skip
-        data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options]
+        # the swing watchlist (owner 2026-12-21 13:55): each stock's future and cash line on the data socket
+        self.watch = watch = resolve_watchlist(master, list(getattr(self.cfg.system, "WATCHLIST", []) or []), today)
+        log.info("watchlist: %d stocks (%s)", len(watch), ", ".join(i.name for i in watch))
+        data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options,
+                        *(x for i in watch for x in (i.fut, i.eq) if x)]  # fmt: skip
 
         recorder = Recorder(recordings_dir(), today.isoformat())
-        meta = {
+        meta: dict[str, Any] = {
             "session_date": today.isoformat(),
             "started_ist": ist_now().isoformat(),
             "commit": _git_commit(),
@@ -216,8 +225,9 @@ class RecorderService:
                 "tickers": options,
             },
             "hours": [hours.open.isoformat(), hours.close.isoformat()],
+            "watchlist": [i.meta() for i in watch],
         }
-        for stream in ("tbt", "data", "order", "chain"):
+        for stream in ("tbt", "data", "order", "chain", "chain_sw"):
             recorder.meta(stream, time.time_ns(), meta)
 
         def event(stream: str) -> Any:
@@ -232,7 +242,13 @@ class RecorderService:
             if exch_ns:
                 self.clock_sync.observe(exch_ns, local_ns)
 
-        tbt = TbtFeed(rec.socket_token, [fut.ticker], on_tbt, event("tbt"))
+        # Prime: 15 TBT symbols on 3 connections × 5 — the Nifty future and the first 4 stocks on connection 1
+        groups = tbt_groups(fut.ticker, watch)
+        tbt = TbtFeed(rec.socket_token, groups[0], on_tbt, event("tbt"))
+        self.tbt_watch = tbt_watch = [
+            TbtFeed(rec.socket_token, g, on_tbt, event("tbt"), channel=str(k + 2)) for k, g in enumerate(groups[1:])
+        ]
+        log.info("TBT depth: %s", " | ".join(",".join(g) for g in groups))
 
         def data_sink(local_ns: int, exch_ns: int, msg: Any) -> None:
             recorder.json("data", local_ns, exch_ns, msg)
@@ -257,9 +273,12 @@ class RecorderService:
         }
         backoff = Backoff()
         tbt.start()
+        for f in tbt_watch:
+            f.start()
         data.start()
         order.start()
         chain_thread = self._start_chain_poller(rec, recorder, today)
+        stock_chains = self._start_stock_chains(rec, recorder, watch)
         candle_thread = self._start_candle_poller(rec, recorder, today, fut.ticker, hours)
 
         # record until DATA_END_TIME (15:45, owner 2026-12-21 03:52) or the close + POST_CLOSE_MIN, whichever is later
@@ -292,23 +311,28 @@ class RecorderService:
                     optd.ensure(self.spot_ltp, now_m)
                 if market_open:
                     optd.heal(now_m, max(30.0, stale * 4))
+                    heal_feeds(tbt_watch, now_m, max(30.0, stale * 4), "watchlist depth")
                 recorder.flush()
                 if now_m - last_health >= 60:
                     last_health = now_m
                     recorder.json("health", time.time_ns(), 0, self._health(tbt, data, order, gaps))
                 self.stop_flag.wait(1.0)
         finally:
-            for f in (tbt, data, order, *optd.feeds):
-                _bounded_stop(f, STOP_TIMEOUT_SEC)
+            feeds: list[Any] = [tbt, *tbt_watch, data, order, *optd.feeds]
+            for fd in feeds:
+                _bounded_stop(fd, STOP_TIMEOUT_SEC)
+            if stock_chains is not None:
+                stock_chains.stop.set()
             chain_thread.join(timeout=15)
             candle_thread.join(timeout=15)
             summary = recorder.close()
-            manifest = {
+            manifest: dict[str, Any] = {
                 **meta,
                 "ended_ist": ist_now().isoformat(),
                 "streams": summary,
                 "gaps": {k: g.gaps for k, g in gaps.items()},
-                "book_resync_pending": sorted(tbt.resync_pending),
+                "book_resync_pending": sorted(tbt.resync_pending.union(*(f.resync_pending for f in tbt_watch))),
+                "stock_chains": None if stock_chains is None else stock_chains.stats,
                 "clock_drift_ms": self.clock_sync.drift_ms,
                 "chain": None if self.poller is None else {**self.poller.stats, "stopped": self.poller.stopped},
             }
@@ -385,6 +409,17 @@ class RecorderService:
             },
             "data": {"connected": data.stats.connected, "msgs": data.stats.messages},
             "tbt_opt": None if self.opt_depth is None else self.opt_depth.health(),
+            "tbt_watch": [
+                {
+                    "tickers": list(f.tickers),
+                    "connected": f.stats.connected,
+                    "msgs": f.stats.messages,
+                    "reconnects": f.stats.connects,
+                    "resync_pending": sorted(f.resync_pending),
+                }
+                for f in self.tbt_watch
+            ],
+            "stock_chains": None if self.stock_chains is None else dict(self.stock_chains.stats),
             "order": {"connected": order.stats.connected, "msgs": order.stats.messages},
             "gaps_open": {k: g.in_gap for k, g in gaps.items()},
             "clock": {
@@ -402,6 +437,27 @@ class RecorderService:
             "chain": None if self.poller is None else dict(self.poller.stats),
             "candles": None if self.candles is None else dict(self.candles.stats),
         }
+
+    def _start_stock_chains(self, rec: TokenRecord, recorder: Recorder, watch: list[Any]) -> StockChainPoller | None:
+        """The watchlist stocks' option chains, round robin (engine/plumbing/watchlist.py)."""
+        if not watch:
+            self.stock_chains = None
+            return None
+        model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False,
+                                      log_path=self.log_dir)  # fmt: skip
+        n = int(getattr(self.cfg.system, "WATCHLIST_CHAIN_STRIKES", 10))
+        a, b = chain_window(self.cfg)
+
+        def fetch(sym: str) -> Any:
+            return model.optionchain({"symbol": sym, "strikecount": n, "timestamp": "", "greeks": "1"})
+
+        self.stock_chains = p = StockChainPoller(
+            watch, fetch, lambda: self.budget.try_acquire(Category.DATA, Priority.CHAIN, time.monotonic()),
+            lambda ns, obj: recorder.json("chain_sw", ns, 0, obj),
+            float(getattr(self.cfg.system, "WATCHLIST_CHAIN_SEC", 60)), lambda: a <= ist_now().time() < b,
+        )  # fmt: skip
+        p.start()
+        return p
 
     def _start_candle_poller(
         self, rec: TokenRecord, recorder: Recorder, today: dt.date, ticker: str, hours: Any
@@ -455,6 +511,19 @@ class RecorderService:
         th = threading.Thread(target=loop, name="chain-poller", daemon=True)
         th.start()
         return th
+
+
+def heal_feeds(feeds: list[TbtFeed], now_m: float, silent_max: float, what: str) -> None:
+    """Reconnect a depth socket that has gone silent in session (one restart per silent window)."""
+    for f in feeds:
+        silent = None if f.stats.last_msg_mono is None else now_m - f.stats.last_msg_mono
+        if silent is None:
+            f.stats.last_msg_mono = now_m  # first look: start its silence clock
+            continue
+        if silent > silent_max:
+            log.warning("%s socket silent: reconnecting %s", what, list(f.tickers))
+            f.restart()
+            f.stats.last_msg_mono = now_m
 
 
 class OptionDepthFeeds:
