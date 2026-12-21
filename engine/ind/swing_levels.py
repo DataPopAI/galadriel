@@ -10,7 +10,12 @@ What changes for swing trading, and why (the engine's core logic does not):
 * **Volume profile over sessions.** A 20-session composite profile and the previous week's (from the stored
   1-minute candles; bucket ~0.25 % of price): POC (half weight, as in the engine), VAH, VAL, HVNs; VWAPs anchored
   at the 52-week high and low and at the last swing extremes.
-* **Options at the monthly horizon.** Call / put OI walls of the stock's nearest expiry, top 2 a side.
+* **Options and greeks — the intraday engine's own options map** (engine/opt/option_levels.py ``OptionLevels``,
+  unchanged): put walls PW1 / PW2 and call walls CW1 / CW2 scored by OI × closeness to the spot, and the gamma flip
+  where the smoothed net dealer gamma (call OI·Γ − put OI·Γ) changes sign, from the stock's nearest-expiry chain;
+  the wall band is 2.5 daily ATRs (a week's move) within the engine's 3 % cap. Added for swing: the ATM-IV implied
+  1-week move (spot ± spot·IV·√(5/252)) as a supporting options vote. Confirmation reads the chain's OI build-up at
+  the level: put writing (put OI rising) at a support, call writing at a resistance.
 * **Distances in daily ATR.** Votes cluster within 0.25 × ATR(14, daily) (between 0.3 % and 1.5 % of price, the
   engine's 8–25 Nifty points scaled to a stock); levels are kept within 4 × ATR of the last close (the engine keeps
   one mean daily range).
@@ -30,7 +35,9 @@ from typing import Any
 
 from engine.ind import anchors as an
 from engine.ind.candle_winner import judge as judge_candle
-from engine.ind.sr_zones import CAP, FAMILY_WEIGHTS, MEDIUM, POC_FACTOR, STRONG, _cluster, classify, pivots
+from engine.ind.sr_zones import CAP, FAMILY_WEIGHTS, MEDIUM, POC_FACTOR, STRONG, _cluster, pivots
+from engine.ind.sr_zones import classify as engine_classify
+from engine.opt.option_levels import OptionLevels
 
 PER_SIDE = 5
 ATR_N = 14
@@ -49,7 +56,54 @@ CAL_LABEL = {"pwh": "prev-week high", "pwl": "prev-week low", "pmh": "prev-month
              "week_open": "week open"}  # fmt: skip
 W_PROFILE = {"poc": 3.0, "vah": 2.0, "val": 2.0, "hvn": 1.5}
 W_WALL = 2.5
+W_FLIP = 2.0
+W_IV_MOVE = 1.5
+WALL_BAND_ATR = 2.5
 W_AVWAP = 2.0
+
+
+def classify(source: str) -> str:
+    """The engine's families; the gamma flip and the IV-implied move are options evidence."""
+    s = str(source)
+    if s.startswith(("gamma flip", "IV 1-week")):
+        return "options"
+    return engine_classify(s)
+
+
+def option_votes(chain: Mapping[str, Any], scale: float | None) -> list[dict[str, Any]]:
+    """The intraday options map (``OptionLevels``) on one stock chain snapshot, plus the IV-implied 1-week move."""
+    strikes = list(chain.get("strikes") or [])
+    spot = chain.get("spot")
+    if not strikes or not isinstance(spot, int | float) or not spot:
+        return []
+    rows = []
+    for k in strikes:
+        for side in ("ce", "pe"):
+            if k.get(f"{side}_oi") is not None:
+                rows.append({"strike": k["strike"], "option_type": side.upper(), "oi": k.get(f"{side}_oi"),
+                             "gamma": k.get(f"{side}_gamma")})  # fmt: skip
+    m = OptionLevels()
+    if scale:
+        m.band_pts = WALL_BAND_ATR * scale
+    m.update(dt.datetime.now(dt.UTC), {"rows": rows, "spot": float(spot)}, None)
+    out: list[dict[str, Any]] = []
+    top = m.max_oi or 1.0
+    for slot, v in m.slots.items():
+        k = float(v["strike"])
+        if slot == "FLIP":
+            out.append({"price": k, "low": k, "high": k, "weight": W_FLIP, "source": f"gamma flip ≈ {k:g}"})
+        else:
+            side = "put" if slot.startswith("PW") else "call"
+            w = W_WALL * (0.5 + 0.5 * float(v.get("oi") or 0.0) / top)
+            out.append({"price": k, "low": k, "high": k, "weight": round(w, 3),
+                        "source": f"{side} OI wall {k:g} ({slot})"})  # fmt: skip
+    iv = (chain.get("summary") or {}).get("atm_iv")
+    if isinstance(iv, int | float) and iv > 0:
+        mv = float(spot) * float(iv) / 100.0 * (5 / 252) ** 0.5
+        for p, lab in ((float(spot) + mv, "high"), (float(spot) - mv, "low")):
+            out.append({"price": round(p, 2), "low": round(p, 2), "high": round(p, 2), "weight": W_IV_MOVE,
+                        "source": f"IV 1-week move {lab} (ATM IV {iv:g} %)"})  # fmt: skip
+    return out
 
 
 def daily_range_scale(daily: Sequence[Mapping[str, Any]], n: int = ATR_N) -> float | None:
@@ -180,13 +234,8 @@ def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | No
                     since = dt.datetime.combine(an._d(last_sw["date"]), dt.time(0, 0), mins[0][0].tzinfo)
                     av = anchored_vwap([(t, h, lo, c, vv) for t, _o, h, lo, c, vv in mins], since)
                     add(av, W_AVWAP, f"VWAP from swing {kind.lower()} {str(last_sw['date'])[5:10]}")
-    # options: the nearest expiry's walls
-    chain = ctx.get("chain") or {}
-    summ = chain.get("summary") or {}
-    for k in (summ.get("call_walls") or [])[:2]:
-        add(float(k), W_WALL, f"call OI wall {k:g}")
-    for k in (summ.get("put_walls") or [])[:2]:
-        add(float(k), W_WALL, f"put OI wall {k:g}")
+    # options and greeks: the intraday engine's options map on the stock's chain
+    out.extend(option_votes(ctx.get("chain") or {}, a))
     # weekly and monthly floor pivots (supporting evidence only, as in the engine)
     pw_rows = [r for r in daily if monday - dt.timedelta(days=7) <= an._d(r["date"]) < monday]
     if pw_rows:
@@ -236,6 +285,13 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     if exh:
         score += min(0.3, 0.15 * exh)
         ev.append(f"exhaustion ×{exh}")
+    # option writers adding at the level (OI build-up on the chain's latest snapshot)
+    side = "pe" if role == "SUPPORT" else "ce"
+    add_oi = sum(float(k.get(f"{side}_oich") or 0) for k in (ctx.get("chain") or {}).get("strikes") or []
+                 if lo - tol <= float(k.get("strike") or 0) <= hi + tol)  # fmt: skip
+    if add_oi > 0:
+        score += 0.15
+        ev.append(f"{'put' if side == 'pe' else 'call'} writing +{add_oi:,.0f} OI")
     # who won the last daily touch on order flow
     winner = None
     deltas = ctx.get("day_delta") or {}
