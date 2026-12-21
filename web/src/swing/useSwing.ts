@@ -82,23 +82,38 @@ export interface ChainStrike {
   readonly pe_delta?: number;
 }
 
+export interface ChainSummary {
+  readonly pcr: number | null;
+  readonly call_walls: readonly number[];
+  readonly put_walls: readonly number[];
+  readonly max_pain: number | null;
+  readonly atm_iv: number | null;
+  readonly atm?: number;
+  readonly ce_oi: number;
+  readonly pe_oi: number;
+}
+
+export interface ExpiryChain {
+  readonly expiry: string;
+  readonly spot: number | null;
+  readonly ts: string | null;
+  readonly source: "LIVE" | "STORED";
+  readonly summary: ChainSummary | null;
+  readonly strikes: readonly ChainStrike[];
+}
+
+/** The three monthly expiries (current, next, the month after; owner 2026-12-21 19:42) and their combination
+ *  for the 3-week swing horizon (OI weighted by how long each expiry is alive within it). */
 export interface SwingOptionsBody {
   readonly underlying: string;
   readonly source: "LIVE" | "STORED" | null;
-  readonly ts?: string | null;
-  readonly expiry?: string | null;
-  readonly spot?: number | null;
-  readonly summary: {
-    readonly pcr: number | null;
-    readonly call_walls: readonly number[];
-    readonly put_walls: readonly number[];
-    readonly max_pain: number | null;
-    readonly atm_iv: number | null;
-    readonly atm?: number;
-    readonly ce_oi: number;
-    readonly pe_oi: number;
+  readonly expiries: readonly ExpiryChain[];
+  readonly combined: {
+    readonly spot: number | null;
+    readonly strikes: readonly ChainStrike[];
+    readonly weights: Readonly<Record<string, number>>;
+    readonly horizon_iv: number | null;
   } | null;
-  readonly strikes: readonly ChainStrike[];
 }
 
 export interface ImbStat {

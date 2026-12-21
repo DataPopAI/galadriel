@@ -38,16 +38,31 @@ def test_tbt_groups_fit_prime_3x5() -> None:
     assert sum(len(x) for x in g2) == 15
 
 
-def test_stock_chain_poller_round_robin_and_budget() -> None:
+def test_stock_chain_poller_three_expiries_and_budget() -> None:
     items = [SimpleNamespace(name=n, eq=f"NSE:{n}-EQ") for n in ("A", "B")]
-    got, allow = [], iter([True, False, True])
-    p = StockChainPoller(items, lambda s: {"s": "ok", "sym": s}, lambda: next(allow),  # type: ignore[arg-type]
-                         lambda ns, o: got.append(o["underlying"]), 60, lambda: True)  # fmt: skip
-    p.step()
-    p.step()
-    p.step()
-    assert got == ["A", "A"]
-    assert p.stats == {"sent": 2, "skipped_budget": 1, "errors": 0}
+    exps = [{"date": "30-12-2026", "expiry": "111"}, {"date": "27-01-2027", "expiry": "222"},
+            {"date": "24-02-2027", "expiry": "333"}, {"date": "31-03-2027", "expiry": "444"}]  # fmt: skip
+    calls, got = [], []
+
+    def fetch(sym: str, ts: str) -> dict:
+        calls.append((sym[4], ts))
+        return {"s": "ok", "data": {"expiryData": exps, "optionsChain": []}}
+
+    p = StockChainPoller(items, fetch, lambda: True, lambda ns, o: got.append((o["underlying"], o["expiry"])),  # type: ignore[arg-type]
+                         120, lambda: True)  # fmt: skip
+    for _ in range(12):
+        p.step()
+    # the first pass learns each stock's expiries from its nearest poll (no timestamp); then one poll per expiry
+    assert calls[:1] == [("A", "")]
+    assert ("A", "222") in calls
+    assert ("A", "333") in calls
+    assert ("A", "444") not in calls  # three expiries only
+    assert ("B", "") in calls
+    assert ("A", "24-02-2027") in got
+    assert p.expiries["A"][2] == ("24-02-2027", "333")
+    q = StockChainPoller(items[:1], fetch, lambda: False, lambda ns, o: None, 120, lambda: True)  # type: ignore[arg-type]
+    q.step()
+    assert q.stats["skipped_budget"] == 1
 
 
 def _resp(spot: float) -> dict:
@@ -70,13 +85,37 @@ def test_chain_snapshot_walls_pcr_pain() -> None:
     assert len(strikes) == 3
 
 
-def test_chain_rows_one_per_window() -> None:
+def test_chain_rows_one_per_window_per_expiry() -> None:
     base = int(dt.datetime(2026, 12, 21, 10, 0, tzinfo=ss.IST).timestamp()) * 1_000_000_000
     m = 60 * 1_000_000_000
-    objs = [(base + k * m, {"underlying": "SBIN", "resp": _resp(800 + k)}) for k in range(20)]
+    objs = [(base + k * m, {"underlying": "SBIN", "expiry": "30-12-2026", "resp": _resp(800 + k)}) for k in range(20)]
+    objs += [(base + k * m, {"underlying": "SBIN", "expiry": "27-01-2027", "resp": _resp(800 + k)}) for k in range(5)]
     rows = ss.chain_rows(objs, TODAY)
-    assert len(rows) == 2  # 10:00–10:14 and 10:15–10:19
-    assert rows[0][4] == 814  # the last poll of the first window
+    assert len(rows) == 3  # Dec: 10:00–10:14 and 10:15–10:19; Jan: 10:00–10:04
+    assert {r[1] for r in rows} == {dt.date(2026, 12, 30), dt.date(2027, 1, 27)}
+    dec = [r for r in rows if r[1] == dt.date(2026, 12, 30)]
+    assert dec[0][4] == 814  # the last poll of the first window
+
+
+def test_combine_three_expiries_weights_oi_and_gamma() -> None:
+    today = dt.date(2026, 12, 21)
+
+    def snap(exp: dt.date, ce: float, pe: float, g: float, iv: float) -> dict:
+        return {"expiry": exp, "spot": 800.0, "summary": {"atm_iv": iv},
+                "strikes": [{"strike": 800.0, "ce_oi": ce, "pe_oi": pe, "ce_gamma": g, "pe_gamma": g}]}  # fmt: skip
+
+    comb = ss.combine_chains([snap(dt.date(2026, 12, 28), 1000, 1000, 0.02, 30.0),  # 7 days: weight 1/3
+                              snap(dt.date(2027, 1, 25), 600, 300, 0.01, 25.0),  # 35 days: 1
+                              snap(dt.date(2027, 2, 22), 100, 100, 0.005, 24.0)], today)  # fmt: skip
+    k = comb["strikes"][0]
+    assert comb["weights"]["2026-12-28"] == round(7 / 21, 3)
+    assert k["ce_oi"] == round(1000 * 7 / 21 + 600 + 100)
+    # OI × gamma equals the weighted sum across expiries (GEX aggregated over expirations)
+    assert abs(k["ce_gamma"] * (1000 * 7 / 21 + 600 + 100) - (1000 * 7 / 21 * 0.02 + 600 * 0.01 + 100 * 0.005)) < 1e-9
+    # the 21-day IV sits between the 7-day and the 35-day IV, read in total variance
+    assert 25.0 < comb["horizon_iv"] < 30.0
+    assert ss.expiry_weight(dt.date(2026, 12, 20), today) == 0.0
+    assert ss.expiry_weight(dt.date(2026, 12, 22), today) == ss.EXPIRY_FLOOR
 
 
 def test_liquidity_grades() -> None:

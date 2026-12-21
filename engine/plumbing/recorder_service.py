@@ -449,8 +449,8 @@ class RecorderService:
         n = int(getattr(self.cfg.system, "WATCHLIST_CHAIN_STRIKES", 10))
         a, b = chain_window(self.cfg)
 
-        def fetch(sym: str) -> Any:
-            return model.optionchain({"symbol": sym, "strikecount": n, "timestamp": "", "greeks": "1"})
+        def fetch(sym: str, ts: str) -> Any:
+            return model.optionchain({"symbol": sym, "strikecount": n, "timestamp": ts, "greeks": "1"})
 
         self.stock_chains = p = StockChainPoller(
             watch, fetch, lambda: self.budget.try_acquire(Category.DATA, Priority.CHAIN, time.monotonic()),
@@ -515,14 +515,21 @@ class RecorderService:
 
 
 def _record_stock_chain(recorder: Recorder, ns: int, obj: Mapping[str, Any]) -> None:
-    """Record the poll, and keep the latest per stock for the dashboard (``<state>/swing/chain_<NAME>.json``)."""
+    """Record the poll, and keep the latest per stock and expiry for the dashboard and the swing levels
+    (``<state>/swing/chain_<NAME>.json``: {"expiries": {index: {ns, expiry, resp}}})."""
     recorder.json("chain_sw", ns, 0, obj)
     try:
         d = state_dir() / "swing"
         d.mkdir(parents=True, exist_ok=True)
         p = d / f"chain_{obj.get('underlying')}.json"
+        try:
+            cur = json.loads(p.read_text())
+        except (OSError, ValueError):
+            cur = {}
+        exps = cur.get("expiries") if isinstance(cur.get("expiries"), dict) else {}
+        exps[str(obj.get("expiry_index", 0))] = {"ns": ns, "expiry": obj.get("expiry"), "resp": obj.get("resp")}
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ns": ns, **obj}, default=str))
+        tmp.write_text(json.dumps({"underlying": obj.get("underlying"), "expiries": exps}, default=str))
         tmp.replace(p)
     except OSError:
         log.debug("latest stock chain not written", exc_info=True)

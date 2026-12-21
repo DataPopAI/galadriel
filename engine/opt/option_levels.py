@@ -91,7 +91,10 @@ def _flip(tab: Mapping[float, Mapping[str, float]], spot: float) -> float | None
 class OptionLevels:
     """The options map, updated from chain snapshots and drawn as zones (the level-map zone format)."""
 
-    def __init__(self) -> None:
+    def __init__(self, wall_range: float = WALL_RANGE, prox_scale: float = PROX_SCALE) -> None:
+        # the cap on the wall band and the closeness decay, as fractions of the spot: the intraday defaults;
+        # the swing levels pass their own (engine/ind/swing_levels.py, owner 2026-12-21 19:42)
+        self.wall_range, self.prox_scale = float(wall_range), float(prox_scale)
         self.slots: dict[str, dict[str, Any]] = {}  # slot → {strike, oi, since}
         self.basis: float | None = None
         self.last_check: dt.datetime | None = None
@@ -121,7 +124,7 @@ class OptionLevels:
         if not tab:
             return
         self.max_oi = max([max(d["ce_oi"], d["pe_oi"]) for d in tab.values()] or [0.0])
-        band = min(self.band_pts or BAND_DEFAULT * spot, WALL_RANGE * spot)
+        band = min(self.band_pts or BAND_DEFAULT * spot, self.wall_range * spot)
         if self.anchor is None:
             self.anchor = spot
         elif abs(spot - self.anchor) > band:  # the price left the day's expected range: choose the walls again
@@ -130,7 +133,7 @@ class OptionLevels:
             for sl in ("PW1", "PW2", "CW1", "CW2"):
                 self.slots.pop(sl, None)
         anc = self.anchor
-        scale = PROX_SCALE * anc
+        scale = self.prox_scale * anc
 
         def score(k: float, oi: float) -> float:
             return oi * math.exp(-abs(k - anc) / scale)

@@ -10,12 +10,16 @@ What changes for swing trading, and why (the engine's core logic does not):
 * **Volume profile over sessions.** A 20-session composite profile and the previous week's (from the stored
   1-minute candles; bucket ~0.25 % of price): POC (half weight, as in the engine), VAH, VAL, HVNs; VWAPs anchored
   at the 52-week high and low and at the last swing extremes.
-* **Options and greeks — the intraday engine's own options map** (engine/opt/option_levels.py ``OptionLevels``,
-  unchanged): put walls PW1 / PW2 and call walls CW1 / CW2 scored by OI × closeness to the spot, and the gamma flip
-  where the smoothed net dealer gamma (call OI·Γ − put OI·Γ) changes sign, from the stock's nearest-expiry chain;
-  the wall band is 2.5 daily ATRs (a week's move) within the engine's 3 % cap. Added for swing: the ATM-IV implied
-  1-week move (spot ± spot·IV·√(5/252)) as a supporting options vote. Confirmation reads the chain's OI build-up at
-  the level: put writing (put OI rising) at a support, call writing at a resistance.
+* **Options and greeks — the intraday engine's own options map** (engine/opt/option_levels.py ``OptionLevels``, its
+  logic unchanged) on the stock's **three monthly expiries combined** (owner 2026-12-21 19:42; current, next, the
+  month after — swing_store.combine_chains): OI summed per strike with each expiry weighted by how much of the
+  3-week horizon it is alive for (min(1, days to expiry ÷ 21), at least 0.2), gamma exposure summed across expiries
+  as GEX is aggregated across expirations. Put walls PW1 / PW2 and call walls CW1 / CW2 by OI × closeness, and the
+  gamma flip where the smoothed net dealer gamma changes sign. The swing settings, by the same proportions as
+  intraday: the wall band is the horizon's p90 move (1.645 × the 3-week 1σ from the horizon IV, interpolated in
+  total variance between the expiries), capped at 15 % (intraday: the day's p90, capped at 3 %); the closeness decay
+  is 0.7 × the band (intraday 0.8 % against a ~1.1-1.2 % day band). Added for swing: the IV-implied 3-week ±1σ move.
+  Confirmation reads the combined OI build-up at the level: put writing at a support, call writing at a resistance.
 * **Distances in daily ATR.** Votes cluster within 0.25 × ATR(14, daily) (between 0.3 % and 1.5 % of price, the
   engine's 8–25 Nifty points scaled to a stock); levels are kept within 4 × ATR of the last close (the engine keeps
   one mean daily range).
@@ -58,33 +62,53 @@ W_PROFILE = {"poc": 3.0, "vah": 2.0, "val": 2.0, "hvn": 1.5}
 W_WALL = 2.5
 W_FLIP = 2.0
 W_IV_MOVE = 1.5
-WALL_BAND_ATR = 2.5
+HORIZON_SESSIONS = 15  # the swing horizon: three weeks (owner 2026-12-21 14:47 / 19:42)
+P90_Z = 1.645  # the wall band is the horizon's p90 move, as the intraday band is the day's p90 move
+PROX_OF_BAND = 0.7  # wall closeness decay ÷ band: the intraday 0.8 % decay against its ~1.1-1.2 % p90 day band
+SWING_WALL_RANGE = 0.15  # the cap on the swing wall band (intraday 3 %): a 3-week p90 move at IV 30 % is ~12 %
+ATR_TO_SD = 1.0 / 1.25  # daily ATR ≈ 1.25 daily σ (true range of a normal walk) when no IV is known
 W_AVWAP = 2.0
 
 
 def classify(source: str) -> str:
     """The engine's families; the gamma flip and the IV-implied move are options evidence."""
     s = str(source)
-    if s.startswith(("gamma flip", "IV 1-week")):
+    if s.startswith(("gamma flip", "IV 3-week")):
         return "options"
     return engine_classify(s)
 
 
+def horizon_band(chain: Mapping[str, Any], spot: float, scale: float | None) -> tuple[float | None, float | None]:
+    """(1σ move, p90 band) over the swing horizon (HORIZON_SESSIONS): from the horizon IV of the three expiries
+    (spot · IV · √(sessions / 252)); without IV, from the daily ATR (ATR · √sessions, the square-root-of-time rule)."""
+    iv = chain.get("horizon_iv") or (chain.get("summary") or {}).get("atm_iv")
+    if isinstance(iv, int | float) and iv > 0:
+        sd = spot * float(iv) / 100.0 * (HORIZON_SESSIONS / 252) ** 0.5
+    elif scale:
+        sd = scale * HORIZON_SESSIONS**0.5 * ATR_TO_SD
+    else:
+        return None, None
+    return sd, P90_Z * sd
+
+
 def option_votes(chain: Mapping[str, Any], scale: float | None) -> list[dict[str, Any]]:
-    """The intraday options map (``OptionLevels``) on one stock chain snapshot, plus the IV-implied 1-week move."""
+    """The intraday options map (``OptionLevels``, its logic unchanged) on the three expiries combined for the swing
+    horizon (``chain``: engine/plumbing/swing_store.combine_chains), plus the IV-implied 3-week ±1σ move."""
     strikes = list(chain.get("strikes") or [])
     spot = chain.get("spot")
     if not strikes or not isinstance(spot, int | float) or not spot:
         return []
+    sd, band = horizon_band(chain, float(spot), scale)
     rows = []
     for k in strikes:
         for side in ("ce", "pe"):
-            if k.get(f"{side}_oi") is not None:
+            if k.get(f"{side}_oi"):
                 rows.append({"strike": k["strike"], "option_type": side.upper(), "oi": k.get(f"{side}_oi"),
                              "gamma": k.get(f"{side}_gamma")})  # fmt: skip
-    m = OptionLevels()
-    if scale:
-        m.band_pts = WALL_BAND_ATR * scale
+    prox = PROX_OF_BAND * band / float(spot) if band else None
+    m = OptionLevels(wall_range=SWING_WALL_RANGE, prox_scale=prox or 0.008)
+    if band:
+        m.band_pts = band
     m.update(dt.datetime.now(dt.UTC), {"rows": rows, "spot": float(spot)}, None)
     out: list[dict[str, Any]] = []
     top = m.max_oi or 1.0
@@ -96,13 +120,12 @@ def option_votes(chain: Mapping[str, Any], scale: float | None) -> list[dict[str
             side = "put" if slot.startswith("PW") else "call"
             w = W_WALL * (0.5 + 0.5 * float(v.get("oi") or 0.0) / top)
             out.append({"price": k, "low": k, "high": k, "weight": round(w, 3),
-                        "source": f"{side} OI wall {k:g} ({slot})"})  # fmt: skip
-    iv = (chain.get("summary") or {}).get("atm_iv")
-    if isinstance(iv, int | float) and iv > 0:
-        mv = float(spot) * float(iv) / 100.0 * (5 / 252) ** 0.5
-        for p, lab in ((float(spot) + mv, "high"), (float(spot) - mv, "low")):
+                        "source": f"{side} OI wall {k:g} ({slot}, 3 expiries)"})  # fmt: skip
+    if sd:
+        iv = chain.get("horizon_iv")
+        for p, lab in ((float(spot) + sd, "high"), (float(spot) - sd, "low")):
             out.append({"price": round(p, 2), "low": round(p, 2), "high": round(p, 2), "weight": W_IV_MOVE,
-                        "source": f"IV 1-week move {lab} (ATM IV {iv:g} %)"})  # fmt: skip
+                        "source": f"IV 3-week move {lab} (±1σ{'' if iv is None else f', IV {iv:g} %'})"})  # fmt: skip
     return out
 
 
@@ -285,6 +308,33 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     if exh:
         score += min(0.3, 0.15 * exh)
         ev.append(f"exhaustion ×{exh}")
+    # the stored order books at the level (last 10 sessions): big resting orders, icebergs, absorbed rows on the
+    # defending side, and order-book trap zones overlapping it
+    def_side = "BID" if role == "SUPPORT" else "ASK"
+    big = ice = trap = 0
+    for day in list(ctx.get("ob_days") or [])[:10]:
+        summ = day.get("summary") or {}
+        for r in summ.get("rows") or []:
+            p = r.get("price")
+            if not isinstance(p, int | float) or not lo - tol <= float(p) <= hi + tol:
+                continue
+            if r.get("side") not in (None, def_side):
+                continue
+            big += 1 if r.get("big") else 0
+            ice += 1 if float(r.get("iceberg") or 0) >= 0.5 else 0
+        for tz in summ.get("trap_zones") or []:
+            tl, th = tz.get("low"), tz.get("high")
+            if isinstance(tl, int | float) and isinstance(th, int | float) and tl <= hi + tol and th >= lo - tol:
+                trap += 1
+    if big:
+        score += min(0.2, 0.05 * big)
+        ev.append(f"big {'bids' if def_side == 'BID' else 'offers'} ×{big}")
+    if ice:
+        score += min(0.2, 0.1 * ice)
+        ev.append(f"iceberg ×{ice}")
+    if trap:
+        score += min(0.2, 0.1 * trap)
+        ev.append(f"trap zone ×{trap}")
     # option writers adding at the level (OI build-up on the chain's latest snapshot)
     side = "pe" if role == "SUPPORT" else "ce"
     add_oi = sum(float(k.get(f"{side}_oich") or 0) for k in (ctx.get("chain") or {}).get("strikes") or []
@@ -344,7 +394,9 @@ def swing_levels(ctx: Mapping[str, Any]) -> dict[str, Any]:
             "families": {k: round(v, 2) for k, v in strengths.items()},
             "sources": [str(c["source"]) for c in sorted(g, key=lambda c: -float(c["weight"]))],
         })  # fmt: skip
-    near = [c for c in clusters if abs(c["price"] - last) <= REACH_ATR * a]
+    _sd, band = horizon_band(ctx.get("chain") or {}, last, a)
+    reach = max(REACH_ATR * a, band or 0.0)  # levels within the 3-week p90 move (at least 4 daily ATRs)
+    near = [c for c in clusters if abs(c["price"] - last) <= reach]
     out: list[dict[str, Any]] = []
     for role in ("SUPPORT", "RESISTANCE"):
         side = [dict(c) for c in near if (c["price"] < last) == (role == "SUPPORT")]
@@ -363,4 +415,4 @@ def swing_levels(ctx: Mapping[str, Any]) -> dict[str, Any]:
             c["id"] = f"{c['label']}@{c['price']:g}"
             out.append(c)
     return {"levels": sorted(out, key=lambda c: c["price"]), "atr": round(a, 2), "last": last,
-            "note": None if out else "no swing level within 4 daily ATRs"}  # fmt: skip
+            "note": None if out else "no swing level within the 3-week move", "reach": round(reach, 2)}  # fmt: skip

@@ -147,7 +147,7 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     ctx = {
         "daily": daily,
         "minutes": [(t.astimezone(IST), o, h, lo, c, v) for t, o, h, lo, c, v in minutes],
-        "chain": options(conn, state, name),
+        "chain": (options(conn, state, name).get("combined") or {}),
         "ob_days": [{"date": r[0].isoformat(), "summary": r[1]} for r in obs],
         "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},
     }
@@ -195,24 +195,46 @@ def live_chain(state: Path, name: str, max_age_sec: float = 900.0) -> dict[str, 
     return obj if isinstance(obj, dict) else None
 
 
-def options(conn: Any, state: Path, name: str) -> dict[str, Any]:
+def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
+    """The stock's three monthly expiries (current, next, the month after; owner 2026-12-21 19:42): the recorder's
+    latest polls when fresh, else the latest stored snapshot of each live expiry."""
     from engine.plumbing.swing_store import chain_snapshot  # noqa: PLC0415
 
+    out: list[dict[str, Any]] = []
     live = live_chain(state, name)
-    if live is not None and isinstance(live.get("resp"), Mapping):
-        exp, spot, summary, strikes = chain_snapshot(live["resp"])
-        ts = dt.datetime.fromtimestamp(int(live.get("ns", 0)) / 1e9, tz=IST).isoformat() if live.get("ns") else None
-        return {"underlying": name, "source": "LIVE", "ts": ts, "expiry": exp, "spot": spot, "summary": summary,
-                "strikes": strikes}  # fmt: skip
-    r = conn.execute(
-        "SELECT ts, expiry, spot, summary, strikes FROM galadriel.swing_chain WHERE underlying = %s "
-        "ORDER BY ts DESC LIMIT 1",
-        (name,),
-    ).fetchone()
-    if r is None:
-        return {"underlying": name, "source": None, "strikes": [], "summary": None}
-    return {"underlying": name, "source": "STORED", "ts": r[0].isoformat(), "expiry": r[1], "spot": r[2],
-            "summary": r[3], "strikes": r[4]}  # fmt: skip
+    exps = live.get("expiries") if isinstance(live, dict) else None
+    if isinstance(exps, dict):
+        for idx in sorted(exps, key=lambda x: int(x) if str(x).isdigit() else 9):
+            e = exps[idx]
+            if not isinstance(e, Mapping) or not isinstance(e.get("resp"), Mapping):
+                continue
+            exp, spot, summary, strikes = chain_snapshot(e["resp"], e.get("expiry"))
+            if exp is None:
+                continue
+            ts = dt.datetime.fromtimestamp(int(e.get("ns") or 0) / 1e9, tz=IST).isoformat() if e.get("ns") else None
+            out.append({"expiry": exp, "spot": spot, "summary": summary, "strikes": strikes, "ts": ts,
+                        "source": "LIVE"})  # fmt: skip
+    if out:
+        return sorted(out, key=lambda x: x["expiry"])
+    today = dt.datetime.now(IST).date()
+    rows = conn.execute(
+        "SELECT DISTINCT ON (expiry) expiry, ts, spot, summary, strikes FROM galadriel.swing_chain "
+        "WHERE underlying = %s AND expiry >= %s ORDER BY expiry, ts DESC LIMIT 3",
+        (name, today),
+    ).fetchall()
+    return [{"expiry": r[0], "ts": r[1].isoformat(), "spot": None if r[2] is None else float(r[2]),
+             "summary": r[3], "strikes": r[4], "source": "STORED"} for r in rows]  # fmt: skip
+
+
+def options(conn: Any, state: Path, name: str) -> dict[str, Any]:
+    """Each expiry's chain and the three combined for the swing horizon (swing_store.combine_chains)."""
+    from engine.plumbing.swing_store import combine_chains  # noqa: PLC0415
+
+    snaps = chain_set(conn, state, name)
+    today = dt.datetime.now(IST).date()
+    comb = combine_chains(snaps, today) if snaps else None
+    return {"underlying": name, "expiries": snaps, "combined": comb,
+            "source": snaps[0]["source"] if snaps else None}  # fmt: skip
 
 
 def orderbook(conn: Any, name: str) -> dict[str, Any]:

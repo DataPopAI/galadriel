@@ -1,52 +1,109 @@
-import { big, fmt, useSwingPoll, type SwingOptionsBody } from "./useSwing";
+import { useState } from "react";
+import {
+  big,
+  fmt,
+  useSwingPoll,
+  type ChainStrike,
+  type SwingOptionsBody,
+} from "./useSwing";
 
-/** A watchlist stock's option chain (owner 2026-12-21 13:55): the recorder's latest poll during the session
- *  (refreshed every minute), else the last stored snapshot. Calls left, puts right; OI change coloured; the ATM row
- *  and the biggest call / put walls marked; PCR, max pain and ATM IV on top. */
+/** A watchlist stock's option chains (owner 2026-12-21 19:42): the current month, the next and the month after,
+ *  and the three combined for the 3-week swing horizon — the chain the swing levels read. Live polls during the
+ *  session (each expiry every 2 minutes), else the latest stored snapshot. Calls left, puts right. */
 export function SwingOptions({ name }: { name: string }): React.JSX.Element {
   const [b, err] = useSwingPoll<SwingOptionsBody>(
     `/api/swing/options?u=${encodeURIComponent(name)}`,
     60_000,
   );
-  const s = b?.summary ?? null;
-  const cw = new Set(s?.call_walls.slice(0, 1) ?? []);
-  const pw = new Set(s?.put_walls.slice(0, 1) ?? []);
+  const [tab, setTab] = useState<string>("ALL");
+  const exps = b?.expiries ?? [];
+  const sel = exps.find((e) => e.expiry === tab) ?? null;
+  const combined = tab === "ALL" || sel === null;
+  const strikes: readonly ChainStrike[] = combined
+    ? (b?.combined?.strikes ?? [])
+    : sel.strikes;
+  const spot = combined ? (b?.combined?.spot ?? null) : sel.spot;
+  const atm = strikes.reduce<number | null>(
+    (best, k) =>
+      spot === null
+        ? best
+        : best === null || Math.abs(k.strike - spot) < Math.abs(best - spot)
+          ? k.strike
+          : best,
+    null,
+  );
+  const ceTot = strikes.reduce((a, k) => a + (k.ce_oi ?? 0), 0);
+  const peTot = strikes.reduce((a, k) => a + (k.pe_oi ?? 0), 0);
+  const topCe = [...strikes]
+    .filter((k) => spot === null || k.strike >= spot)
+    .sort((a, c) => (c.ce_oi ?? 0) - (a.ce_oi ?? 0))[0]?.strike;
+  const topPe = [...strikes]
+    .filter((k) => spot === null || k.strike <= spot)
+    .sort((a, c) => (c.pe_oi ?? 0) - (a.pe_oi ?? 0))[0]?.strike;
   const maxOi = Math.max(
     1,
-    ...(b?.strikes ?? []).flatMap((k) => [k.ce_oi ?? 0, k.pe_oi ?? 0]),
+    ...strikes.flatMap((k) => [k.ce_oi ?? 0, k.pe_oi ?? 0]),
   );
   const ch = (v: number | undefined): string =>
     v === undefined ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
+  const ts = sel?.ts ?? exps[0]?.ts ?? null;
+  const wt = (exp: string): string => {
+    const w = b?.combined?.weights[exp];
+    return w === undefined ? "" : ` ·${(w * 100).toFixed(0)}%`;
+  };
   return (
     <div className="swing-opt">
       <div className="so-head">
         <b>{name} options</b>
-        {b?.expiry ? <span>expiry {b.expiry}</span> : null}
+        <span className="so-tabs">
+          <button
+            type="button"
+            className={combined ? "on" : ""}
+            onClick={() => {
+              setTab("ALL");
+            }}
+            title="The three expiries combined for the 3-week swing horizon: each expiry's OI weighted by how much of the horizon it is alive for (the chain the swing levels read)"
+          >
+            3 expiries
+          </button>
+          {exps.map((e) => (
+            <button
+              type="button"
+              key={e.expiry}
+              className={!combined && sel.expiry === e.expiry ? "on" : ""}
+              onClick={() => {
+                setTab(e.expiry);
+              }}
+            >
+              {e.expiry.slice(5)}
+              {wt(e.expiry)}
+            </button>
+          ))}
+        </span>
         {b?.source ? (
           <span className="muted">
             {b.source === "LIVE" ? "live" : "stored"}{" "}
-            {b.ts
-              ? new Date(new Date(b.ts).getTime() + 330 * 60_000)
+            {ts
+              ? new Date(new Date(ts).getTime() + 330 * 60_000)
                   .toISOString()
                   .slice(5, 16)
                   .replace("T", " ")
               : ""}
           </span>
         ) : null}
-        {s ? (
-          <span>
-            spot {fmt(b?.spot)} · PCR {fmt(s.pcr)} · max pain{" "}
-            {fmt(s.max_pain, 0)} · ATM IV {fmt(s.atm_iv)} · call wall{" "}
-            {s.call_walls.join(", ") || "—"} · put wall{" "}
-            {s.put_walls.join(", ") || "—"}
-          </span>
-        ) : null}
+        <span>
+          spot {fmt(spot)} · PCR {ceTot ? fmt(peTot / ceTot) : "—"}
+          {combined
+            ? ` · 3-week IV ${fmt(b?.combined?.horizon_iv ?? null)}`
+            : ` · ATM IV ${fmt(sel.summary?.atm_iv ?? null)} · max pain ${fmt(sel.summary?.max_pain ?? null, 0)}`}{" "}
+          · biggest call OI {topCe ?? "—"} · biggest put OI {topPe ?? "—"}
+        </span>
       </div>
       {err ? <div className="so-msg">options: {err}</div> : null}
-      {b?.strikes.length === 0 ? (
+      {b && exps.length === 0 ? (
         <div className="so-msg">
-          No option chain yet for {name}: the recorder polls each stock&apos;s
-          chain once a minute from the next session.
+          No option chain yet for {name}: the recorder polls its three monthly
+          expiries from the next session.
         </div>
       ) : null}
       <div className="so-table">
@@ -55,22 +112,30 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
             <tr>
               <th>CE OI</th>
               <th>Chg</th>
-              <th>Vol</th>
-              <th>IV</th>
-              <th>LTP</th>
+              {combined ? null : (
+                <>
+                  <th>Vol</th>
+                  <th>IV</th>
+                  <th>LTP</th>
+                </>
+              )}
               <th className="k">Strike</th>
-              <th>LTP</th>
-              <th>IV</th>
-              <th>Vol</th>
+              {combined ? null : (
+                <>
+                  <th>LTP</th>
+                  <th>IV</th>
+                  <th>Vol</th>
+                </>
+              )}
               <th>Chg</th>
               <th>PE OI</th>
             </tr>
           </thead>
           <tbody>
-            {(b?.strikes ?? []).map((k) => (
+            {strikes.map((k) => (
               <tr
                 key={k.strike}
-                className={k.strike === s?.atm ? "atm" : undefined}
+                className={k.strike === atm ? "atm" : undefined}
               >
                 <td className="oi ce">
                   <i
@@ -78,18 +143,26 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                       width: `${String(((k.ce_oi ?? 0) / maxOi) * 100)}%`,
                     }}
                   />
-                  <span className={cw.has(k.strike) ? "wall" : undefined}>
+                  <span className={k.strike === topCe ? "wall" : undefined}>
                     {big(k.ce_oi)}
                   </span>
                 </td>
                 <td className={ch(k.ce_oich)}>{big(k.ce_oich)}</td>
-                <td>{big(k.ce_vol)}</td>
-                <td>{fmt(k.ce_iv, 1)}</td>
-                <td>{fmt(k.ce_ltp)}</td>
+                {combined ? null : (
+                  <>
+                    <td>{big(k.ce_vol)}</td>
+                    <td>{fmt(k.ce_iv, 1)}</td>
+                    <td>{fmt(k.ce_ltp)}</td>
+                  </>
+                )}
                 <td className="k">{fmt(k.strike, k.strike % 1 ? 1 : 0)}</td>
-                <td>{fmt(k.pe_ltp)}</td>
-                <td>{fmt(k.pe_iv, 1)}</td>
-                <td>{big(k.pe_vol)}</td>
+                {combined ? null : (
+                  <>
+                    <td>{fmt(k.pe_ltp)}</td>
+                    <td>{fmt(k.pe_iv, 1)}</td>
+                    <td>{big(k.pe_vol)}</td>
+                  </>
+                )}
                 <td className={ch(k.pe_oich)}>{big(k.pe_oich)}</td>
                 <td className="oi pe">
                   <i
@@ -97,7 +170,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                       width: `${String(((k.pe_oi ?? 0) / maxOi) * 100)}%`,
                     }}
                   />
-                  <span className={pw.has(k.strike) ? "wall" : undefined}>
+                  <span className={k.strike === topPe ? "wall" : undefined}>
                     {big(k.pe_oi)}
                   </span>
                 </td>

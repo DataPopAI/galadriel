@@ -49,13 +49,13 @@ CREATE TABLE galadriel.swing_ob_daily (
 
 CREATE TABLE galadriel.swing_chain (
   underlying    text        NOT NULL,
-  ts            timestamptz NOT NULL,             -- poll time (IST), one snapshot per CHAIN_SNAPSHOT_MIN
+  expiry        date        NOT NULL,             -- the three monthly expiries: current, next, the month after
+  ts            timestamptz NOT NULL,             -- poll time (IST), one snapshot per CHAIN_SNAPSHOT_MIN per expiry
   session_date  date        NOT NULL,
-  expiry        date,
   spot          numeric,
-  summary       jsonb       NOT NULL,             -- walls, gamma flip, PCR, max pain, ATM IV, total OI / change
+  summary       jsonb       NOT NULL,             -- walls, PCR, max pain, ATM IV, total OI / change
   strikes       jsonb       NOT NULL,             -- per strike: CE / PE OI, OI change, IV, LTP, volume, greeks
-  PRIMARY KEY (underlying, ts)
+  PRIMARY KEY (underlying, expiry, ts)
 );
 CREATE INDEX ON galadriel.swing_chain (underlying, session_date);
 

@@ -8,8 +8,8 @@ depth connections they share with the Nifty future, and the stock option-chain p
   slot is free (15 stocks: none — the Nifty intraday system is stopped). Every frame goes to the recording's
   ``tbt`` stream; each desk keeps only its
   own ticker (engine/ob/desk.py), so the Nifty replay and archive are unchanged.
-* **Option chains**: one stock per ``WATCHLIST_CHAIN_SEC / n`` seconds, round robin, through the shared API budget
-  (CHAIN priority), recorded to ``chain_sw`` with the stock's name.
+* **Option chains**: each stock's three monthly expiries, each polled once per ``WATCHLIST_CHAIN_SEC``, round robin
+  through the shared API budget (CHAIN priority), recorded to ``chain_sw`` with the stock's name and expiry.
 """
 
 from __future__ import annotations
@@ -73,41 +73,69 @@ def tbt_groups(nifty_fut: str, items: Sequence[WatchItem]) -> list[list[str]]:
 
 
 class StockChainPoller:
-    """Round-robin option chains for the watchlist stocks. ``fetch(symbol)`` returns the Fyers response;
-    ``acquire()`` takes a slot from the shared API budget (False: skipped, tried next turn)."""
+    """Round-robin option chains for the watchlist stocks, ``EXPIRIES`` expiries each (owner 2026-12-21 19:42: the
+    current month, the next and the month after — NSE lists three monthly stock-option expiries). A stock's expiries
+    come from the first poll's ``expiryData`` (the nearest expiry's chain, requested without a timestamp) and are
+    re-read each session; each later poll asks one expiry by its ``expiry`` epoch (the Fyers ``timestamp``).
+    ``fetch(symbol, timestamp)`` returns the Fyers response; ``acquire()`` takes a slot from the shared API budget
+    (False: skipped, tried next turn)."""
+
+    EXPIRIES = 3
 
     def __init__(  # noqa: PLR0917
-        self, items: Sequence[WatchItem], fetch: Callable[[str], Any], acquire: Callable[[], bool],
+        self, items: Sequence[WatchItem], fetch: Callable[[str, str], Any], acquire: Callable[[], bool],
         record: Callable[[int, Mapping[str, Any]], None], every_sec: float, in_window: Callable[[], bool],
     ) -> None:  # fmt: skip
         self.items = [i for i in items if i.eq]
         self.fetch, self.acquire, self.record = fetch, acquire, record
         self.every_sec, self.in_window = float(every_sec), in_window
+        self.expiries: dict[str, list[tuple[str, str]]] = {}  # name → [(date dd-mm-yyyy, epoch)], nearest first
         self.k = 0
         self.stats = {"sent": 0, "skipped_budget": 0, "errors": 0}
         self.stop = threading.Event()
 
+    def _pairs(self) -> list[tuple[WatchItem, int]]:
+        return [(it, e) for it in self.items for e in range(self.EXPIRIES)]
+
     def step(self) -> None:
-        if not self.items:
+        pairs = self._pairs()
+        if not pairs:
             return
-        it = self.items[self.k % len(self.items)]
+        it, e = pairs[self.k % len(pairs)]
         self.k += 1
+        known = self.expiries.get(it.name)
+        if known is None and e > 0:
+            return  # the stock's expiries are learnt from its nearest-expiry poll first
+        if known is not None and e >= len(known):
+            return
+        ts = "" if known is None else known[e][1]
         if not self.acquire():
             self.stats["skipped_budget"] += 1
             return
         try:
-            resp = self.fetch(str(it.eq))
-        except Exception as exc:  # network: counted, the next stock is tried on time
+            resp = self.fetch(str(it.eq), ts)
+        except Exception as exc:  # network: counted, the next poll goes out on time
             self.stats["errors"] += 1
-            log.warning("stock chain %s: %r", it.name, exc)
+            log.warning("stock chain %s expiry %d: %r", it.name, e, exc)
             return
         self.stats["sent"] += 1
-        if not isinstance(resp, Mapping) or resp.get("s") != "ok":
+        ok = isinstance(resp, Mapping) and resp.get("s") == "ok"
+        if not ok:
             self.stats["errors"] += 1
-        self.record(time.time_ns(), {"underlying": it.name, "symbol": it.eq, "resp": resp})
+        exp_list = []
+        if ok:
+            for x in ((resp.get("data") or {}).get("expiryData") or [])[: self.EXPIRIES]:
+                if isinstance(x, Mapping) and x.get("date") and x.get("expiry"):
+                    exp_list.append((str(x["date"]), str(x["expiry"])))
+            if exp_list and (known is None or e == 0):
+                self.expiries[it.name] = exp_list
+        cur = self.expiries.get(it.name) or exp_list
+        date = cur[e][0] if e < len(cur) else None
+        self.record(time.time_ns(), {"underlying": it.name, "symbol": it.eq, "expiry": date, "expiry_index": e,
+                                     "resp": resp})  # fmt: skip
 
     def run(self) -> None:
-        gap = self.every_sec / max(1, len(self.items))
+        gap = self.every_sec / max(1, len(self._pairs()))
         while not self.stop.is_set():
             if self.in_window():
                 self.step()

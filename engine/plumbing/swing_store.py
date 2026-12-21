@@ -22,6 +22,7 @@ per symbol)."""
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import logging
 import statistics
@@ -69,7 +70,7 @@ def stock_cfg(cfg: Any, price: float, tick: float) -> Any:
                 out[k] = max(tick, round(round(float(v) * f / tick) * tick, 6))
         return out
 
-    ob = cfg.ob.model_copy(update={**scale(cfg.ob, OB_PTS), "FOOTPRINT_TICK": pt})
+    ob = cfg.ob.model_copy(update={**scale(cfg.ob, OB_PTS), "FOOTPRINT_TICK": pt, "BUCKET": pt})
     ind = cfg.ind.model_copy(update={**scale(cfg.ind, IND_PTS), "PROFILE_TICK": pt})
     return cfg.model_copy(update={"ob": ob, "ind": ind})
 
@@ -87,7 +88,7 @@ class _Summary:
         self.spread_ticks: list[float] = []
         self.depth5: list[float] = []
         self.items: dict[str, dict[str, Any]] = {k: {} for k in ("absorption", "signals", "trap_zones", "clusters")}
-        self.rows: dict[float, dict[str, float]] = {}
+        self.rows: dict[tuple[float, str], dict[str, Any]] = {}
 
     def sample(self, snap: Mapping[str, Any], desk: Any) -> None:
         imb = snap.get("imbalance") or {}
@@ -114,7 +115,8 @@ class _Summary:
                 continue
             p = float(r["price"])
             zero = dict.fromkeys(("big", "iceberg", "cancelled", "pulled", "executed", "absorbed", "resting_max"), 0.0)
-            row = self.rows.setdefault(p, {"price": p, **zero})
+            side = str(r.get("side") or "")
+            row = self.rows.setdefault((p, side), {"price": p, "side": side, **zero})
             row["big"] += 1.0 if r.get("big_tag") else 0.0
             row["iceberg"] = max(row["iceberg"], float(r.get("iceberg_score") or 0.0))
             row["cancelled"] = max(row["cancelled"], float(r.get("cancelled_lots") or 0.0))
@@ -249,20 +251,27 @@ def flow_rows(name: str, res: Mapping[str, Any], day: dt.date) -> list[tuple[Any
 # -- option chains ----------------------------------------------------------------------------------------------
 
 
+def _ddmmyyyy(x: Any) -> dt.date | None:
+    try:
+        return dt.datetime.strptime(str(x), "%d-%m-%Y").date()
+    except (TypeError, ValueError):
+        return None
+
+
 def chain_snapshot(
-    resp: Mapping[str, Any],
+    resp: Mapping[str, Any], expiry: Any = None
 ) -> tuple[dt.date | None, float | None, dict[str, Any], list[dict[str, Any]]]:
-    """(expiry, spot, summary, strikes) from one Fyers option-chain response."""
+    """(expiry, spot, summary, strikes) from one Fyers option-chain response. ``expiry``: the polled expiry
+    (dd-mm-yyyy); without it, the nearest in ``expiryData`` (a poll without a timestamp is the nearest)."""
     data = resp.get("data") or {}
     rows = [r for r in data.get("optionsChain") or [] if isinstance(r, Mapping)]
     spot = next((float(r["ltp"]) for r in rows if r.get("option_type") in ("", None) and r.get("ltp")), None)
-    exp = None
-    for e in data.get("expiryData") or []:
-        try:
-            exp = dt.datetime.strptime(str(e["date"]), "%d-%m-%Y").date()
-            break
-        except (KeyError, ValueError):
-            continue
+    exp = _ddmmyyyy(expiry) if expiry else None
+    if exp is None:
+        for e in data.get("expiryData") or []:
+            exp = _ddmmyyyy(e.get("date")) if isinstance(e, Mapping) else None
+            if exp is not None:
+                break
     by: dict[float, dict[str, Any]] = {}
     for r in rows:
         side = r.get("option_type")
@@ -299,21 +308,103 @@ def chain_snapshot(
 
 
 def chain_rows(objs: Iterable[tuple[int, Mapping[str, Any]]], day: dt.date) -> list[tuple[Any, ...]]:
-    """One snapshot per stock per CHAIN_SNAPSHOT_MIN (the last poll in each window) from recorded ``chain_sw``."""
-    last: dict[tuple[str, int], tuple[int, Mapping[str, Any]]] = {}
+    """One snapshot per stock and expiry per CHAIN_SNAPSHOT_MIN (the last poll in each window) from ``chain_sw``."""
+    last: dict[tuple[str, str, int], tuple[int, Mapping[str, Any], Any]] = {}
     win = CHAIN_SNAPSHOT_MIN * 60 * 1_000_000_000
     for ns, obj in objs:
         resp = obj.get("resp")
         if not isinstance(resp, Mapping) or resp.get("s") != "ok":
             continue
-        last[(str(obj.get("underlying")), ns // win)] = (ns, resp)
+        last[(str(obj.get("underlying")), str(obj.get("expiry")), ns // win)] = (ns, resp, obj.get("expiry"))
     rows = []
-    for (name, _w), (ns, resp) in sorted(last.items()):
-        exp, spot, summary, strikes = chain_snapshot(resp)
+    for (name, _e, _w), (ns, resp, hint) in sorted(last.items()):
+        exp, spot, summary, strikes = chain_snapshot(resp, hint)
+        if exp is None:
+            continue
         rows.append(
-            (name, _ist(ns), day, exp, spot, json.dumps(summary, default=str), json.dumps(strikes, default=str))
+            (name, exp, _ist(ns), day, spot, json.dumps(summary, default=str), json.dumps(strikes, default=str))
         )
     return rows
+
+
+# -- three monthly expiries together (owner 2026-12-21 19:42) ---------------------------------------------------
+
+HORIZON_DAYS = 21  # calendar days: the swing horizon, three weeks (15 sessions)
+HORIZON_SESSIONS = 15
+EXPIRY_FLOOR = 0.2  # an expiry inside its last days still pins price until it expires
+
+
+def expiry_weight(exp: dt.date, today: dt.date, horizon: int = HORIZON_DAYS) -> float:
+    """How much of the swing horizon an expiry's positions are alive for: min(1, days to expiry ÷ horizon), at least
+    EXPIRY_FLOOR (0 once expired). The current month in its last week counts for little; the next and the month
+    after count in full."""
+    dte = (exp - today).days
+    if dte < 0:
+        return 0.0
+    return max(EXPIRY_FLOOR, min(1.0, dte / horizon))
+
+
+def horizon_iv(points: Sequence[tuple[float, float]], days: float = HORIZON_DAYS) -> float | None:
+    """ATM IV (%) at ``days`` from the term structure [(days to expiry, ATM IV %)], interpolated in total variance
+    (σ²·t linear in t, the standard way to read a vol term structure between expiries); flat beyond the ends."""
+    pts = sorted((t, v) for t, v in points if t > 0 and v and v > 0)
+    if not pts:
+        return None
+    if days <= pts[0][0]:
+        return pts[0][1]
+    if days >= pts[-1][0]:
+        return pts[-1][1]
+    for (t0, v0), (t1, v1) in itertools.pairwise(pts):
+        if t0 <= days <= t1:
+            w0, w1 = v0 * v0 * t0, v1 * v1 * t1
+            w = w0 + (w1 - w0) * (days - t0) / (t1 - t0)
+            return round(float((w / days) ** 0.5), 3)
+    return pts[-1][1]
+
+
+def combine_chains(snaps: Sequence[Mapping[str, Any]], today: dt.date) -> dict[str, Any]:
+    """The three expiries as one chain for the swing horizon. ``snaps``: [{expiry, spot, summary, strikes}].
+    Per strike: OI (and its change) summed with ``expiry_weight``; gamma the weighted-OI average, so
+    OI × gamma = Σ weight × OI × gamma — the dealer gamma exposure summed across expiries, as GEX is
+    aggregated across expirations. Also the ATM-IV term structure and the horizon IV."""
+    by: dict[float, dict[str, float]] = {}
+    weights: dict[str, float] = {}
+    term: list[tuple[float, float]] = []
+    spot = None
+    for s in snaps:
+        exp = s.get("expiry")
+        exp_d = exp if isinstance(exp, dt.date) else dt.date.fromisoformat(str(exp)[:10]) if exp else None
+        if exp_d is None:
+            continue
+        w = expiry_weight(exp_d, today)
+        weights[exp_d.isoformat()] = round(w, 3)
+        if s.get("spot") is not None and spot is None:
+            spot = float(s["spot"])
+        iv = (s.get("summary") or {}).get("atm_iv")
+        if isinstance(iv, int | float) and iv > 0:
+            term.append(((exp_d - today).days + 0.5, float(iv)))
+        if w <= 0:
+            continue
+        for k in s.get("strikes") or []:
+            st = float(k["strike"])
+            e = by.setdefault(st, dict.fromkeys(("ce_oi", "pe_oi", "ce_gx", "pe_gx", "ce_oich", "pe_oich"), 0.0))
+            for side in ("ce", "pe"):
+                oi = float(k.get(f"{side}_oi") or 0.0) * w
+                e[f"{side}_oi"] += oi
+                e[f"{side}_gx"] += oi * float(k.get(f"{side}_gamma") or 0.0)
+                e[f"{side}_oich"] += float(k.get(f"{side}_oich") or 0.0) * w
+    strikes = []
+    for st in sorted(by):
+        e = by[st]
+        strikes.append({
+            "strike": st, "ce_oi": round(e["ce_oi"]), "pe_oi": round(e["pe_oi"]),
+            "ce_gamma": e["ce_gx"] / e["ce_oi"] if e["ce_oi"] else 0.0,
+            "pe_gamma": e["pe_gx"] / e["pe_oi"] if e["pe_oi"] else 0.0,
+            "ce_oich": round(e["ce_oich"]), "pe_oich": round(e["pe_oich"]),
+        })  # fmt: skip
+    hiv = horizon_iv(term)
+    return {"spot": spot, "strikes": strikes, "weights": weights, "term": term, "horizon_iv": hiv,
+            "summary": {"atm_iv": hiv}}  # fmt: skip
 
 
 # -- liquidity ---------------------------------------------------------------------------------------------------
@@ -374,8 +465,8 @@ OB_SQL = (
     "ON CONFLICT (underlying, session_date) DO UPDATE SET summary = EXCLUDED.summary, quality = EXCLUDED.quality"
 )
 CHAIN_SQL = (
-    "INSERT INTO galadriel.swing_chain (underlying, ts, session_date, expiry, spot, summary, strikes) "
-    "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, ts) DO NOTHING"
+    "INSERT INTO galadriel.swing_chain (underlying, expiry, ts, session_date, spot, summary, strikes) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, expiry, ts) DO NOTHING"
 )
 LIQ_SQL = (
     "INSERT INTO galadriel.swing_liquidity (underlying, session_date, grade, metrics) VALUES (%s,%s,%s,%s) "
