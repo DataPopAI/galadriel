@@ -1,0 +1,310 @@
+"""Swing support & resistance for the watchlist stocks (owner 2026-12-21 13:55): the S/R engine's own method — the
+same vote families, family weights, saturation caps, source classification, pivot formula and clustering
+(engine/ind/sr_zones.py, engine/ind/anchors.py), untouched — fed with swing inputs, and the top 5 a side.
+
+What changes for swing trading, and why (the engine's core logic does not):
+
+* **Time frame one step up.** Intraday "previous day / today / IB / intraday swing S/R" become previous week, month
+  and quarter, 6-month and 52-week extremes, this week's range, and daily swing pivots (a zig-zag on daily candles
+  at 1.5 × the daily ATR(14)) weighted by their touches and recency. Pivots are weekly and monthly floor pivots.
+* **Volume profile over sessions.** A 20-session composite profile and the previous week's (from the stored
+  1-minute candles; bucket ~0.25 % of price): POC (half weight, as in the engine), VAH, VAL, HVNs; VWAPs anchored
+  at the 52-week high and low and at the last swing extremes.
+* **Options at the monthly horizon.** Call / put OI walls of the stock's nearest expiry, top 2 a side.
+* **Distances in daily ATR.** Votes cluster within 0.25 × ATR(14, daily) (between 0.3 % and 1.5 % of price, the
+  engine's 8–25 Nifty points scaled to a stock); levels are kept within 4 × ATR of the last close (the engine keeps
+  one mean daily range).
+* **Order-flow confirmation from the stored sessions** (the engine's 30 % family): absorption events at the zone over
+  the last 20 sessions (``swing_ob_daily``), failed breaks on daily candles (pierced, closed back), exhaustion (a
+  heavy-volume narrow day at the zone) and the order-flow winner of the last daily touch (candle_winner on the day's
+  summed delta). Two daily closes through a zone mark it BROKEN, as in the engine.
+* **Top 5 a side** instead of 3; Strong / Medium / Weak at the engine's thresholds.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import statistics
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from engine.ind import anchors as an
+from engine.ind.candle_winner import judge as judge_candle
+from engine.ind.sr_zones import CAP, FAMILY_WEIGHTS, MEDIUM, POC_FACTOR, STRONG, _cluster, classify, pivots
+
+PER_SIDE = 5
+ATR_N = 14
+SWING_ATR_MULT = 1.5
+CLUSTER_ATR = 0.25
+CLUSTER_MIN_FRAC, CLUSTER_MAX_FRAC = 0.003, 0.015
+REACH_ATR = 4.0
+PROFILE_SESSIONS = 20
+PROFILE_BUCKET_FRAC = 0.0025
+RECENCY = 0.97  # per session since a swing pivot's last touch
+W_LONG = {"pqh": 2.5, "pql": 2.5, "h6m": 2.5, "l6m": 2.5, "w52h": 3.0, "w52l": 3.0}
+LONG_LABEL = {"pqh": "prev-quarter high", "pql": "prev-quarter low", "h6m": "6-month high", "l6m": "6-month low",
+              "w52h": "52-week high", "w52l": "52-week low"}  # fmt: skip
+W_CAL = {"pwh": 3.0, "pwl": 3.0, "pmh": 3.0, "pml": 3.0, "week_open": 2.0}
+CAL_LABEL = {"pwh": "prev-week high", "pwl": "prev-week low", "pmh": "prev-month high", "pml": "prev-month low",
+             "week_open": "week open"}  # fmt: skip
+W_PROFILE = {"poc": 3.0, "vah": 2.0, "val": 2.0, "hvn": 1.5}
+W_WALL = 2.5
+W_AVWAP = 2.0
+
+
+def daily_range_scale(daily: Sequence[Mapping[str, Any]], n: int = ATR_N) -> float | None:
+    """Wilder ATR(n) of daily candles (``o``, ``h``, ``l``, ``c``; oldest first)."""
+    from engine.opt.atr import WilderAtr  # noqa: PLC0415
+
+    w = WilderAtr(n)
+    for r in daily:
+        w.update(float(r["h"]), float(r["l"]), float(r["c"]))
+    return w.value
+
+
+def swing_pivots(daily: Sequence[Mapping[str, Any]], threshold: float) -> list[dict[str, Any]]:
+    """Confirmed daily swing highs / lows of a zig-zag that reverses on ``threshold`` (price units)."""
+    out: list[dict[str, Any]] = []
+    if not daily or threshold <= 0:
+        return out
+    direction, hi_i, lo_i = 0, 0, 0
+    for i, r in enumerate(daily):
+        h, lo = float(r["h"]), float(r["l"])
+        if h >= float(daily[hi_i]["h"]):
+            hi_i = i
+        if lo <= float(daily[lo_i]["l"]):
+            lo_i = i
+        if direction >= 0 and float(daily[hi_i]["h"]) - lo >= threshold and hi_i < i:
+            out.append({"kind": "HIGH", "price": float(daily[hi_i]["h"]), "date": daily[hi_i]["date"]})
+            direction, lo_i = -1, i
+        elif direction <= 0 and h - float(daily[lo_i]["l"]) >= threshold and lo_i < i:
+            out.append({"kind": "LOW", "price": float(daily[lo_i]["l"]), "date": daily[lo_i]["date"]})
+            direction, hi_i = 1, i
+    return out
+
+
+def composite_profile(minutes: Sequence[tuple[float, float, float, float]], bucket: float) -> list[tuple[float, float]]:
+    """(price low, volume) buckets from 1-minute candles (h, l, c, volume): each minute's volume spread evenly over
+    the buckets its range covers (the engine's CANDLE-tier profile)."""
+    acc: dict[int, float] = {}
+    for h, lo, _c, v in minutes:
+        if v <= 0:
+            continue
+        a, b = int(lo // bucket), int(h // bucket)
+        share = v / (b - a + 1)
+        for k in range(a, b + 1):
+            acc[k] = acc.get(k, 0.0) + share
+    return [(k * bucket, v) for k, v in sorted(acc.items())]
+
+
+def anchored_vwap(
+    minutes: Sequence[tuple[dt.datetime, float, float, float, float]], since: dt.datetime
+) -> float | None:
+    pv = vol = 0.0
+    for t, h, lo, c, v in minutes:
+        if t >= since and v > 0:
+            pv += (h + lo + c) / 3 * v
+            vol += v
+    return pv / vol if vol else None
+
+
+def _touches(daily: Sequence[Mapping[str, Any]], price: float, tol: float) -> tuple[int, int | None]:
+    """Daily candles whose range came within ``tol`` of ``price``; sessions since the last one."""
+    n, last = 0, None
+    for i, r in enumerate(daily):
+        if float(r["l"]) - tol <= price <= float(r["h"]) + tol:
+            n += 1
+            last = i
+    return n, None if last is None else len(daily) - 1 - last
+
+
+def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | None]:
+    """Every swing vote {price, low, high, weight, source} and the daily ATR."""
+    daily = [r for r in ctx.get("daily") or [] if r.get("h") is not None]
+    if not daily:
+        return [], None
+    today = an._d(daily[-1]["date"]) + dt.timedelta(days=1)
+    a = daily_range_scale(daily)
+    out: list[dict[str, Any]] = []
+
+    def add(p: float | None, w: float, src: str, lo: float | None = None, hi: float | None = None) -> None:
+        if p is not None and w > 0:
+            out.append({"price": float(p), "low": float(p if lo is None else lo),
+                        "high": float(p if hi is None else hi), "weight": round(w, 3), "source": src})  # fmt: skip
+
+    cal = an.calendar_anchors(daily, today, None)
+    for k, w in W_CAL.items():
+        add(cal.get(k), w, CAL_LABEL[k])
+    for k, v in an.multi_month_anchors(daily, today).items():
+        add(v, W_LONG[k], LONG_LABEL[k])
+    monday = today - dt.timedelta(days=today.weekday())
+    week = [r for r in daily if an._d(r["date"]) >= monday - dt.timedelta(days=0)]
+    if week:
+        add(max(float(r["h"]) for r in week), 2.0, "this-week high")
+        add(min(float(r["l"]) for r in week), 2.0, "this-week low")
+    # daily swing pivots, weighted by touches and recency
+    if a:
+        tol = 0.15 * a
+        dates = [str(r["date"])[:10] for r in daily]
+        for sp in swing_pivots(daily, SWING_ATR_MULT * a)[-24:]:
+            k0 = dates.index(str(sp["date"])[:10]) if str(sp["date"])[:10] in dates else 0
+            t, ago = _touches(daily[k0:], sp["price"], tol)  # the pivot and its later tests
+            w = min(3.0, 1.0 + 0.5 * max(0, t - 2)) * RECENCY ** (ago or 0)
+            add(sp["price"], w, f"swing S/R ×{t} ({'high' if sp['kind'] == 'HIGH' else 'low'} {str(sp['date'])[5:10]})")
+    # composite volume profiles
+    last = float(daily[-1]["c"])
+    bucket = max(float(ctx.get("tick") or 0.05), round(last * PROFILE_BUCKET_FRAC, 2))
+    mins = list(ctx.get("minutes") or [])
+    if mins:
+        sessions = sorted({t.date() for t, *_ in mins})
+        keep = set(sessions[-PROFILE_SESSIONS:])
+        prof = an.profile_stats(composite_profile([(h, lo, c, v) for t, _o, h, lo, c, v in mins if t.date() in keep],
+                                                  bucket), bucket)  # fmt: skip
+        for k in ("poc", "vah", "val"):
+            add(prof.get(k), W_PROFILE[k], f"week {'POC' if k == 'poc' else k.upper()}")  # 20-session composite
+        for h in prof.get("hvn", []):
+            add(h, W_PROFILE["hvn"], "week HVN")
+        pw = [d for d in sessions if monday - dt.timedelta(days=7) <= d < monday]
+        if pw:
+            pws = set(pw)
+            pp = an.profile_stats(composite_profile([(h, lo, c, v) for t, _o, h, lo, c, v in mins if t.date() in pws],
+                                                    bucket), bucket)  # fmt: skip
+            for k in ("poc", "vah", "val"):
+                add(pp.get(k), W_PROFILE[k] * 0.8, f"prev-day {'POC' if k == 'poc' else k.upper()}")  # prev week
+        # VWAPs anchored at the last swing extremes
+        if a:
+            sw = swing_pivots(daily, SWING_ATR_MULT * a)
+            for kind in ("HIGH", "LOW"):
+                last_sw = next((s for s in reversed(sw) if s["kind"] == kind), None)
+                if last_sw is not None:
+                    since = dt.datetime.combine(an._d(last_sw["date"]), dt.time(0, 0), mins[0][0].tzinfo)
+                    av = anchored_vwap([(t, h, lo, c, vv) for t, _o, h, lo, c, vv in mins], since)
+                    add(av, W_AVWAP, f"VWAP from swing {kind.lower()} {str(last_sw['date'])[5:10]}")
+    # options: the nearest expiry's walls
+    chain = ctx.get("chain") or {}
+    summ = chain.get("summary") or {}
+    for k in (summ.get("call_walls") or [])[:2]:
+        add(float(k), W_WALL, f"call OI wall {k:g}")
+    for k in (summ.get("put_walls") or [])[:2]:
+        add(float(k), W_WALL, f"put OI wall {k:g}")
+    # weekly and monthly floor pivots (supporting evidence only, as in the engine)
+    pw_rows = [r for r in daily if monday - dt.timedelta(days=7) <= an._d(r["date"]) < monday]
+    if pw_rows:
+        for p in pivots({"high": max(float(r["h"]) for r in pw_rows), "low": min(float(r["l"]) for r in pw_rows),
+                         "close": float(pw_rows[-1]["c"])}):  # fmt: skip
+            add(p["price"], p["weight"], f"{p['source']} (week)")
+    return out, a
+
+
+def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) -> tuple[float, list[str], str, Any]:
+    """The order-flow family (0..1), its events, the zone state and the last daily touch's winner."""
+    daily = [r for r in ctx.get("daily") or [] if r.get("h") is not None][-60:]
+    lo, hi, mid = float(z["low"]), float(z["high"]), float(z["price"])
+    ev: list[str] = []
+    score = 0.0
+    tol = 0.1 * a
+    # absorption events at the zone in the stored sessions
+    n_abs = 0
+    for day in ctx.get("ob_days") or []:
+        for e in (day.get("summary") or {}).get("absorption") or []:
+            p = e.get("price")
+            if isinstance(p, int | float) and lo - tol <= float(p) <= hi + tol:
+                n_abs += 1
+    if n_abs:
+        score += min(0.5, 0.15 * n_abs)
+        ev.append(f"absorption ×{n_abs}")
+    # failed breaks and exhaustion on daily candles; two closes through → BROKEN
+    vols = [float(r.get("v") or 0) for r in daily]
+    vmed = statistics.median(vols) if vols else 0.0
+    fake = exh = 0
+    closes_through = 0
+    for r in daily:
+        h, low, c, v = float(r["h"]), float(r["l"]), float(r["c"]), float(r.get("v") or 0)
+        if role == "SUPPORT":
+            if low < lo and c >= lo:
+                fake += 1
+            closes_through = closes_through + 1 if c < lo else 0
+        else:
+            if h > hi and c <= hi:
+                fake += 1
+            closes_through = closes_through + 1 if c > hi else 0
+        if low <= hi and h >= lo and vmed and v >= 1.5 * vmed and (h - low) <= 0.7 * a:
+            exh += 1
+    if fake:
+        score += min(0.4, 0.2 * fake)
+        ev.append(f"failed break ×{fake}")
+    if exh:
+        score += min(0.3, 0.15 * exh)
+        ev.append(f"exhaustion ×{exh}")
+    # who won the last daily touch on order flow
+    winner = None
+    deltas = ctx.get("day_delta") or {}
+    for r in reversed(daily):
+        if float(r["l"]) - tol <= mid <= float(r["h"]) + tol:
+            dd = deltas.get(str(r["date"])[:10])
+            cdl = {"t": dt.datetime.combine(an._d(r["date"]), dt.time(9, 15)), "o": r["o"], "h": r["h"], "l": r["l"],
+                   "c": r["c"], "v": dd["volume"] if dd else r.get("v"), "delta": dd["delta"] if dd else None,
+                   "cells": [], "last_delta": None}  # fmt: skip
+            w = judge_candle(cdl, [])
+            winner = {"date": str(r["date"])[:10], "winner": w["winner"], "why": w["why"], "flow": w["flow"]}
+            if w["flow"] and w["winner"] == ("BUYERS" if role == "SUPPORT" else "SELLERS"):
+                score += 0.2
+                ev.append(f"{w['winner'].lower()} won the last touch")
+            break
+    state = "BROKEN" if closes_through >= 2 else "CONFIRMED" if score >= 0.4 else "TESTED" if ev else "UNTESTED"
+    if state == "BROKEN":
+        score = 0.0
+    return min(1.0, score), ev, state, winner
+
+
+def swing_levels(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """{"levels": up to 5 supports and 5 resistances, "atr", "note"} for one stock. ``ctx``: ``daily`` (date, o, h,
+    l, c, v; oldest first), ``minutes`` ((ts, o, h, l, c, v)), ``chain`` (latest option snapshot), ``ob_days``
+    (stored order-book summaries), ``day_delta`` (date → {volume, delta}), ``tick``."""
+    cands, a = candidates(ctx)
+    daily = [r for r in ctx.get("daily") or [] if r.get("h") is not None]
+    if not cands or not a or not daily:
+        return {"levels": [], "atr": a, "note": "not enough daily history for swing levels yet"}
+    last = float(daily[-1]["c"])
+    dist = min(CLUSTER_MAX_FRAC * last, max(CLUSTER_MIN_FRAC * last, CLUSTER_ATR * a))
+    clusters: list[dict[str, Any]] = []
+    for g in _cluster(cands, dist):
+        fam: dict[str, float] = {}
+        for c in g:
+            f = classify(str(c["source"]))
+            w = float(c["weight"]) * (POC_FACTOR if "POC" in str(c["source"]) else 1.0)
+            fam[f] = fam.get(f, 0.0) + w
+        if not set(fam) - {"pivots"}:
+            continue  # a pivot alone is not a zone (as in the engine)
+        wsum = sum(float(c["weight"]) for c in g)
+        price = sum(float(c["price"]) * float(c["weight"]) for c in g) / wsum
+        lo = max(min(min(float(c["low"]), float(c["price"])) for c in g), price - dist)
+        hi = min(max(max(float(c["high"]), float(c["price"])) for c in g), price + dist)
+        lo, hi = min(lo, price - 0.1 * a), max(hi, price + 0.1 * a)
+        strengths = {f: min(1.0, v / CAP[f]) for f, v in fam.items()}
+        clusters.append({
+            "price": round(price, 2), "low": round(lo, 2), "high": round(hi, 2),
+            "structural": round(sum(FAMILY_WEIGHTS[f] * s for f, s in strengths.items()), 3),
+            "families": {k: round(v, 2) for k, v in strengths.items()},
+            "sources": [str(c["source"]) for c in sorted(g, key=lambda c: -float(c["weight"]))],
+        })  # fmt: skip
+    near = [c for c in clusters if abs(c["price"] - last) <= REACH_ATR * a]
+    out: list[dict[str, Any]] = []
+    for role in ("SUPPORT", "RESISTANCE"):
+        side = [dict(c) for c in near if (c["price"] < last) == (role == "SUPPORT")]
+        for c in side:
+            of, ev, state, winner = _confirm(c, role, ctx, a)
+            c["confirmation"] = {"orderflow": round(of, 2), "events": ev, "state": state, "last_touch": winner}
+            c["score"] = round(float(c["structural"]) + FAMILY_WEIGHTS["orderflow"] * of, 3)
+            c["role"] = role
+        side.sort(key=lambda c: (-c["score"], abs(c["price"] - last)))
+        for rank, c in enumerate(side[:PER_SIDE], 1):
+            c["rank"] = rank
+            c["label"] = f"{'S' if role == 'SUPPORT' else 'R'}{rank}"
+            c["strength"] = "Strong" if c["score"] >= STRONG else "Medium" if c["score"] >= MEDIUM else "Weak"
+            c["dist"] = round(c["price"] - last, 2)
+            c["dist_atr"] = round((c["price"] - last) / a, 2)
+            c["id"] = f"{c['label']}@{c['price']:g}"
+            out.append(c)
+    return {"levels": sorted(out, key=lambda c: c["price"]), "atr": round(a, 2), "last": last,
+            "note": None if out else "no swing level within 4 daily ATRs"}  # fmt: skip

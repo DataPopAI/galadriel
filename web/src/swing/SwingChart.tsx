@@ -266,6 +266,58 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       {body?.levels_note ? (
         <div className="sc-note muted">{body.levels_note}</div>
       ) : null}
+      {levels.length > 0 ? (
+        <div className="sc-levels">
+          <table>
+            <thead>
+              <tr>
+                <th>level</th>
+                <th>price</th>
+                <th>zone</th>
+                <th>distance</th>
+                <th>strength</th>
+                <th>order flow</th>
+                <th>last touch</th>
+                <th>built from</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...levels]
+                .sort((a, b2) => b2.price - a.price)
+                .map((z) => (
+                  <tr
+                    key={`t${z.id}`}
+                    className={z.role === "RESISTANCE" ? "res" : "sup"}
+                  >
+                    <td>{z.label}</td>
+                    <td>{fmt(z.price)}</td>
+                    <td>
+                      {fmt(z.low)}–{fmt(z.high)}
+                    </td>
+                    <td>
+                      {fmt(z.dist)} ({fmt(z.dist_atr, 1)} ATR)
+                    </td>
+                    <td>
+                      {z.strength ?? "—"} · {z.score.toFixed(2)}
+                    </td>
+                    <td title={z.confirmation?.events.join(", ") ?? ""}>
+                      {z.confirmation?.state ?? "—"}
+                      {z.confirmation?.events.length
+                        ? ` · ${z.confirmation.events.join(", ")}`
+                        : ""}
+                    </td>
+                    <td title={z.confirmation?.last_touch?.why ?? ""}>
+                      {z.confirmation?.last_touch
+                        ? `${z.confirmation.last_touch.date.slice(5)} ${z.confirmation.last_touch.winner.toLowerCase()}${z.confirmation.last_touch.flow ? "" : " (price)"}`
+                        : "—"}
+                    </td>
+                    <td className="src">{z.sources.slice(0, 4).join(" + ")}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
     </div>
   );
 }

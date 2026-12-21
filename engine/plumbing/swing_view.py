@@ -106,6 +106,56 @@ def chart(
     return {"underlying": name, "tf": tf, "kind": kind, "bars": aggregate(rows, tf), "live_minutes": len(live)}
 
 
+def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> dict[str, Any]:
+    body = chart(conn, name, tf, f"NSE:{name}-EQ", **kw)
+    try:
+        lv = levels(conn, state, name)
+    except Exception as exc:  # the chart draws without levels
+        lv = {"levels": [], "note": f"swing levels failed: {exc!r}"[:200]}
+    body["levels"] = lv.get("levels") or []
+    body["levels_note"] = lv.get("note")
+    body["atr_daily"] = lv.get("atr")
+    return body
+
+
+_levels_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+LEVELS_TTL_SEC = 600.0
+
+
+def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
+    """The stock's swing support / resistance (engine/ind/swing_levels.py: the S/R engine's method on swing inputs,
+    top 5 a side), cached LEVELS_TTL_SEC."""
+    from engine.ind.swing_levels import swing_levels  # noqa: PLC0415
+
+    hit = _levels_cache.get(name)
+    if hit is not None and time.time() - hit[0] < LEVELS_TTL_SEC:
+        return hit[1]
+    now = dt.datetime.now(IST)
+    daily = [{"date": t.astimezone(IST).date().isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v}
+             for t, o, h, lo, c, v in stored(conn, name, "EQ", "1d", now - dt.timedelta(days=400))]  # fmt: skip
+    minutes = stored(conn, name, "EQ", "1m", now - dt.timedelta(days=90))
+    obs = conn.execute(
+        "SELECT session_date, summary FROM galadriel.swing_ob_daily WHERE underlying = %s ORDER BY session_date DESC "
+        "LIMIT 20",
+        (name,),
+    ).fetchall()
+    dd = conn.execute(
+        "SELECT session_date, sum(volume), sum(delta) FROM galadriel.swing_flow_1m WHERE underlying = %s AND "
+        "session_date >= %s GROUP BY session_date",
+        (name, (now - dt.timedelta(days=90)).date()),
+    ).fetchall()
+    ctx = {
+        "daily": daily,
+        "minutes": [(t.astimezone(IST), o, h, lo, c, v) for t, o, h, lo, c, v in minutes],
+        "chain": options(conn, state, name),
+        "ob_days": [{"date": r[0].isoformat(), "summary": r[1]} for r in obs],
+        "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},
+    }
+    out = swing_levels(ctx)
+    _levels_cache[name] = (time.time(), out)
+    return out
+
+
 def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
     """Each stock's latest liquidity grade and its last two daily closes."""
     out = []

@@ -40,6 +40,20 @@ export interface SwingLevel {
   readonly score: number;
   readonly label: string;
   readonly sources: readonly string[];
+  readonly strength?: string;
+  readonly dist?: number;
+  readonly dist_atr?: number;
+  readonly confirmation?: {
+    readonly orderflow: number;
+    readonly events: readonly string[];
+    readonly state: string;
+    readonly last_touch: {
+      readonly date: string;
+      readonly winner: string;
+      readonly why: string;
+      readonly flow: boolean;
+    } | null;
+  };
 }
 
 export interface SwingChartBody {
@@ -49,6 +63,7 @@ export interface SwingChartBody {
   readonly live_minutes: number;
   readonly levels?: readonly SwingLevel[];
   readonly levels_note?: string | null;
+  readonly atr_daily?: number | null;
 }
 
 export interface ChainStrike {

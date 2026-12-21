@@ -728,14 +728,15 @@ def api_swing_chart(request: Request, u: str = Query(...), tf: str = Query(defau
     """One stock's chart: 30m, 1h, 4h (from 1-minute candles, aligned on 09:15), 1d or 1w; today's minutes live."""
     if not _authed(request):
         return _unauth()
-    from engine.plumbing.swing_view import TFS, chart  # noqa: PLC0415
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import TFS, chart_with_levels  # noqa: PLC0415
 
     name = _swing_name(u)
     if name is None or tf not in TFS:
         return JSONResponse({"error": "unknown stock or timeframe"}, status_code=400)
     now = dt.datetime.now(IST)
     with psycopg.connect(_dsn(), autocommit=True) as conn:
-        return _jr(chart(conn, name, tf, f"NSE:{name}-EQ", fetch=_swing_fetch(now), now=now))
+        return _jr(chart_with_levels(conn, state_dir(), name, tf, fetch=_swing_fetch(now), now=now))
 
 
 @app.get("/api/swing/options")

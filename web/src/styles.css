@@ -3279,3 +3279,41 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sc-levels {
+  max-height: 150px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+.sc-levels table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.sc-levels th,
+.sc-levels td {
+  padding: 2px 6px;
+  text-align: left;
+  white-space: nowrap;
+}
+.sc-levels th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 500;
+}
+.sc-levels tr.res td:first-child {
+  color: #ef4444;
+  font-weight: 600;
+}
+.sc-levels tr.sup td:first-child {
+  color: #22c55e;
+  font-weight: 600;
+}
+.sc-levels td.src {
+  color: var(--muted);
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
