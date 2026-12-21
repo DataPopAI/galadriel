@@ -119,10 +119,11 @@ def test_combine_three_expiries_weights_oi_and_gamma() -> None:
 
 
 def test_liquidity_grades() -> None:
-    assert ss.liquidity(3_000e7, 1, 5e7)[0] == "HIGH"
-    assert ss.liquidity(3_000e7, 5, 5e7)[0] == "MEDIUM"  # wide spread: one step down
-    assert ss.liquidity(600e7, 1, 5e6)[0] == "LOW"  # thin top 5: one step down
+    assert ss.liquidity(1_500e7, 4, 5e7, 0.1, 1000)[0] == "HIGH"  # 4 ticks of 0.1 at ₹1,000 = 4 bps
+    assert ss.liquidity(1_500e7, 14, 5e7, 0.1, 1000)[0] == "MEDIUM"  # 14 bps: one step down
+    assert ss.liquidity(400e7, 2, 30e5, 0.05, 300)[0] == "LOW"  # thin top 5: one step down
     assert ss.liquidity(None, None, None)[0] == "LOW"
+    assert ss.liquidity(1_500e7, 4, None, 0.1, 1000)[1]["spread_bps"] == 4.0
 
 
 def test_profile_tick_follows_price() -> None:

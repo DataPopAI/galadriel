@@ -141,7 +141,13 @@ def grades(conn: Any, day: dt.date, watch: list[dict[str, Any]]) -> dict[str, st
         turnover = ss.day_turnover(conn, name, day)
         if turnover is None and not s:
             continue
-        g, m = ss.liquidity(turnover, s.get("spread_ticks_median"), s.get("depth5_value_median"))
+        px = conn.execute(
+            "SELECT close FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'FUT' AND tf = '1m' "
+            "ORDER BY ts DESC LIMIT 1",
+            (name,),
+        ).fetchone()
+        g, m = ss.liquidity(turnover, s.get("spread_ticks_median"), s.get("depth5_value_median"), w.get("tick"),
+                            float(px[0]) if px else None)  # fmt: skip
         conn.execute(ss.LIQ_SQL, (name, day, g, json.dumps(m, default=str)))
         out[name] = g
     return out

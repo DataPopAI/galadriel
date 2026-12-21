@@ -39,9 +39,11 @@ SAMPLE_SEC = 5  # order-book summary sampling (a swing view needs the day's pict
 CHAIN_SNAPSHOT_MIN = 15
 IMB_KEYS = ("I1", "I5", "I10", "I20", "I50")
 MAX_ITEMS = 200
-# liquidity (futures): turnover in rupees per day; spread in ticks; top-5 depth (both sides) in rupees
-LIQ_HIGH_TURNOVER, LIQ_MED_TURNOVER = 2_000e7, 500e7  # ₹2,000 cr / ₹500 cr
-LIQ_MAX_SPREAD_TICKS, LIQ_MIN_DEPTH = 3.0, 1e7  # downgrade one step beyond 3 ticks or under ₹1 cr top-5 depth
+# liquidity (futures), recalibrated on the first recorded session (21 Dec 2026: watchlist futures traded ₹157 cr –
+# ₹4,912 cr and quoted 4–15 ticks wide — a spread in ticks says little across prices from ₹150 to ₹2,000, so it is
+# judged in basis points of the price): turnover in rupees per day; spread in bps; top-5 depth (both sides) in rupees
+LIQ_HIGH_TURNOVER, LIQ_MED_TURNOVER = 1_000e7, 300e7  # ₹1,000 cr / ₹300 cr
+LIQ_MAX_SPREAD_BPS, LIQ_MIN_DEPTH = 8.0, 50e5  # downgrade one step beyond 8 bps or under ₹50 lakh top-5 depth
 
 
 def profile_tick(price: float, tick: float) -> float:
@@ -410,19 +412,28 @@ def combine_chains(snaps: Sequence[Mapping[str, Any]], today: dt.date) -> dict[s
 # -- liquidity ---------------------------------------------------------------------------------------------------
 
 
-def liquidity(turnover: float | None, spread_ticks: float | None, depth5: float | None) -> tuple[str, dict[str, Any]]:
-    """HIGH / MEDIUM / LOW from the futures' turnover, then one step down for a wide spread or a thin top 5."""
+def liquidity(
+    turnover: float | None, spread_ticks: float | None, depth5: float | None, tick: float | None = None,
+    price: float | None = None,
+) -> tuple[str, dict[str, Any]]:  # fmt: skip
+    """HIGH / MEDIUM / LOW from the futures' turnover, then one step down for a wide spread (basis points of the
+    price) or a thin top 5."""
     steps = ["LOW", "MEDIUM", "HIGH"]
     t = turnover or 0.0
     k = 2 if t >= LIQ_HIGH_TURNOVER else 1 if t >= LIQ_MED_TURNOVER else 0
     why = [f"turnover ₹{t / 1e7:,.0f} cr"]
-    if spread_ticks is not None and spread_ticks > LIQ_MAX_SPREAD_TICKS:
-        k = max(0, k - 1)
-        why.append(f"median spread {spread_ticks:g} ticks (> {LIQ_MAX_SPREAD_TICKS:g})")
+    bps = None
+    if spread_ticks is not None and tick and price:
+        bps = round(spread_ticks * tick / price * 1e4, 1)
+        why.append(f"median spread {spread_ticks:g} ticks = {bps:g} bps")
+        if bps > LIQ_MAX_SPREAD_BPS:
+            k = max(0, k - 1)
+            why[-1] += f" (> {LIQ_MAX_SPREAD_BPS:g})"
     if depth5 is not None and depth5 < LIQ_MIN_DEPTH:
         k = max(0, k - 1)
         why.append(f"top-5 depth ₹{depth5 / 1e5:,.0f} lakh (< ₹{LIQ_MIN_DEPTH / 1e5:,.0f} lakh)")
-    return steps[k], {"turnover": round(t), "spread_ticks": spread_ticks, "depth5_value": depth5, "why": "; ".join(why)}
+    return steps[k], {"turnover": round(t), "spread_ticks": spread_ticks, "spread_bps": bps, "depth5_value": depth5,
+                      "why": "; ".join(why)}  # fmt: skip
 
 
 def history_client(cfg: Any) -> Any:
