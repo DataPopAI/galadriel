@@ -49,7 +49,20 @@ def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
                     last = m
         if last is not None:
             return [dict(w) for w in last["watchlist"]]
-    return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in cfg.system.WATCHLIST]
+    try:  # no recording with the watchlist yet: read the symbol master as the recorder would
+        import requests  # noqa: PLC0415
+
+        from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master  # noqa: PLC0415
+        from engine.plumbing.watchlist import resolve  # noqa: PLC0415
+
+        insts = []
+        for url in (FO_URL, CM_URL):
+            r = requests.get(url, timeout=60)
+            r.raise_for_status()
+            insts += parse_master(r.text)
+        return [i.meta() for i in resolve(SymbolMaster(insts), list(cfg.system.WATCHLIST), ist_now().date())]
+    except Exception:  # offline: cash lines only
+        return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in cfg.system.WATCHLIST]
 
 
 def _hours(session: Path) -> tuple[dt.time, dt.time]:
