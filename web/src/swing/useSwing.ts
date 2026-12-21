@@ -80,6 +80,13 @@ export interface ChainStrike {
   readonly pe_vol?: number;
   readonly pe_iv?: number;
   readonly pe_delta?: number;
+  /** OI change in the last 15 / 60 minutes and since the session's first poll (real-time tracking). */
+  readonly ce_15m?: number;
+  readonly pe_15m?: number;
+  readonly ce_60m?: number;
+  readonly pe_60m?: number;
+  readonly ce_open?: number;
+  readonly pe_open?: number;
 }
 
 export interface ChainSummary {

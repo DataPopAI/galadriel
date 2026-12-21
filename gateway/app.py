@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -62,7 +63,10 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         if svc is not None:
             svc.start()
     _tg_state["running"] = svc is not None
+    if os.environ.get("GALADRIEL_SWING_REFRESH_OFF") != "1":
+        _swing_refresher()
     yield
+    _swing_stop.set()
     if svc is not None:
         svc.stop.set()
 
@@ -682,6 +686,25 @@ def api_option_candles(request: Request, symbol: str = Query(...), date: str = Q
 
     return JSONResponse(json.loads(json.dumps(candles(symbol, day, fetch, now), default=str)),
                         headers={"Cache-Control": "no-store"})  # fmt: skip
+
+
+_swing_stop = threading.Event()
+
+
+def _swing_refresher() -> None:
+    """The swing levels follow the options in real time (owner 2026-12-21 20:57): recomputed every minute in the
+    session for every watchlist stock (engine/plumbing/swing_view.refresh_loop)."""
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import refresh_loop  # noqa: PLC0415
+    from shared.config import startup  # noqa: PLC0415
+
+    names = [str(x).upper() for x in startup().system.WATCHLIST]
+
+    def connect() -> Any:
+        return psycopg.connect(_dsn(), autocommit=True)
+
+    threading.Thread(target=refresh_loop, args=(connect, state_dir(), names, _swing_stop), name="swing-levels",
+                     daemon=True).start()  # fmt: skip
 
 
 def _swing_name(u: str) -> str | None:

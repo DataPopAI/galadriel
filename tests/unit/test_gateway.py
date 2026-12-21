@@ -47,6 +47,7 @@ def test_lockout_after_five_failures() -> None:
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("GALADRIEL_TELEGRAM_OFF", "1")
+    monkeypatch.setenv("GALADRIEL_SWING_REFRESH_OFF", "1")
     monkeypatch.setenv("GALADRIEL_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("DASHBOARD_LOGIN_SECRET", "s" * 32)
     monkeypatch.setenv("DASHBOARD_PASSWORD_HASH", auth.hash_password("a very long password!"))

@@ -66,6 +66,9 @@ HORIZON_SESSIONS = 15  # the swing horizon: three weeks (owner 2026-12-21 14:47 
 P90_Z = 1.645  # the wall band is the horizon's p90 move, as the intraday band is the day's p90 move
 PROX_OF_BAND = 0.7  # wall closeness decay ÷ band: the intraday 0.8 % decay against its ~1.1-1.2 % p90 day band
 SWING_WALL_RANGE = 0.15  # the cap on the swing wall band (intraday 3 %): a 3-week p90 move at IV 30 % is ~12 %
+FLIP_MOVE_ATR = (
+    0.25  # the gamma flip moves only by ≥ a quarter of the daily ATR (intraday: 50 index points, ~0.2 ATR5×)
+)
 ATR_TO_SD = 1.0 / 1.25  # daily ATR ≈ 1.25 daily σ (true range of a normal walk) when no IV is known
 W_AVWAP = 2.0
 
@@ -91,7 +94,7 @@ def horizon_band(chain: Mapping[str, Any], spot: float, scale: float | None) -> 
     return sd, P90_Z * sd
 
 
-def option_votes(chain: Mapping[str, Any], scale: float | None) -> list[dict[str, Any]]:
+def option_votes(chain: Mapping[str, Any], scale: float | None, m: OptionLevels | None = None) -> list[dict[str, Any]]:
     """The intraday options map (``OptionLevels``, its logic unchanged) on the three expiries combined for the swing
     horizon (``chain``: engine/plumbing/swing_store.combine_chains), plus the IV-implied 3-week ±1σ move."""
     strikes = list(chain.get("strikes") or [])
@@ -106,7 +109,12 @@ def option_votes(chain: Mapping[str, Any], scale: float | None) -> list[dict[str
                 rows.append({"strike": k["strike"], "option_type": side.upper(), "oi": k.get(f"{side}_oi"),
                              "gamma": k.get(f"{side}_gamma")})  # fmt: skip
     prox = PROX_OF_BAND * band / float(spot) if band else None
-    m = OptionLevels(wall_range=SWING_WALL_RANGE, prox_scale=prox or 0.008)
+    if m is None:  # one snapshot; the live view keeps one map per stock so the engine's hold / replace rules apply
+        m = OptionLevels(wall_range=SWING_WALL_RANGE, prox_scale=prox or 0.008,
+                         flip_move=FLIP_MOVE_ATR * (scale or 0.0))  # fmt: skip
+    else:
+        m.prox_scale = prox or m.prox_scale
+        m.flip_move = FLIP_MOVE_ATR * (scale or 0.0) or m.flip_move
     if band:
         m.band_pts = band
     m.update(dt.datetime.now(dt.UTC), {"rows": rows, "spot": float(spot)}, None)
@@ -258,7 +266,7 @@ def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | No
                     av = anchored_vwap([(t, h, lo, c, vv) for t, _o, h, lo, c, vv in mins], since)
                     add(av, W_AVWAP, f"VWAP from swing {kind.lower()} {str(last_sw['date'])[5:10]}")
     # options and greeks: the intraday engine's options map on the stock's chain
-    out.extend(option_votes(ctx.get("chain") or {}, a))
+    out.extend(option_votes(ctx.get("chain") or {}, a, ctx.get("option_map")))
     # weekly and monthly floor pivots (supporting evidence only, as in the engine)
     pw_rows = [r for r in daily if monday - dt.timedelta(days=7) <= an._d(r["date"]) < monday]
     if pw_rows:
@@ -335,13 +343,23 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     if trap:
         score += min(0.2, 0.1 * trap)
         ev.append(f"trap zone ×{trap}")
-    # option writers adding at the level (OI build-up on the chain's latest snapshot)
+    # option writers adding at the level: since the previous session and in the last hour (real-time tracking)
     side = "pe" if role == "SUPPORT" else "ce"
-    add_oi = sum(float(k.get(f"{side}_oich") or 0) for k in (ctx.get("chain") or {}).get("strikes") or []
-                 if lo - tol <= float(k.get("strike") or 0) <= hi + tol)  # fmt: skip
+    at = [
+        k for k in (ctx.get("chain") or {}).get("strikes") or [] if lo - tol <= float(k.get("strike") or 0) <= hi + tol
+    ]
+    add_oi = sum(float(k.get(f"{side}_oich") or 0) for k in at)
+    add_60 = sum(float(k.get(f"{side}_60m") or 0) for k in at)
+    name = "put" if side == "pe" else "call"
     if add_oi > 0:
         score += 0.15
-        ev.append(f"{'put' if side == 'pe' else 'call'} writing +{add_oi:,.0f} OI")
+        ev.append(f"{name} writing +{add_oi:,.0f} OI")
+    if add_60 > 0:
+        score += 0.1
+        ev.append(f"{name} writing +{add_60:,.0f} OI in the last hour")
+    elif add_60 < 0 and add_oi <= 0:
+        score -= 0.1
+        ev.append(f"{name} OI unwinding {add_60:,.0f} in the last hour")
     # who won the last daily touch on order flow
     winner = None
     deltas = ctx.get("day_delta") or {}
@@ -357,6 +375,7 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
                 score += 0.2
                 ev.append(f"{w['winner'].lower()} won the last touch")
             break
+    score = max(0.0, score)
     state = "BROKEN" if closes_through >= 2 else "CONFIRMED" if score >= 0.4 else "TESTED" if ev else "UNTESTED"
     if state == "BROKEN":
         score = 0.0

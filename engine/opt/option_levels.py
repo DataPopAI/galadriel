@@ -91,10 +91,12 @@ def _flip(tab: Mapping[float, Mapping[str, float]], spot: float) -> float | None
 class OptionLevels:
     """The options map, updated from chain snapshots and drawn as zones (the level-map zone format)."""
 
-    def __init__(self, wall_range: float = WALL_RANGE, prox_scale: float = PROX_SCALE) -> None:
-        # the cap on the wall band and the closeness decay, as fractions of the spot: the intraday defaults;
-        # the swing levels pass their own (engine/ind/swing_levels.py, owner 2026-12-21 19:42)
-        self.wall_range, self.prox_scale = float(wall_range), float(prox_scale)
+    def __init__(
+        self, wall_range: float = WALL_RANGE, prox_scale: float = PROX_SCALE, flip_move: float = FLIP_MOVE
+    ) -> None:
+        # the cap on the wall band and the closeness decay (fractions of the spot) and the gamma flip's minimum move
+        # (price units): the intraday defaults; the swing levels pass their own (engine/ind/swing_levels.py)
+        self.wall_range, self.prox_scale, self.flip_move = float(wall_range), float(prox_scale), float(flip_move)
         self.slots: dict[str, dict[str, Any]] = {}  # slot → {strike, oi, since}
         self.basis: float | None = None
         self.last_check: dt.datetime | None = None
@@ -185,7 +187,7 @@ class OptionLevels:
             held = self.slots.get("FLIP")
             if held is None:
                 self.slots["FLIP"] = {"strike": fl, "oi": 0.0, "since": now}
-            elif abs(fl - held["strike"]) >= FLIP_MOVE and now - held["since"] >= dt.timedelta(minutes=HOLD_MIN):
+            elif abs(fl - held["strike"]) >= self.flip_move and now - held["since"] >= dt.timedelta(minutes=HOLD_MIN):
                 self.changes.append({"t": now.isoformat(), "slot": "FLIP", "from": held["strike"], "to": fl})
                 self.slots["FLIP"] = {"strike": fl, "oi": 0.0, "since": now}
 

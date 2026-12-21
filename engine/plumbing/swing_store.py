@@ -286,6 +286,11 @@ def chain_snapshot(
             if r.get(f_in) is not None:
                 e[f"{side.lower()}_{f_out}"] = r[f_in]
     strikes = [by[k] for k in sorted(by)]
+    return exp, spot, chain_summary(strikes, spot), strikes
+
+
+def chain_summary(strikes: Sequence[Mapping[str, Any]], spot: float | None) -> dict[str, Any]:
+    """PCR, the biggest call / put OI strikes, max pain and ATM IV of one expiry's strikes."""
     ce = {s["strike"]: float(s.get("ce_oi") or 0) for s in strikes}
     pe = {s["strike"]: float(s.get("pe_oi") or 0) for s in strikes}
     summary: dict[str, Any] = {"pcr": None, "call_walls": [], "put_walls": [], "max_pain": None, "atm_iv": None,
@@ -306,7 +311,7 @@ def chain_snapshot(
         ivs = [float(v) for v in (atm.get("ce_iv"), atm.get("pe_iv")) if isinstance(v, int | float) and v > 0]
         summary["atm_iv"] = round(statistics.fmean(ivs), 2) if ivs else None
         summary["atm"] = atm["strike"]
-    return exp, spot, summary, strikes
+    return summary
 
 
 def chain_rows(objs: Iterable[tuple[int, Mapping[str, Any]]], day: dt.date) -> list[tuple[Any, ...]]:
@@ -315,12 +320,17 @@ def chain_rows(objs: Iterable[tuple[int, Mapping[str, Any]]], day: dt.date) -> l
     win = CHAIN_SNAPSHOT_MIN * 60 * 1_000_000_000
     for ns, obj in objs:
         resp = obj.get("resp")
-        if not isinstance(resp, Mapping) or resp.get("s") != "ok":
+        compact = isinstance(obj.get("strikes"), list)
+        if not compact and (not isinstance(resp, Mapping) or resp.get("s") != "ok"):
             continue
-        last[(str(obj.get("underlying")), str(obj.get("expiry")), ns // win)] = (ns, resp, obj.get("expiry"))
+        last[(str(obj.get("underlying")), str(obj.get("expiry")), ns // win)] = (ns, obj, obj.get("expiry"))
     rows = []
-    for (name, _e, _w), (ns, resp, hint) in sorted(last.items()):
-        exp, spot, summary, strikes = chain_snapshot(resp, hint)
+    for (name, _e, _w), (ns, obj, hint) in sorted(last.items()):
+        if isinstance(obj.get("strikes"), list):  # the recorder's compact poll (owner 2026-12-21 20:57)
+            exp, spot, strikes = _ddmmyyyy(hint), obj.get("spot"), list(obj["strikes"])
+            summary = chain_summary(strikes, spot)
+        else:
+            exp, spot, summary, strikes = chain_snapshot(obj["resp"], hint)
         if exp is None:
             continue
         rows.append(
@@ -331,6 +341,9 @@ def chain_rows(objs: Iterable[tuple[int, Mapping[str, Any]]], day: dt.date) -> l
 
 # -- three monthly expiries together (owner 2026-12-21 19:42) ---------------------------------------------------
 
+# OI change per strike: since the previous session (Fyers ``oich``), and intraday over 15 / 60 minutes and since the
+# session's first poll (engine/plumbing/swing_view.oi_changes)
+CHANGE_KEYS = ("ce_oich", "pe_oich", "ce_15m", "pe_15m", "ce_60m", "pe_60m", "ce_open", "pe_open")
 HORIZON_DAYS = 21  # calendar days: the swing horizon, three weeks (15 sessions)
 HORIZON_SESSIONS = 15
 EXPIRY_FLOOR = 0.2  # an expiry inside its last days still pins price until it expires
@@ -389,12 +402,13 @@ def combine_chains(snaps: Sequence[Mapping[str, Any]], today: dt.date) -> dict[s
             continue
         for k in s.get("strikes") or []:
             st = float(k["strike"])
-            e = by.setdefault(st, dict.fromkeys(("ce_oi", "pe_oi", "ce_gx", "pe_gx", "ce_oich", "pe_oich"), 0.0))
+            e = by.setdefault(st, dict.fromkeys(("ce_oi", "pe_oi", "ce_gx", "pe_gx", *CHANGE_KEYS), 0.0))
             for side in ("ce", "pe"):
                 oi = float(k.get(f"{side}_oi") or 0.0) * w
                 e[f"{side}_oi"] += oi
                 e[f"{side}_gx"] += oi * float(k.get(f"{side}_gamma") or 0.0)
-                e[f"{side}_oich"] += float(k.get(f"{side}_oich") or 0.0) * w
+            for c in CHANGE_KEYS:
+                e[c] += float(k.get(c) or 0.0) * w
     strikes = []
     for st in sorted(by):
         e = by[st]
@@ -402,7 +416,7 @@ def combine_chains(snaps: Sequence[Mapping[str, Any]], today: dt.date) -> dict[s
             "strike": st, "ce_oi": round(e["ce_oi"]), "pe_oi": round(e["pe_oi"]),
             "ce_gamma": e["ce_gx"] / e["ce_oi"] if e["ce_oi"] else 0.0,
             "pe_gamma": e["pe_gx"] / e["pe_oi"] if e["pe_oi"] else 0.0,
-            "ce_oich": round(e["ce_oich"]), "pe_oich": round(e["pe_oich"]),
+            **{c: round(e[c]) for c in CHANGE_KEYS},
         })  # fmt: skip
     hiv = horizon_iv(term)
     return {"spot": spot, "strikes": strikes, "weights": weights, "term": term, "horizon_iv": hiv,

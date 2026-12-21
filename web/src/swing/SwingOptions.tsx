@@ -7,13 +7,14 @@ import {
   type SwingOptionsBody,
 } from "./useSwing";
 
-/** A watchlist stock's option chains (owner 2026-12-21 19:42): the current month, the next and the month after,
- *  and the three combined for the 3-week swing horizon — the chain the swing levels read. Live polls during the
- *  session (each expiry every 2 minutes), else the latest stored snapshot. Calls left, puts right. */
+/** A watchlist stock's option chains (owner 2026-12-21 19:42 / 20:57): the current month, the next and the month
+ *  after, and the three combined for the 3-week swing horizon — the chain the swing levels read. Tracked live in the
+ *  session (each expiry polled every 10 s; OI change since the previous session and in the last 15 minutes), else
+ *  the latest stored snapshot. Calls left, puts right. */
 export function SwingOptions({ name }: { name: string }): React.JSX.Element {
   const [b, err] = useSwingPoll<SwingOptionsBody>(
     `/api/swing/options?u=${encodeURIComponent(name)}`,
-    60_000,
+    10_000,
   );
   const [tab, setTab] = useState<string>("ALL");
   const exps = b?.expiries ?? [];
@@ -111,7 +112,8 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
           <thead>
             <tr>
               <th>CE OI</th>
-              <th>Chg</th>
+              <th title="Call OI change since the previous session">Δ day</th>
+              <th title="Call OI change in the last 15 minutes (live)">Δ15m</th>
               {combined ? null : (
                 <>
                   <th>Vol</th>
@@ -127,7 +129,8 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                   <th>Vol</th>
                 </>
               )}
-              <th>Chg</th>
+              <th title="Put OI change in the last 15 minutes (live)">Δ15m</th>
+              <th title="Put OI change since the previous session">Δ day</th>
               <th>PE OI</th>
             </tr>
           </thead>
@@ -148,6 +151,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                   </span>
                 </td>
                 <td className={ch(k.ce_oich)}>{big(k.ce_oich)}</td>
+                <td className={ch(k.ce_15m)}>{big(k.ce_15m)}</td>
                 {combined ? null : (
                   <>
                     <td>{big(k.ce_vol)}</td>
@@ -163,6 +167,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                     <td>{big(k.pe_vol)}</td>
                   </>
                 )}
+                <td className={ch(k.pe_15m)}>{big(k.pe_15m)}</td>
                 <td className={ch(k.pe_oich)}>{big(k.pe_oich)}</td>
                 <td className="oi pe">
                   <i

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -119,7 +120,8 @@ def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> 
 
 
 _levels_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-LEVELS_TTL_SEC = 600.0
+LEVELS_TTL_SEC = 55.0  # levels follow the options as they change (owner 2026-12-21 20:57)
+_option_maps: dict[str, tuple[dt.date, Any]] = {}  # one options map per stock and session: hold / replace rules apply
 
 
 def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
@@ -131,6 +133,13 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     if hit is not None and time.time() - hit[0] < LEVELS_TTL_SEC:
         return hit[1]
     now = dt.datetime.now(IST)
+    from engine.ind.swing_levels import SWING_WALL_RANGE  # noqa: PLC0415
+    from engine.opt.option_levels import OptionLevels  # noqa: PLC0415
+
+    om = _option_maps.get(name)
+    if om is None or om[0] != now.date():
+        om = (now.date(), OptionLevels(wall_range=SWING_WALL_RANGE))
+        _option_maps[name] = om
     daily = [{"date": t.astimezone(IST).date().isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v}
              for t, o, h, lo, c, v in stored(conn, name, "EQ", "1d", now - dt.timedelta(days=400))]  # fmt: skip
     minutes = stored(conn, name, "EQ", "1m", now - dt.timedelta(days=90))
@@ -148,6 +157,7 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
         "daily": daily,
         "minutes": [(t.astimezone(IST), o, h, lo, c, v) for t, o, h, lo, c, v in minutes],
         "chain": (options(conn, state, name).get("combined") or {}),
+        "option_map": om[1],
         "ob_days": [{"date": r[0].isoformat(), "summary": r[1]} for r in obs],
         "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},
     }
@@ -183,7 +193,7 @@ def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
     return out
 
 
-def live_chain(state: Path, name: str, max_age_sec: float = 900.0) -> dict[str, Any] | None:
+def live_chain(state: Path, name: str, max_age_sec: float = 120.0) -> dict[str, Any] | None:
     """The recorder's latest poll of the stock's chain (``<state>/swing/chain_<NAME>.json``), if fresh."""
     p = state / "swing" / f"chain_{name}.json"
     try:
@@ -195,23 +205,58 @@ def live_chain(state: Path, name: str, max_age_sec: float = 900.0) -> dict[str, 
     return obj if isinstance(obj, dict) else None
 
 
+CHANGE_WINDOWS_MIN = (15, 60)
+
+
+def oi_changes(hist: Sequence[Any], strikes: Sequence[Mapping[str, Any]], ns: int) -> dict[str, Any]:
+    """Each strike's call / put OI change over the last 15 and 60 minutes and since the session's first poll, from
+    the recorder's intraday OI history (owner 2026-12-21 20:57: options tracked as they change)."""
+    out: dict[str, Any] = {}
+    if not hist:
+        return out
+    for mins in (*CHANGE_WINDOWS_MIN, 0):
+        ref = next((h for h in reversed(hist) if ns - int(h[0]) >= mins * 60 * 1000000000), None) if mins else hist[0]
+        if ref is None:
+            continue
+        base = ref[1]
+        tag = f"{mins}m" if mins else "open"
+        for k in strikes:
+            b = base.get(str(k["strike"]))
+            if b is None:
+                continue
+            d = out.setdefault(str(k["strike"]), {})
+            d[f"ce_{tag}"] = float(k.get("ce_oi") or 0) - float(b[0] or 0)
+            d[f"pe_{tag}"] = float(k.get("pe_oi") or 0) - float(b[1] or 0)
+    return out
+
+
 def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
     """The stock's three monthly expiries (current, next, the month after; owner 2026-12-21 19:42): the recorder's
-    latest polls when fresh, else the latest stored snapshot of each live expiry."""
-    from engine.plumbing.swing_store import chain_snapshot  # noqa: PLC0415
+    live chains (polled every WATCHLIST_CHAIN_SEC) with their intraday OI changes when fresh, else the latest stored
+    snapshot of each live expiry."""
+    from engine.plumbing.swing_store import _ddmmyyyy, chain_snapshot, chain_summary  # noqa: PLC0415
 
     out: list[dict[str, Any]] = []
     live = live_chain(state, name)
     exps = live.get("expiries") if isinstance(live, dict) else None
     if isinstance(exps, dict):
-        for idx in sorted(exps, key=lambda x: int(x) if str(x).isdigit() else 9):
-            e = exps[idx]
-            if not isinstance(e, Mapping) or not isinstance(e.get("resp"), Mapping):
+        for e in exps.values():
+            if not isinstance(e, Mapping):
                 continue
-            exp, spot, summary, strikes = chain_snapshot(e["resp"], e.get("expiry"))
+            if isinstance(e.get("strikes"), list):
+                exp, spot, strikes = _ddmmyyyy(e.get("expiry")), e.get("spot"), list(e["strikes"])
+                summary = chain_summary(strikes, spot)
+            elif isinstance(e.get("resp"), Mapping):
+                exp, spot, summary, strikes = chain_snapshot(e["resp"], e.get("expiry"))
+            else:
+                continue
             if exp is None:
                 continue
-            ts = dt.datetime.fromtimestamp(int(e.get("ns") or 0) / 1e9, tz=IST).isoformat() if e.get("ns") else None
+            ns = int(e.get("ns") or 0)
+            ch = oi_changes(e.get("hist") or [], strikes, ns)
+            for k in strikes:
+                k.update(ch.get(str(k["strike"]), {}))
+            ts = dt.datetime.fromtimestamp(ns / 1e9, tz=IST).isoformat() if ns else None
             out.append({"expiry": exp, "spot": spot, "summary": summary, "strikes": strikes, "ts": ts,
                         "source": "LIVE"})  # fmt: skip
     if out:
@@ -257,3 +302,22 @@ def orderbook(conn: Any, name: str) -> dict[str, Any]:
                 "delta": int(f[4] or 0)}  # fmt: skip
     return {"underlying": name, "session_date": r[0].isoformat(), "symbol": r[1], "summary": r[2], "quality": r[3],
             "flow": flow}  # fmt: skip
+
+
+def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], stop: Any, every: float = 60.0) -> None:
+    """Keep every watchlist stock's levels current during the session (09:10–15:50 IST, weekdays) so the options
+    map's hold / replace history builds whether or not the stock is on screen (gateway background thread)."""
+    while not stop.is_set():
+        now = dt.datetime.now(IST)
+        if now.weekday() < 5 and dt.time(9, 10) <= now.time() <= dt.time(15, 50):
+            try:
+                with connect() as conn:
+                    for n in names:
+                        _levels_cache.pop(n, None)
+                        try:
+                            levels(conn, state, n)
+                        except Exception:  # one stock's failure never stops the others
+                            logging.getLogger("galadriel.swing").warning("swing levels %s failed", n, exc_info=True)
+            except Exception:  # the database is briefly unreachable: try again next minute
+                logging.getLogger("galadriel.swing").warning("swing levels refresh failed", exc_info=True)
+        stop.wait(every)

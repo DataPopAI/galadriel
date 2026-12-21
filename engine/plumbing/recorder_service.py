@@ -514,22 +514,53 @@ class RecorderService:
         return th
 
 
+CHAIN_RECORD_SEC = 30  # a stock expiry's chain is recorded at most this often (polled every WATCHLIST_CHAIN_SEC)
+CHAIN_HIST_SEC = 300  # the intraday OI history kept per expiry: one sample per 5 minutes …
+CHAIN_HIST_KEEP = 90  # … for the whole session (7.5 hours)
+_chain_rec_last: dict[tuple[str, int], int] = {}
+
+
 def _record_stock_chain(recorder: Recorder, ns: int, obj: Mapping[str, Any]) -> None:
-    """Record the poll, and keep the latest per stock and expiry for the dashboard and the swing levels
-    (``<state>/swing/chain_<NAME>.json``: {"expiries": {index: {ns, expiry, resp}}})."""
-    recorder.json("chain_sw", ns, 0, obj)
+    """Real-time option tracking (owner 2026-12-21 20:57). Each poll updates ``<state>/swing/chain_<NAME>.json`` —
+    per expiry the latest parsed chain and an intraday history of every strike's call / put OI (one sample per
+    CHAIN_HIST_SEC), from which the dashboard and the swing levels read OI changes as they happen. The recording
+    gets the parsed (compact) chain at most every CHAIN_RECORD_SEC per expiry; raw responses only when unparsable."""
+    from engine.plumbing.swing_store import chain_snapshot  # noqa: PLC0415
+
+    name = str(obj.get("underlying"))
+    idx = int(obj.get("expiry_index") or 0)
+    resp = obj.get("resp")
+    if not isinstance(resp, Mapping) or resp.get("s") != "ok":
+        recorder.json("chain_sw", ns, 0, obj)
+        return
+    exp, spot, _summary, strikes = chain_snapshot(resp, obj.get("expiry"))
+    exp_s = None if exp is None else exp.strftime("%d-%m-%Y")
+    compact = {"underlying": name, "symbol": obj.get("symbol"), "expiry": exp_s, "expiry_index": idx, "spot": spot,
+               "strikes": strikes}  # fmt: skip
+    key = (name, idx)
+    if ns - _chain_rec_last.get(key, 0) >= CHAIN_RECORD_SEC * 1_000_000_000:
+        _chain_rec_last[key] = ns
+        recorder.json("chain_sw", ns, 0, compact)
     try:
         d = state_dir() / "swing"
         d.mkdir(parents=True, exist_ok=True)
-        p = d / f"chain_{obj.get('underlying')}.json"
+        p = d / f"chain_{name}.json"
         try:
             cur = json.loads(p.read_text())
         except (OSError, ValueError):
             cur = {}
         exps = cur.get("expiries") if isinstance(cur.get("expiries"), dict) else {}
-        exps[str(obj.get("expiry_index", 0))] = {"ns": ns, "expiry": obj.get("expiry"), "resp": obj.get("resp")}
+        prev_e = exps.get(str(idx))
+        prev: dict[str, Any] = prev_e if isinstance(prev_e, dict) else {}
+        hist = list(prev.get("hist") or []) if prev.get("expiry") == exp_s else []
+        today = time.strftime("%Y-%m-%d", time.localtime(ns / 1e9))
+        hist = [h for h in hist if time.strftime("%Y-%m-%d", time.localtime(h[0] / 1e9)) == today]
+        if not hist or ns - int(hist[-1][0]) >= CHAIN_HIST_SEC * 1_000_000_000:
+            hist.append([ns, {str(k["strike"]): [k.get("ce_oi") or 0, k.get("pe_oi") or 0] for k in strikes}])
+            hist = hist[-CHAIN_HIST_KEEP:]
+        exps[str(idx)] = {"ns": ns, "expiry": exp_s, "spot": spot, "strikes": strikes, "hist": hist}
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"underlying": obj.get("underlying"), "expiries": exps}, default=str))
+        tmp.write_text(json.dumps({"underlying": name, "expiries": exps}, default=str))
         tmp.replace(p)
     except OSError:
         log.debug("latest stock chain not written", exc_info=True)
