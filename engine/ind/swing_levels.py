@@ -79,7 +79,30 @@ def classify(source: str) -> str:
     s = str(source)
     if s.startswith(("gamma flip", "IV 3-week")):
         return "options"
+    if s.startswith(("20-session ", "prev-week profile ")):
+        return "volume_profile"
     return engine_classify(s)
+
+
+def session_date(daily: Sequence[Mapping[str, Any]], today: dt.date | None) -> dt.date:
+    """The session the levels are for: ``today`` while it has no stored daily candle yet (a live session, Monday
+    included), else the next weekday after the last stored candle (evenings, weekends, holidays)."""
+    last = an._d(daily[-1]["date"])
+    if today is not None and today > last:
+        return today
+    nxt = last + dt.timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += dt.timedelta(days=1)
+    return nxt
+
+
+def live_price(ctx: Mapping[str, Any], daily: Sequence[Mapping[str, Any]]) -> float:
+    """The live price when the caller has one (``ctx["last"]``: the stock's spot from the live option chain), else
+    the last stored daily close — so supports and resistances are split at where the stock trades now."""
+    p = ctx.get("last")
+    if isinstance(p, int | float) and p > 0:
+        return float(p)
+    return float(daily[-1]["c"])
 
 
 def horizon_band(chain: Mapping[str, Any], spot: float, scale: float | None) -> tuple[float | None, float | None]:
@@ -209,7 +232,7 @@ def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | No
     daily = [r for r in ctx.get("daily") or [] if r.get("h") is not None]
     if not daily:
         return [], None
-    today = an._d(daily[-1]["date"]) + dt.timedelta(days=1)
+    today = session_date(daily, ctx.get("today"))
     a = daily_range_scale(daily)
     out: list[dict[str, Any]] = []
 
@@ -224,7 +247,7 @@ def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | No
     for k, v in an.multi_month_anchors(daily, today).items():
         add(v, W_LONG[k], LONG_LABEL[k])
     monday = today - dt.timedelta(days=today.weekday())
-    week = [r for r in daily if an._d(r["date"]) >= monday - dt.timedelta(days=0)]
+    week = [r for r in daily if monday <= an._d(r["date"]) < today]
     if week:
         add(max(float(r["h"]) for r in week), 2.0, "this-week high")
         add(min(float(r["l"]) for r in week), 2.0, "this-week low")
@@ -247,23 +270,26 @@ def candidates(ctx: Mapping[str, Any]) -> tuple[list[dict[str, Any]], float | No
         prof = an.profile_stats(composite_profile([(h, lo, c, v) for t, _o, h, lo, c, v in mins if t.date() in keep],
                                                   bucket), bucket)  # fmt: skip
         for k in ("poc", "vah", "val"):
-            add(prof.get(k), W_PROFILE[k], f"week {'POC' if k == 'poc' else k.upper()}")  # 20-session composite
+            add(prof.get(k), W_PROFILE[k], f"20-session {'POC' if k == 'poc' else k.upper()}")
         for h in prof.get("hvn", []):
-            add(h, W_PROFILE["hvn"], "week HVN")
+            add(h, W_PROFILE["hvn"], "20-session HVN")
         pw = [d for d in sessions if monday - dt.timedelta(days=7) <= d < monday]
         if pw:
             pws = set(pw)
             pp = an.profile_stats(composite_profile([(h, lo, c, v) for t, _o, h, lo, c, v in mins if t.date() in pws],
                                                     bucket), bucket)  # fmt: skip
             for k in ("poc", "vah", "val"):
-                add(pp.get(k), W_PROFILE[k] * 0.8, f"prev-day {'POC' if k == 'poc' else k.upper()}")  # prev week
+                add(pp.get(k), W_PROFILE[k] * 0.8, f"prev-week profile {'POC' if k == 'poc' else k.upper()}")
         # VWAPs anchored at the last swing extremes
         if a:
             sw = swing_pivots(daily, SWING_ATR_MULT * a)
             for kind in ("HIGH", "LOW"):
                 last_sw = next((s for s in reversed(sw) if s["kind"] == kind), None)
-                if last_sw is not None:
-                    since = dt.datetime.combine(an._d(last_sw["date"]), dt.time(0, 0), mins[0][0].tzinfo)
+                if last_sw is None:
+                    continue
+                since = dt.datetime.combine(an._d(last_sw["date"]), dt.time(0, 0), mins[0][0].tzinfo)
+                # only when the stored minutes reach back to the pivot: a VWAP from a later start is mislabelled
+                if min(t for t, *_ in mins).date() <= since.date():
                     av = anchored_vwap([(t, h, lo, c, vv) for t, _o, h, lo, c, vv in mins], since)
                     add(av, W_AVWAP, f"VWAP from swing {kind.lower()} {str(last_sw['date'])[5:10]}")
     # options and greeks: the intraday engine's options map on the stock's chain
@@ -289,7 +315,11 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     for day in ctx.get("ob_days") or []:
         for e in (day.get("summary") or {}).get("absorption") or []:
             p = e.get("price")
-            if isinstance(p, int | float) and lo - tol <= float(p) <= hi + tol:
+            if (
+                isinstance(p, int | float)
+                and lo - tol <= float(p) <= hi + tol
+                and e.get("side") in (None, "", "BID" if role == "SUPPORT" else "ASK")  # the defending side only
+            ):
                 n_abs += 1
     if n_abs:
         score += min(0.5, 0.15 * n_abs)
@@ -320,17 +350,18 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     # the stored order books at the level (last 10 sessions): big resting orders, icebergs, absorbed rows on the
     # defending side, and order-book trap zones overlapping it
     def_side = "BID" if role == "SUPPORT" else "ASK"
-    big = ice = trap = 0
+    big = ice = trap = absorbed = 0
     for day in list(ctx.get("ob_days") or [])[:10]:
         summ = day.get("summary") or {}
         for r in summ.get("rows") or []:
             p = r.get("price")
             if not isinstance(p, int | float) or not lo - tol <= float(p) <= hi + tol:
                 continue
-            if r.get("side") not in (None, def_side):
+            if r.get("side") not in (None, "", def_side):
                 continue
             big += 1 if r.get("big") else 0
             ice += 1 if float(r.get("iceberg") or 0) >= 0.5 else 0
+            absorbed += 1 if r.get("absorbed") else 0
         for tz in summ.get("trap_zones") or []:
             tl, th = tz.get("low"), tz.get("high")
             if isinstance(tl, int | float) and isinstance(th, int | float) and tl <= hi + tol and th >= lo - tol:
@@ -344,6 +375,21 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
     if trap:
         score += min(0.2, 0.1 * trap)
         ev.append(f"trap zone ×{trap}")
+    if absorbed and not n_abs:
+        score += min(0.2, 0.1 * absorbed)
+        ev.append(f"absorbed {'bids' if def_side == 'BID' else 'offers'} ×{absorbed}")
+    # role reversal: a resistance taken out by two daily closes and now held as support (or the reverse)
+    recent = daily[-20:]
+    for i in range(len(recent) - 2):
+        a1, a2 = float(recent[i]["c"]), float(recent[i + 1]["c"])
+        flipped = (a1 > hi and a2 > hi) if role == "SUPPORT" else (a1 < lo and a2 < lo)
+        before = recent[max(0, i - 10) : i]
+        was = any((float(r["c"]) < lo) if role == "SUPPORT" else (float(r["c"]) > hi) for r in before)
+        if flipped and was:
+            score += 0.15
+            ev.append(f"role reversal ({'old resistance' if role == 'SUPPORT' else 'old support'}, "
+                      f"broken {str(recent[i]['date'])[5:10]})")  # fmt: skip
+            break
     # option writers adding at the level: since the previous session and in the last hour (real-time tracking)
     side = "pe" if role == "SUPPORT" else "ce"
     at = [
@@ -384,14 +430,15 @@ def _confirm(z: Mapping[str, Any], role: str, ctx: Mapping[str, Any], a: float) 
 
 
 def swing_levels(ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """{"levels": up to 5 supports and 5 resistances, "atr", "note"} for one stock. ``ctx``: ``daily`` (date, o, h,
+    """{"levels": up to 3 supports and 3 resistances, "atr", "note"} for one stock. ``ctx``: ``daily`` (date, o, h,
     l, c, v; oldest first), ``minutes`` ((ts, o, h, l, c, v)), ``chain`` (latest option snapshot), ``ob_days``
-    (stored order-book summaries), ``day_delta`` (date → {volume, delta}), ``tick``."""
+    (stored order-book summaries), ``day_delta`` (date → {volume, delta}), ``tick``, and when known ``last`` (the
+    live price) and ``today`` (the session date)."""
     cands, a = candidates(ctx)
     daily = [r for r in ctx.get("daily") or [] if r.get("h") is not None]
     if not cands or not a or not daily:
         return {"levels": [], "atr": a, "note": "not enough daily history for swing levels yet"}
-    last = float(daily[-1]["c"])
+    last = live_price(ctx, daily)
     dist = min(CLUSTER_MAX_FRAC * last, max(CLUSTER_MIN_FRAC * last, CLUSTER_ATR * a))
     clusters: list[dict[str, Any]] = []
     for g in _cluster(cands, dist):

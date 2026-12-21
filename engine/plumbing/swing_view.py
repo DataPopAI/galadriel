@@ -126,7 +126,7 @@ _option_maps: dict[str, tuple[dt.date, Any]] = {}  # one options map per stock a
 
 def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     """The stock's swing support / resistance (engine/ind/swing_levels.py: the S/R engine's method on swing inputs,
-    top 5 a side), cached LEVELS_TTL_SEC."""
+    top 3 a side), cached LEVELS_TTL_SEC."""
     from engine.ind.swing_levels import swing_levels  # noqa: PLC0415
 
     hit = _levels_cache.get(name)
@@ -153,10 +153,15 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
         "session_date >= %s GROUP BY session_date",
         (name, (now - dt.timedelta(days=90)).date()),
     ).fetchall()
+    opt = options(conn, state, name)
+    comb = opt.get("combined") or {}
     ctx = {
         "daily": daily,
+        "today": now.date(),
+        # the live spot splits supports from resistances while the session runs (stored chains: the last close)
+        "last": comb.get("spot") if opt.get("source") == "LIVE" else None,
         "minutes": [(t.astimezone(IST), o, h, lo, c, v) for t, o, h, lo, c, v in minutes],
-        "chain": (options(conn, state, name).get("combined") or {}),
+        "chain": comb,
         "option_map": om[1],
         "ob_days": [{"date": r[0].isoformat(), "summary": r[1]} for r in obs],
         "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},

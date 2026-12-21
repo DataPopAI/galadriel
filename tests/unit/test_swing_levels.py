@@ -1,4 +1,4 @@
-"""Swing S/R (owner 2026-12-21 13:55): the S/R engine's method on swing inputs, top 5 a side."""
+"""Swing S/R (owner 2026-12-21 13:55): the S/R engine's method on swing inputs, top 3 a side."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def test_zigzag_alternates_and_confirms() -> None:
     assert all(a["kind"] != b["kind"] for a, b in itertools.pairwise(piv))
 
 
-def test_top5_each_side_with_engine_families() -> None:
+def test_top3_each_side_with_engine_families() -> None:
     daily = _daily()
     chain = _chain(1040.0)
     out = swing_levels({"daily": daily, "minutes": [], "chain": chain, "ob_days": [], "day_delta": {}})
@@ -116,3 +116,51 @@ def test_wide_band_lets_far_walls_in() -> None:
 
 def test_no_history_no_levels() -> None:
     assert swing_levels({"daily": []})["levels"] == []
+
+
+def test_session_date_on_monday_and_in_the_evening() -> None:
+    from engine.ind.swing_levels import session_date
+
+    fri = [{"date": "2026-12-18", "h": 1, "l": 1, "c": 1}]
+    assert session_date(fri, dt.date(2026, 12, 21)) == dt.date(2026, 12, 21)  # Monday session, Friday's candle last
+    assert session_date(fri, None) == dt.date(2026, 12, 21)  # next weekday, not Saturday
+    mon = [{"date": "2026-12-21", "h": 1, "l": 1, "c": 1}]
+    assert session_date(mon, dt.date(2026, 12, 21)) == dt.date(2026, 12, 22)  # evening: archived → next session
+
+
+def test_live_price_splits_the_sides_and_profile_labels_are_volume() -> None:
+    daily = _daily()
+    chain = _chain(1040.0)
+    base = {"daily": daily, "minutes": [], "chain": chain, "ob_days": [], "day_delta": {}}
+    out = swing_levels({**base, "last": daily[-1]["c"] + 40})
+    assert out["last"] == daily[-1]["c"] + 40
+    assert all((z["price"] < out["last"]) == (z["role"] == "SUPPORT") for z in out["levels"])
+    assert classify("20-session POC") == "volume_profile"
+    assert classify("prev-week profile VAH") == "volume_profile"
+
+
+def test_absorption_counts_only_the_defending_side() -> None:
+    from engine.ind.swing_levels import _confirm
+
+    daily = _daily(60)
+    z = {"price": 900.0, "low": 898.0, "high": 902.0}
+    ask = {"ob_days": [{"summary": {"absorption": [{"price": 900.0, "side": "ASK"}]}}], "daily": daily}
+    bid = {"ob_days": [{"summary": {"absorption": [{"price": 900.0, "side": "BID"}]}}], "daily": daily}
+    assert not any("absorption" in e for e in _confirm(z, "SUPPORT", ask, 20.0)[1])
+    assert any("absorption" in e for e in _confirm(z, "SUPPORT", bid, 20.0)[1])
+
+
+def test_role_reversal_is_confirmation() -> None:
+    from engine.ind.swing_levels import _confirm
+
+    rows = []
+    d = dt.date(2026, 11, 2)
+    closes = [95.0] * 10 + [103.0, 104.0, 105.0, 106.0, 107.0]
+    for c in closes:
+        while d.weekday() >= 5:
+            d += dt.timedelta(days=1)
+        rows.append({"date": d.isoformat(), "o": c, "h": c + 0.5, "l": c - 0.5, "c": c, "v": 1e5})
+        d += dt.timedelta(days=1)
+    z = {"price": 100.0, "low": 99.0, "high": 101.0}
+    ev = _confirm(z, "SUPPORT", {"daily": rows}, 2.0)[1]
+    assert any(e.startswith("role reversal") for e in ev)
