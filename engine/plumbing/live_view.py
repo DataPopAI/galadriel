@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from engine.ind.candle_winner import winners as candle_winners
 from engine.ind.desk import IndicatorsDesk
 from engine.ind.expected_range import bands, load_calib, sigma_of
 from engine.ind.key_levels import fast_zones, key_levels, trade_levels
@@ -1234,6 +1235,8 @@ class LiveView:
         return {
             "session": {"date": self.day.isoformat(), "type": self.static.get("session_type"), "lot_size": self.lot},
             "bars": bars,
+            # who won each completed 5-minute candle on order flow (owner 2026-12-21 12:38; display only)
+            "candle_winners": _safe(lambda: candle_winners(bars, 5, self.t_open), []),
             "indicators": today,
             "previous": prev,
             "profile": profile,

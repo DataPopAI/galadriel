@@ -1,7 +1,7 @@
 import { srHoverText } from "../components/SrCommentary";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BattleSignalCard, fx, type BattleSignal } from "../components/Battle";
-import type { Eod, EodBar, Signal } from "./useEod";
+import type { CandleWinner, Eod, EodBar, Signal } from "./useEod";
 
 /** IST wall-clock of an ISO timestamp, whatever offset the string carries. */
 const IST_MS = 330 * 60_000;
@@ -505,6 +505,17 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     () => aggregate(showHist ? hist : [], eod.bars, tf),
     [hist, eod.bars, tf, showHist],
   );
+  // owner 2026-12-21 12:38: each completed 5-minute candle's border is drawn in the colour of whoever won it on
+  // order flow (green buyers, red sellers, grey even), whatever the candle's own colour
+  const winBy = useMemo(() => {
+    const m = new Map<string, CandleWinner>();
+    if (tf !== 5) return m;
+    for (const w of eod.candle_winners ?? []) {
+      const { day, min } = istParts(w.t);
+      m.set(`${day}@${String(min)}`, w);
+    }
+    return m;
+  }, [eod.candle_winners, tf]);
   const n = bars.length;
   const todayN = bars.filter((b) => b.today).length;
   const homeView = (): View => ({
@@ -1780,6 +1791,11 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                 }
                 const i = i0 + k;
                 const up = b.c >= b.o;
+                const win = b.today
+                  ? winBy.get(`${b.day}@${String(b.min)}`)
+                  : undefined;
+                const bodyTop = y(Math.max(b.o, b.c));
+                const bodyH = Math.max(1, Math.abs(y(b.o) - y(b.c)));
                 return (
                   <g
                     key={`${b.day}${String(b.min)}`}
@@ -1789,9 +1805,20 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                     <rect
                       x={x(i) - bw * 0.35}
                       width={Math.max(1, bw * 0.7)}
-                      y={y(Math.max(b.o, b.c))}
-                      height={Math.max(1, Math.abs(y(b.o) - y(b.c)))}
+                      y={bodyTop}
+                      height={bodyH}
                     />
+                    {win ? (
+                      <rect
+                        className={`cdl-win ${win.winner === "BUYERS" ? "buy" : win.winner === "SELLERS" ? "sell" : "even"}${win.flow ? "" : " price-only"}`}
+                        x={x(i) - bw * 0.35 - 1.5}
+                        width={Math.max(1, bw * 0.7) + 3}
+                        y={bodyTop - 1.5}
+                        height={bodyH + 3}
+                      >
+                        <title>{`${win.winner === "EVEN" ? "No clear winner" : `${win.winner === "BUYERS" ? "Buyers" : "Sellers"} won`} (${win.color.toLowerCase()} candle): ${win.why}`}</title>
+                      </rect>
+                    ) : null}
                   </g>
                 );
               })}

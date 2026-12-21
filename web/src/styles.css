@@ -1573,6 +1573,24 @@ table.health td {
   stroke: #ef4444;
   fill: #ef4444;
 }
+/* who won the 5-minute candle on order flow (owner 2026-12-21 12:38): the border, whatever the body's colour */
+.eod-chart .cdl rect.cdl-win {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.eod-chart .cdl rect.cdl-win.buy {
+  stroke: #16f06b;
+}
+.eod-chart .cdl rect.cdl-win.sell {
+  stroke: #ff3b3b;
+}
+.eod-chart .cdl rect.cdl-win.even {
+  stroke: #9ca3af;
+}
+.eod-chart .cdl rect.cdl-win.price-only {
+  stroke-dasharray: 3 2;
+}
 .eod-chart .lvl {
   stroke-width: 1;
   vector-effect: non-scaling-stroke;

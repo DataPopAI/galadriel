@@ -3,6 +3,14 @@ import type { Battle, BattleSignal } from "../components/Battle";
 import type { Touches } from "../components/LevelTouch";
 
 /** One archived session as the gateway's /api/eod returns it (gateway/eod.py). Read-only, never simulated. */
+export interface CandleWinner {
+  readonly t: string;
+  readonly winner: "BUYERS" | "SELLERS" | "EVEN";
+  readonly color: string;
+  readonly why: string;
+  readonly flow: boolean;
+  readonly absorbed?: string | null;
+}
 export interface EodBar {
   readonly t: string;
   readonly o: number;
@@ -496,6 +504,8 @@ export interface Eod {
   readonly key_levels?: readonly KeyLevel[];
   /** The 3 supports + 3 resistances by weighted confluence (owner 2026-12-12): drawn in place of key_levels. */
   readonly sr_zones?: readonly KeyLevel[];
+  /** Who won each completed 5-minute candle on order flow (engine/ind/candle_winner.py; owner 2026-12-21 12:38). */
+  readonly candle_winners?: readonly CandleWinner[];
   /** Who won each 5-minute touch of a level (engine/ind/touch_analysis.py, owner 2026-12-17): display only. */
   readonly touches?: Touches | null;
   /** The S/R battle engine (engine/ind/sr_battle.py): verdicts, dominance, setups. Display only. */
