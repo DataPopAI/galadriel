@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   SWING_TFS,
   fmt,
@@ -9,315 +9,994 @@ import {
   type SwingTf,
 } from "./useSwing";
 
-/** A watchlist stock's chart (owner 2026-12-21 13:55): 30m, 1H, 4H, 1D and 1W candles of the cash line, volume
- *  underneath, and the swing support / resistance levels (top 5) when the engine publishes them. Wheel zooms time
- *  around the cursor, drag pans, double-click resets. */
+/**
+ * A watchlist stock's chart (owner 2026-12-21 13:55 / 20:57): the Nifty intraday chart's tools and actions on
+ * 30m, 1H, 4H, 1D and 1W candles of the cash line, with the swing support / resistance (top 3 a side).
+ *
+ * Navigation      drag in the plot pans (time and price) · wheel zooms time around the cursor
+ *                 drag the price axis / wheel over it (or Shift + wheel) scales price · drag the time axis scales
+ *                 time · double-click an axis resets it · double-click empty plot resets both · "A" = auto price
+ * Drawing tools   cursor · trend line · ray · horizontal line · vertical line · box · price range ·
+ *                 marker ▲ / ▼ · text · magnet (snaps to O/H/L/C) · delete selected · clear all · reset view
+ *                 Lines and boxes: click the first point, click the second (Esc cancels). Click a drawing to
+ *                 select it, drag it to move, drag a handle to reshape, Delete removes it. Drawings are kept per
+ *                 stock in this browser and anchored in time, so they stay put when the timeframe changes.
+ * Layers          candles, volume, swing S/R zones with labels on the price axis, crosshair with price and time.
+ */
 
-const PAD_R = 64;
-const PAD_B = 22;
-const VOL_H = 0.16;
+const AXIS_W = 64;
+const TIME_H = 22;
+const VOL_FRAC = 0.16;
+const HIT_PX = 6;
 
+type Tool =
+  | "cursor"
+  | "trend"
+  | "ray"
+  | "hline"
+  | "vline"
+  | "box"
+  | "range"
+  | "up"
+  | "down"
+  | "text";
+type DType = Exclude<Tool, "cursor">;
+interface Pt {
+  t: number; // time (ms since epoch), mapped to a fractional bar position through the bar times
+  p: number;
+}
+interface Drawing {
+  id: string;
+  type: DType;
+  a: Pt;
+  b?: Pt;
+  text?: string;
+}
 interface View {
-  readonly i0: number;
-  readonly i1: number;
+  i0: number;
+  i1: number;
+  ylo: number | null;
+  yhi: number | null;
+}
+type DragKind =
+  | { k: "pan"; x: number; y: number; v: View; lo: number; hi: number }
+  | { k: "yscale"; y: number; lo: number; hi: number }
+  | { k: "xscale"; x: number; v: View }
+  | { k: "move"; id: string; start: Pt; orig: Drawing }
+  | { k: "handle"; id: string; which: "a" | "b" };
+
+const TOOLS: readonly { t: Tool; icon: string; title: string }[] = [
+  { t: "cursor", icon: "⌖", title: "Cursor (select / move)" },
+  { t: "trend", icon: "╱", title: "Trend line" },
+  { t: "ray", icon: "↗", title: "Ray" },
+  { t: "hline", icon: "─", title: "Horizontal line" },
+  { t: "vline", icon: "│", title: "Vertical line" },
+  { t: "box", icon: "▭", title: "Box" },
+  { t: "range", icon: "⇕", title: "Price range (Δ, %, bars)" },
+  { t: "up", icon: "▲", title: "Marker up" },
+  { t: "down", icon: "▼", title: "Marker down" },
+  { t: "text", icon: "T", title: "Text note" },
+];
+const TWO_CLICK: ReadonlySet<Tool> = new Set<Tool>([
+  "trend",
+  "ray",
+  "box",
+  "range",
+]);
+
+function niceStep(span: number, target: number): number {
+  const raw = span / Math.max(1, target);
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  const m = raw / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
 }
 
-function label(t: string, tf: SwingTf): string {
-  const d = new Date(t);
-  const ist = new Date(d.getTime() + 330 * 60_000);
-  const dd = ist.toISOString();
-  if (tf === "1d" || tf === "1w") return dd.slice(2, 10);
-  return `${dd.slice(5, 10)} ${dd.slice(11, 16)}`;
+function distToSeg(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const L = dx * dx + dy * dy;
+  const t =
+    L === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / L));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function label(ms: number, tf: SwingTf, long = false): string {
+  const iso = new Date(ms + 330 * 60_000).toISOString();
+  if (tf === "1d" || tf === "1w")
+    return long ? iso.slice(0, 10) : iso.slice(2, 10);
+  return long
+    ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}`
+    : `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
+}
+
+function loadDrawings(key: string): Drawing[] {
+  try {
+    const s = localStorage.getItem(key);
+    return s ? (JSON.parse(s) as Drawing[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const [tf, setTf] = useState<SwingTf>("1d");
   const [body, err] = useSwingPoll<SwingChartBody>(
     `/api/swing/chart?u=${encodeURIComponent(name)}&tf=${tf}`,
-    tf === "1d" || tf === "1w" ? 300_000 : 60_000,
+    60_000,
   );
   const bars: readonly SwingBar[] = useMemo(() => body?.bars ?? [], [body]);
-  const levels: readonly SwingLevel[] = body?.levels ?? [];
+  const levels: readonly SwingLevel[] = useMemo(
+    () => body?.levels ?? [],
+    [body],
+  );
+  const times = useMemo(() => bars.map((b) => Date.parse(b.t)), [bars]);
   const n = bars.length;
-  const home = (): View => ({
-    i0: Math.max(-0.5, n - 120),
-    i1: n + 3,
-  });
-  const [view, setView] = useState<View>(home);
+  const T = (k: number): number => times[k] ?? 0;
+  const step = n > 1 ? (T(n - 1) - T(0)) / (n - 1) : 86_400_000;
+  const homeView = useCallback(
+    (): View => ({
+      i0: Math.max(-0.5, n - 120),
+      i1: n + 4,
+      ylo: null,
+      yhi: null,
+    }),
+    [n],
+  );
+  const [view, setView] = useState<View>(homeView);
   const [seen, setSeen] = useState(`${name}|${tf}|0`);
   const key = `${name}|${tf}|${String(n > 0 ? 1 : 0)}`;
   if (key !== seen) {
     setSeen(key);
-    setView(home());
+    setView(homeView());
   }
+  const [showSr, setShowSr] = useState(true);
+  const [showVol, setShowVol] = useState(true);
+  const [showTable, setShowTable] = useState(true);
+  const [tool, setTool] = useState<Tool>("cursor");
+  const [magnet, setMagnet] = useState(true);
+  const storeKey = `galadriel.swing.drawings.${name}`;
+  const [drawings, setDrawings] = useState<Drawing[]>(() =>
+    loadDrawings(storeKey),
+  );
+  const [drawKey, setDrawKey] = useState(storeKey);
+  if (drawKey !== storeKey) {
+    setDrawKey(storeKey);
+    setDrawings(loadDrawings(storeKey));
+  }
+  const [draft, setDraft] = useState<Drawing | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+  const [mouse, setMouse] = useState<{ x: number; y: number } | null>(null);
+  const drag = useRef<DragKind | null>(null);
   const host = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 800, h: 560 });
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [size, setSize] = useState({ w: 800, h: 520 });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(drawKey, JSON.stringify(drawings));
+    } catch {
+      /* storage unavailable: drawings live for this page only */
+    }
+  }, [drawings, drawKey]);
+
   useEffect(() => {
     const el = host.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      setSize({
-        w: Math.max(200, el.clientWidth),
-        h: Math.max(200, el.clientHeight),
-      });
+      const w = Math.max(320, Math.floor(el.clientWidth));
+      const h = Math.max(240, Math.floor(el.clientHeight));
+      setSize((s) => (s.w === w && s.h === h ? s : { w, h }));
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
     };
   }, []);
-  const [hover, setHover] = useState<number | null>(null);
-  const drag = useRef<{ x: number; v: View } | null>(null);
-  const plotW = size.w - PAD_R;
-  const plotH = size.h - PAD_B;
-  const priceH = plotH * (1 - VOL_H);
-  const { i0, i1 } = view;
-  const vis = useMemo(() => {
-    const a = Math.max(0, Math.floor(i0));
-    const b = Math.min(n, Math.ceil(i1));
-    return bars.slice(a, b).map((b2, k) => ({ b: b2, i: a + k }));
-  }, [bars, i0, i1, n]);
-  const [lo, hi] = useMemo(() => {
-    let l = Infinity;
-    let h = -Infinity;
-    for (const { b } of vis) {
-      l = Math.min(l, b.l);
-      h = Math.max(h, b.h);
+
+  const W = size.w;
+  const H = size.h;
+  const plotW = W - AXIS_W;
+  const plotH = H - TIME_H;
+  const priceH = showVol ? plotH * (1 - VOL_FRAC) : plotH;
+  const span = view.i1 - view.i0;
+  const a0 = Math.max(0, Math.floor(view.i0));
+  const a1 = Math.min(n, Math.ceil(view.i1));
+  const vis = useMemo(() => bars.slice(a0, a1), [bars, a0, a1]);
+  const autoHi = vis.length ? Math.max(...vis.map((b) => b.h)) : 1;
+  const autoLo = vis.length ? Math.min(...vis.map((b) => b.l)) : 0;
+  const pad = (autoHi - autoLo) * 0.08 || 1;
+  const yhi = view.yhi ?? autoHi + pad;
+  const ylo = view.ylo ?? autoLo - pad;
+  const auto = view.ylo === null;
+  const vmax = Math.max(1, ...vis.map((b) => b.v ?? 0));
+
+  const x = (i: number): number => ((i - view.i0) / span) * plotW;
+  const y = (p: number): number => ((yhi - p) / (yhi - ylo)) * priceH;
+  const iAt = (px: number): number => view.i0 + (px / plotW) * span;
+  const pAt = (py: number): number => yhi - (py / priceH) * (yhi - ylo);
+  const bw = plotW / span;
+  // time ↔ fractional bar index, through the bar times (past the ends: the bar spacing)
+  const iOf = (t: number): number => {
+    if (n === 0) return 0;
+    if (t <= T(0)) return (t - T(0)) / step;
+    if (t >= T(n - 1)) return n - 1 + (t - T(n - 1)) / step;
+    let lo = 0;
+    let hi = n - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (T(m) <= t) lo = m;
+      else hi = m;
     }
-    if (!Number.isFinite(l)) return [0, 1];
-    const pad = (h - l) * 0.06 || 1;
-    return [l - pad, h + pad];
-  }, [vis]);
-  const vmax = useMemo(
-    () => Math.max(1, ...vis.map(({ b }) => b.v ?? 0)),
-    [vis],
-  );
-  const x = (i: number): number => ((i - i0) / (i1 - i0)) * plotW;
-  const y = (p: number): number => ((hi - p) / (hi - lo)) * priceH;
-  const bw = Math.max(1, (plotW / (i1 - i0)) * 0.7);
+    return lo + (t - T(lo)) / Math.max(1, T(hi) - T(lo));
+  };
+  const tOf = (i: number): number => {
+    if (n === 0) return 0;
+    if (i <= 0) return T(0) + i * step;
+    if (i >= n - 1) return T(n - 1) + (i - (n - 1)) * step;
+    const k = Math.floor(i);
+    return T(k) + (i - k) * (T(k + 1) - T(k));
+  };
+
+  const snap = (px: number, py: number): Pt => {
+    const i = iAt(px);
+    const p = pAt(py);
+    if (!magnet) return { t: tOf(i), p };
+    const k = Math.round(i);
+    const b = k >= 0 && k < n ? bars[k] : undefined;
+    if (!b) return { t: tOf(i), p };
+    const best = [b.o, b.h, b.l, b.c].reduce(
+      (acc, v) => (Math.abs(y(v) - py) < Math.abs(y(acc) - py) ? v : acc),
+      b.c,
+    );
+    return Math.abs(y(best) - py) <= 14
+      ? { t: T(k), p: best }
+      : { t: tOf(i), p };
+  };
+
+  const wheelRef = useRef<(e: WheelEvent) => void>(() => undefined);
+  const onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const el = svgRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    const k = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+    if (e.shiftKey || px > plotW) {
+      const at = pAt(Math.min(py, priceH));
+      setView((v) => ({
+        ...v,
+        yhi: at + (yhi - at) * k,
+        ylo: at - (at - ylo) * k,
+      }));
+      return;
+    }
+    const at = iAt(px);
+    setView((v) => {
+      const s = Math.min(Math.max(8, (v.i1 - v.i0) * k), n + 40);
+      const f = (at - v.i0) / (v.i1 - v.i0);
+      return { ...v, i0: at - f * s, i1: at + (1 - f) * s };
+    });
+  };
+  useEffect(() => {
+    wheelRef.current = onWheel;
+  });
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const h = (e: WheelEvent): void => {
+      wheelRef.current(e);
+    };
+    el.addEventListener("wheel", h, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", h);
+    };
+  }, []);
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent): void => {
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        sel &&
+        !(e.target instanceof HTMLInputElement)
+      ) {
+        setDrawings((d) => d.filter((z) => z.id !== sel));
+        setSel(null);
+      }
+      if (e.key === "Escape") {
+        setDraft(null);
+        setTool("cursor");
+      }
+    };
+    window.addEventListener("keydown", k);
+    return () => {
+      window.removeEventListener("keydown", k);
+    };
+  }, [sel]);
+
+  const hitDrawing = (
+    px: number,
+    py: number,
+  ): { id: string; handle?: "a" | "b" } | null => {
+    for (const d of [...drawings].reverse()) {
+      const ax = x(iOf(d.a.t));
+      const ay = y(d.a.p);
+      const bx = d.b ? x(iOf(d.b.t)) : ax;
+      const by = d.b ? y(d.b.p) : ay;
+      if (d.id === sel) {
+        if (Math.hypot(px - ax, py - ay) <= HIT_PX + 2)
+          return { id: d.id, handle: "a" };
+        if (d.b && Math.hypot(px - bx, py - by) <= HIT_PX + 2)
+          return { id: d.id, handle: "b" };
+      }
+      let dist: number;
+      if (d.type === "hline") dist = Math.abs(py - ay);
+      else if (d.type === "vline") dist = Math.abs(px - ax);
+      else if (d.type === "trend") dist = distToSeg(px, py, ax, ay, bx, by);
+      else if (d.type === "ray")
+        dist = distToSeg(
+          px,
+          py,
+          ax,
+          ay,
+          bx + (bx - ax) * 50,
+          by + (by - ay) * 50,
+        );
+      else if (d.type === "box" || d.type === "range") {
+        const inX =
+          px >= Math.min(ax, bx) - HIT_PX && px <= Math.max(ax, bx) + HIT_PX;
+        const inY =
+          py >= Math.min(ay, by) - HIT_PX && py <= Math.max(ay, by) + HIT_PX;
+        dist = inX && inY ? 0 : Infinity;
+      } else dist = Math.hypot(px - ax, py - ay) - 4;
+      if (dist <= HIT_PX) return { id: d.id };
+    }
+    return null;
+  };
+
+  const region = (px: number, py: number): "plot" | "price" | "time" => {
+    if (py > plotH) return "time";
+    if (px > plotW) return "price";
+    return "plot";
+  };
+
+  const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
+    if (e.button !== 0) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    const reg = region(px, py);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (reg === "price") {
+      drag.current = { k: "yscale", y: py, lo: ylo, hi: yhi };
+      return;
+    }
+    if (reg === "time") {
+      drag.current = { k: "xscale", x: px, v: view };
+      return;
+    }
+    if (tool !== "cursor") {
+      const pt = snap(px, py);
+      const id = `d${String(Date.now())}${String(Math.round(Math.random() * 1e6))}`;
+      if (TWO_CLICK.has(tool)) {
+        if (draft) {
+          setDrawings((d) => [...d, { ...draft, b: pt }]);
+          setSel(draft.id);
+          setDraft(null);
+          setTool("cursor");
+        } else setDraft({ id, type: tool, a: pt, b: pt });
+        return;
+      }
+      let text: string | undefined;
+      if (tool === "text") {
+        const t = window.prompt("Note text");
+        if (!t) return;
+        text = t;
+      }
+      setDrawings((d) => [
+        ...d,
+        text === undefined
+          ? { id, type: tool, a: pt }
+          : { id, type: tool, a: pt, text },
+      ]);
+      setSel(id);
+      setTool("cursor");
+      return;
+    }
+    const hit = hitDrawing(px, py);
+    if (hit) {
+      setSel(hit.id);
+      const d = drawings.find((z) => z.id === hit.id);
+      if (d) {
+        drag.current = hit.handle
+          ? { k: "handle", id: d.id, which: hit.handle }
+          : {
+              k: "move",
+              id: d.id,
+              start: { t: tOf(iAt(px)), p: pAt(py) },
+              orig: d,
+            };
+      }
+      return;
+    }
+    setSel(null);
+    drag.current = { k: "pan", x: px, y: py, v: view, lo: ylo, hi: yhi };
+  };
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    setMouse({ x: px, y: py });
+    if (draft) setDraft({ ...draft, b: snap(px, py) });
+    const d = drag.current;
+    if (!d) return;
+    if (d.k === "pan") {
+      const di = (-(px - d.x) / plotW) * (d.v.i1 - d.v.i0);
+      const dy = py - d.y;
+      const dp = (dy / priceH) * (d.hi - d.lo);
+      const keepAuto = d.v.ylo === null && Math.abs(dy) < 4;
+      setView({
+        i0: d.v.i0 + di,
+        i1: d.v.i1 + di,
+        ylo: keepAuto ? null : d.lo + dp,
+        yhi: keepAuto ? null : d.hi + dp,
+      });
+    } else if (d.k === "yscale") {
+      const k = Math.exp((py - d.y) / 150);
+      const mid = (d.lo + d.hi) / 2;
+      setView((v) => ({
+        ...v,
+        ylo: mid - (mid - d.lo) * k,
+        yhi: mid + (d.hi - mid) * k,
+      }));
+    } else if (d.k === "xscale") {
+      const k = Math.exp(-(px - d.x) / 200);
+      const s = Math.min(Math.max(8, (d.v.i1 - d.v.i0) * k), n + 40);
+      setView((v) => ({ ...v, i0: d.v.i1 - s, i1: d.v.i1 }));
+    } else if (d.k === "move") {
+      const dt = tOf(iAt(px)) - d.start.t;
+      const dp = pAt(py) - d.start.p;
+      const o = d.orig;
+      setDrawings((all) =>
+        all.map((z) =>
+          z.id === d.id
+            ? {
+                ...z,
+                a: { t: o.a.t + dt, p: o.a.p + dp },
+                ...(o.b ? { b: { t: o.b.t + dt, p: o.b.p + dp } } : {}),
+              }
+            : z,
+        ),
+      );
+    } else {
+      const pt = snap(px, py);
+      setDrawings((all) =>
+        all.map((z) => (z.id === d.id ? { ...z, [d.which]: pt } : z)),
+      );
+    }
+  };
+
+  const onUp = (): void => {
+    drag.current = null;
+  };
+  const resetAll = (): void => {
+    setView(homeView());
+  };
+  const onDouble = (e: React.MouseEvent<SVGSVGElement>): void => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    const reg = region(px, py);
+    if (reg === "price") setView((v) => ({ ...v, ylo: null, yhi: null }));
+    else if (reg === "time")
+      setView((v) => ({ ...v, i0: homeView().i0, i1: homeView().i1 }));
+    else if (!hitDrawing(px, py)) resetAll();
+  };
+
   const ticks = useMemo(() => {
     const out: number[] = [];
-    const span = hi - lo;
-    const raw = span / 8;
-    const p10 = 10 ** Math.floor(Math.log10(raw || 1));
-    const step =
-      [1, 2, 2.5, 5, 10].map((m) => m * p10).find((s) => s >= raw) ?? raw;
-    for (let p = Math.ceil(lo / step) * step; p <= hi; p += step) out.push(p);
+    const st = niceStep(yhi - ylo, 8);
+    for (let p = Math.ceil(ylo / st) * st; p <= yhi; p += st) out.push(p);
     return out;
-  }, [lo, hi]);
-  const onWheel = (e: React.WheelEvent): void => {
-    const r = host.current?.getBoundingClientRect();
-    if (!r) return;
-    const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / plotW));
-    const at = i0 + fx * (i1 - i0);
-    const k = e.deltaY > 0 ? 1.15 : 1 / 1.15;
-    const span = Math.min(Math.max(10, (i1 - i0) * k), Math.max(20, n + 10));
-    setView({ i0: at - fx * span, i1: at + (1 - fx) * span });
+  }, [ylo, yhi]);
+  const tTicks = useMemo(() => {
+    const every = Math.max(1, Math.ceil(vis.length / 8));
+    return vis
+      .map((b, k) => ({ b, i: a0 + k }))
+      .filter((_, k) => k % every === 0);
+  }, [vis, a0]);
+
+  const renderDrawing = (d: Drawing, preview: boolean): React.JSX.Element => {
+    const ax = x(iOf(d.a.t));
+    const ay = y(d.a.p);
+    const bx = d.b ? x(iOf(d.b.t)) : ax;
+    const by = d.b ? y(d.b.p) : ay;
+    const cls = `drw${d.id === sel ? " sel" : ""}${preview ? " preview" : ""}`;
+    let el: React.JSX.Element;
+    switch (d.type) {
+      case "trend":
+        el = <line x1={ax} y1={ay} x2={bx} y2={by} />;
+        break;
+      case "ray":
+        el = (
+          <line
+            x1={ax}
+            y1={ay}
+            x2={bx + (bx - ax) * 50}
+            y2={by + (by - ay) * 50}
+          />
+        );
+        break;
+      case "hline":
+        el = (
+          <>
+            <line x1={0} x2={plotW} y1={ay} y2={ay} />
+            <text
+              x={plotW - 4}
+              y={ay - 3}
+              textAnchor="end"
+              className="drw-label"
+            >
+              {fmt(d.a.p)}
+            </text>
+          </>
+        );
+        break;
+      case "vline":
+        el = <line x1={ax} x2={ax} y1={0} y2={plotH} />;
+        break;
+      case "box":
+        el = (
+          <rect
+            x={Math.min(ax, bx)}
+            y={Math.min(ay, by)}
+            width={Math.abs(bx - ax)}
+            height={Math.abs(by - ay)}
+            className="drw-box"
+          />
+        );
+        break;
+      case "range": {
+        const dp = (d.b?.p ?? d.a.p) - d.a.p;
+        const nb = Math.round(iOf(d.b?.t ?? d.a.t) - iOf(d.a.t));
+        el = (
+          <>
+            <rect
+              x={Math.min(ax, bx)}
+              y={Math.min(ay, by)}
+              width={Math.abs(bx - ax)}
+              height={Math.abs(by - ay)}
+              className={`drw-range ${dp >= 0 ? "up" : "down"}`}
+            />
+            <text
+              x={(ax + bx) / 2}
+              y={Math.min(ay, by) - 4}
+              textAnchor="middle"
+              className="drw-label"
+            >
+              {`${dp >= 0 ? "+" : ""}${dp.toFixed(2)} (${((dp / d.a.p) * 100).toFixed(2)}%) · ${String(nb)} bars`}
+            </text>
+          </>
+        );
+        break;
+      }
+      case "up":
+        el = (
+          <path
+            d={`M ${String(ax)} ${String(ay + 2)} l -6 11 h 12 z`}
+            className="drw-mk up"
+          />
+        );
+        break;
+      case "down":
+        el = (
+          <path
+            d={`M ${String(ax)} ${String(ay - 2)} l -6 -11 h 12 z`}
+            className="drw-mk down"
+          />
+        );
+        break;
+      case "text":
+        el = (
+          <text x={ax} y={ay} className="drw-text">
+            {d.text}
+          </text>
+        );
+        break;
+    }
+    return (
+      <g key={d.id + (preview ? "-p" : "")} className={cls}>
+        {el}
+        {d.id === sel && !preview ? (
+          <>
+            <circle cx={ax} cy={ay} r={4} className="handle" />
+            {d.b ? <circle cx={bx} cy={by} r={4} className="handle" /> : null}
+          </>
+        ) : null}
+      </g>
+    );
   };
+
   const last = bars.at(-1);
-  const hb = hover !== null ? bars[hover] : last;
+  const hoverI = mouse ? Math.round(iAt(mouse.x)) : null;
+  const hb = hoverI !== null && hoverI >= 0 && hoverI < n ? bars[hoverI] : last;
+  const pick = (t: Tool): void => {
+    setTool(t);
+    setDraft(null);
+  };
+  const toggles: readonly [
+    string,
+    boolean,
+    (f: (v: boolean) => boolean) => void,
+    string,
+  ][] = [
+    [
+      "S/R",
+      showSr,
+      setShowSr,
+      "swing support / resistance, top 3 a side (engine/ind/swing_levels.py)",
+    ],
+    ["Volume", showVol, setShowVol, "volume bars"],
+    ["Levels table", showTable, setShowTable, "the levels with their evidence"],
+  ];
+
   return (
     <div className="swing-chart">
-      <div className="sc-bar">
-        <b>{name}</b>
-        {SWING_TFS.map((t) => (
+      <div className="eod-chart-wrap">
+        <div className="chart-tools" role="toolbar" aria-label="Drawing tools">
+          {TOOLS.map((t) => (
+            <button
+              key={t.t}
+              type="button"
+              title={t.title}
+              className={tool === t.t ? "on" : ""}
+              onClick={() => {
+                pick(t.t);
+              }}
+            >
+              {t.icon}
+            </button>
+          ))}
+          <span className="sep" />
           <button
             type="button"
-            key={t.tf}
-            className={t.tf === tf ? "on" : ""}
+            title="Magnet: snap to open/high/low/close"
+            className={magnet ? "on" : ""}
             onClick={() => {
-              setTf(t.tf);
+              setMagnet((m) => !m);
             }}
           >
-            {t.label}
+            ⊙
           </button>
-        ))}
-        {hb ? (
-          <span className="sc-ohlc">
-            {label(hb.t, tf)} O {fmt(hb.o)} H {fmt(hb.h)} L {fmt(hb.l)} C{" "}
-            <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i> Vol{" "}
-            {(hb.v ?? 0).toLocaleString("en-IN")}
-          </span>
-        ) : null}
-        {body && body.live_minutes > 0 ? (
-          <span className="muted">· today live</span>
-        ) : null}
-      </div>
-      <div
-        className="sc-plot"
-        ref={host}
-        onWheel={onWheel}
-        onMouseDown={(e) => {
-          drag.current = { x: e.clientX, v: view };
-        }}
-        onMouseUp={() => {
-          drag.current = null;
-        }}
-        onMouseLeave={() => {
-          drag.current = null;
-          setHover(null);
-        }}
-        onMouseMove={(e) => {
-          const r = host.current?.getBoundingClientRect();
-          if (!r) return;
-          const d = drag.current;
-          if (d) {
-            const di = ((e.clientX - d.x) / plotW) * (d.v.i1 - d.v.i0);
-            setView({ i0: d.v.i0 - di, i1: d.v.i1 - di });
-            return;
-          }
-          const i = Math.round(i0 + ((e.clientX - r.left) / plotW) * (i1 - i0));
-          setHover(i >= 0 && i < n ? i : null);
-        }}
-        onDoubleClick={() => {
-          setView(home());
-        }}
-      >
-        {err ? <div className="sc-msg">chart: {err}</div> : null}
-        {body && n === 0 ? (
-          <div className="sc-msg">
-            No candles stored yet for {name}: the first history load runs after
-            today&apos;s session.
-          </div>
-        ) : null}
-        <svg width={size.w} height={size.h}>
-          {ticks.map((p) => (
-            <g key={p} className="sc-grid">
-              <line x1={0} x2={plotW} y1={y(p)} y2={y(p)} />
-              <text x={plotW + 4} y={y(p) + 4}>
-                {fmt(p)}
-              </text>
-            </g>
-          ))}
-          {levels.map((z) => {
-            const res = z.role === "RESISTANCE";
-            return (
-              <g key={z.id} className={`sc-lvl ${res ? "res" : "sup"}`}>
-                <rect
-                  x={0}
-                  width={plotW}
-                  y={y(z.high)}
-                  height={Math.max(2, y(z.low) - y(z.high))}
-                />
-                <line x1={0} x2={plotW} y1={y(z.price)} y2={y(z.price)} />
-                <text x={6} y={res ? y(z.high) - 3 : y(z.low) + 11}>
-                  {z.label} {fmt(z.price)} · {z.sources.slice(0, 3).join(" + ")}
-                </text>
-                <title>{`${z.label} ${fmt(z.price)} (${fmt(z.low)}–${fmt(z.high)}), score ${z.score.toFixed(1)}\n${z.sources.join("\n")}`}</title>
-              </g>
-            );
-          })}
-          {vis.map(({ b, i }) => {
-            const up = b.c >= b.o;
-            const cx = x(i);
-            const vh = ((b.v ?? 0) / vmax) * plotH * VOL_H;
-            return (
-              <g key={b.t} className={`sc-cdl ${up ? "up" : "down"}`}>
-                <rect
-                  className="vol"
-                  x={cx - bw / 2}
-                  width={bw}
-                  y={plotH - vh}
-                  height={vh}
-                />
-                <line x1={cx} x2={cx} y1={y(b.h)} y2={y(b.l)} />
-                <rect
-                  x={cx - bw / 2}
-                  width={bw}
-                  y={y(Math.max(b.o, b.c))}
-                  height={Math.max(1, Math.abs(y(b.o) - y(b.c)))}
-                />
-              </g>
-            );
-          })}
-          {vis
-            .filter((_, k) => k % Math.max(1, Math.ceil(vis.length / 8)) === 0)
-            .map(({ b, i }) => (
-              <text
-                key={`t${b.t}`}
-                className="sc-time"
-                x={x(i)}
-                y={size.h - 6}
-                textAnchor="middle"
-              >
-                {label(b.t, tf)}
-              </text>
-            ))}
-          {last ? (
-            <g className="sc-last">
-              <line x1={0} x2={plotW} y1={y(last.c)} y2={y(last.c)} />
-              <rect x={plotW} y={y(last.c) - 8} width={PAD_R} height={16} />
-              <text x={plotW + 4} y={y(last.c) + 4}>
-                {fmt(last.c)}
-              </text>
-            </g>
-          ) : null}
-          {hover !== null ? (
-            <line
-              className="sc-cross"
-              x1={x(hover)}
-              x2={x(hover)}
-              y1={0}
-              y2={plotH}
-            />
-          ) : null}
-        </svg>
-      </div>
-      {body?.levels_note ? (
-        <div className="sc-note muted">{body.levels_note}</div>
-      ) : null}
-      {levels.length > 0 ? (
-        <div className="sc-levels">
-          <table>
-            <thead>
-              <tr>
-                <th>level</th>
-                <th>price</th>
-                <th>zone</th>
-                <th>distance</th>
-                <th>strength</th>
-                <th>order flow</th>
-                <th>last touch</th>
-                <th>built from</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...levels]
-                .sort((a, b2) => b2.price - a.price)
-                .map((z) => (
-                  <tr
-                    key={`t${z.id}`}
-                    className={z.role === "RESISTANCE" ? "res" : "sup"}
-                  >
-                    <td>{z.label}</td>
-                    <td>{fmt(z.price)}</td>
-                    <td>
-                      {fmt(z.low)}–{fmt(z.high)}
-                    </td>
-                    <td>
-                      {fmt(z.dist)} ({fmt(z.dist_atr, 1)} ATR)
-                    </td>
-                    <td>
-                      {z.strength ?? "—"} · {z.score.toFixed(2)}
-                    </td>
-                    <td title={z.confirmation?.events.join(", ") ?? ""}>
-                      {z.confirmation?.state ?? "—"}
-                      {z.confirmation?.events.length
-                        ? ` · ${z.confirmation.events.join(", ")}`
-                        : ""}
-                    </td>
-                    <td title={z.confirmation?.last_touch?.why ?? ""}>
-                      {z.confirmation?.last_touch
-                        ? `${z.confirmation.last_touch.date.slice(5)} ${z.confirmation.last_touch.winner.toLowerCase()}${z.confirmation.last_touch.flow ? "" : " (price)"}`
-                        : "—"}
-                    </td>
-                    <td className="src">{z.sources.slice(0, 4).join(" + ")}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
+          <button
+            type="button"
+            title="Delete selected (Delete key)"
+            disabled={!sel}
+            onClick={() => {
+              setDrawings((d) => d.filter((z) => z.id !== sel));
+              setSel(null);
+            }}
+          >
+            ⌫
+          </button>
+          <button
+            type="button"
+            title="Remove all drawings on this stock"
+            disabled={drawings.length === 0}
+            onClick={() => {
+              setDrawings([]);
+              setSel(null);
+            }}
+          >
+            ✕
+          </button>
+          <button
+            type="button"
+            title="Reset view (or double-click the chart)"
+            onClick={resetAll}
+          >
+            ⟲
+          </button>
         </div>
-      ) : null}
+        <div className="chart-main">
+          <div className="chart-legend sc-bar">
+            <b>{name}</b>
+            <span className="tf-btns">
+              {SWING_TFS.map((t) => (
+                <button
+                  type="button"
+                  key={t.tf}
+                  className={t.tf === tf ? "on" : ""}
+                  onClick={() => {
+                    setTf(t.tf);
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+              <span className="sep" />
+              {toggles.map(([lab, on, set, title]) => (
+                <button
+                  key={lab}
+                  type="button"
+                  className={on ? "on" : ""}
+                  title={title}
+                  onClick={() => {
+                    set((v) => !v);
+                  }}
+                >
+                  {lab}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={auto ? "on" : ""}
+                title="Auto-scale price"
+                onClick={() => {
+                  setView((v) => ({ ...v, ylo: null, yhi: null }));
+                }}
+              >
+                A
+              </button>
+            </span>
+            {hb ? (
+              <span className="sc-ohlc">
+                {label(Date.parse(hb.t), tf, true)} O {fmt(hb.o)} H {fmt(hb.h)}{" "}
+                L {fmt(hb.l)} C{" "}
+                <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i> Vol{" "}
+                {(hb.v ?? 0).toLocaleString("en-IN")}
+              </span>
+            ) : null}
+            {body && body.live_minutes > 0 ? (
+              <span className="muted"> · today live</span>
+            ) : null}
+          </div>
+          <div className="chart-host" ref={host}>
+            {err ? <div className="sc-msg">chart: {err}</div> : null}
+            {body && n === 0 ? (
+              <div className="sc-msg">
+                No candles stored yet for {name}: the history loads after the
+                session.
+              </div>
+            ) : null}
+            <svg
+              ref={svgRef}
+              className="eod-chart"
+              width={W}
+              height={H}
+              onPointerDown={onDown}
+              onPointerMove={onMove}
+              onPointerUp={onUp}
+              onPointerLeave={() => {
+                setMouse(null);
+              }}
+              onDoubleClick={onDouble}
+            >
+              <rect className="bg" x={0} y={0} width={W} height={H} />
+              <defs>
+                <clipPath id={`sc-clip-${name}`}>
+                  <rect x={0} y={0} width={plotW} height={plotH} />
+                </clipPath>
+              </defs>
+              {ticks.map((p) => (
+                <g key={p} className="sc-grid">
+                  <line x1={0} x2={plotW} y1={y(p)} y2={y(p)} />
+                  <text x={plotW + 4} y={y(p) + 4}>
+                    {fmt(p)}
+                  </text>
+                </g>
+              ))}
+              <g clipPath={`url(#sc-clip-${name})`}>
+                {showSr
+                  ? levels.map((z) => {
+                      const res = z.role === "RESISTANCE";
+                      return (
+                        <g
+                          key={z.id}
+                          className={`sc-lvl ${res ? "res" : "sup"}`}
+                        >
+                          <rect
+                            x={0}
+                            width={plotW}
+                            y={y(z.high)}
+                            height={Math.max(2, y(z.low) - y(z.high))}
+                          />
+                          <line
+                            x1={0}
+                            x2={plotW}
+                            y1={y(z.price)}
+                            y2={y(z.price)}
+                          />
+                          <text x={6} y={res ? y(z.high) - 3 : y(z.low) + 11}>
+                            {z.label} {fmt(z.price)} · {z.strength ?? ""} ·{" "}
+                            {z.sources.slice(0, 3).join(" + ")}
+                          </text>
+                          <title>{`${z.label} ${fmt(z.price)} (${fmt(z.low)}–${fmt(z.high)}), score ${z.score.toFixed(2)}\n${z.sources.join("\n")}`}</title>
+                        </g>
+                      );
+                    })
+                  : null}
+                {vis.map((b, k) => {
+                  const i = a0 + k;
+                  const up = b.c >= b.o;
+                  const cx = x(i);
+                  const w = Math.max(1, bw * 0.7);
+                  const vh = showVol
+                    ? ((b.v ?? 0) / vmax) * plotH * VOL_FRAC
+                    : 0;
+                  return (
+                    <g key={b.t} className={`sc-cdl ${up ? "up" : "down"}`}>
+                      {showVol ? (
+                        <rect
+                          className="vol"
+                          x={cx - w / 2}
+                          width={w}
+                          y={plotH - vh}
+                          height={vh}
+                        />
+                      ) : null}
+                      <line x1={cx} x2={cx} y1={y(b.h)} y2={y(b.l)} />
+                      <rect
+                        x={cx - w / 2}
+                        width={w}
+                        y={y(Math.max(b.o, b.c))}
+                        height={Math.max(1, Math.abs(y(b.o) - y(b.c)))}
+                      />
+                    </g>
+                  );
+                })}
+                {drawings.map((d) => renderDrawing(d, false))}
+                {draft ? renderDrawing(draft, true) : null}
+              </g>
+              {showSr
+                ? levels.map((z) => (
+                    <g
+                      key={`ax${z.id}`}
+                      className={`sc-axlbl ${z.role === "RESISTANCE" ? "res" : "sup"}`}
+                    >
+                      <rect
+                        x={plotW}
+                        y={y(z.price) - 8}
+                        width={AXIS_W}
+                        height={16}
+                      />
+                      <text x={plotW + 4} y={y(z.price) + 4}>
+                        {z.label} {fmt(z.price)}
+                      </text>
+                    </g>
+                  ))
+                : null}
+              {last ? (
+                <g className="sc-last">
+                  <line x1={0} x2={plotW} y1={y(last.c)} y2={y(last.c)} />
+                  <rect
+                    x={plotW}
+                    y={y(last.c) - 8}
+                    width={AXIS_W}
+                    height={16}
+                  />
+                  <text x={plotW + 4} y={y(last.c) + 4}>
+                    {fmt(last.c)}
+                  </text>
+                </g>
+              ) : null}
+              {tTicks.map(({ b, i }) => (
+                <text
+                  key={`t${b.t}`}
+                  className="sc-time"
+                  x={x(i)}
+                  y={H - 6}
+                  textAnchor="middle"
+                >
+                  {label(Date.parse(b.t), tf)}
+                </text>
+              ))}
+              {mouse && mouse.x < plotW && mouse.y < plotH ? (
+                <g className="sc-cross">
+                  <line x1={mouse.x} x2={mouse.x} y1={0} y2={plotH} />
+                  <line x1={0} x2={plotW} y1={mouse.y} y2={mouse.y} />
+                  <rect
+                    x={plotW}
+                    y={mouse.y - 8}
+                    width={AXIS_W}
+                    height={16}
+                    className="lbl"
+                  />
+                  <text x={plotW + 4} y={mouse.y + 4} className="lbl">
+                    {fmt(pAt(mouse.y))}
+                  </text>
+                  {n > 0 ? (
+                    <>
+                      <rect
+                        x={mouse.x - 52}
+                        y={plotH + 2}
+                        width={104}
+                        height={16}
+                        className="lbl"
+                      />
+                      <text
+                        x={mouse.x}
+                        y={plotH + 14}
+                        textAnchor="middle"
+                        className="lbl"
+                      >
+                        {label(tOf(iAt(mouse.x)), tf, true)}
+                      </text>
+                    </>
+                  ) : null}
+                </g>
+              ) : null}
+            </svg>
+          </div>
+          {body?.levels_note ? (
+            <div className="sc-note muted">{body.levels_note}</div>
+          ) : null}
+          {showTable && levels.length > 0 ? (
+            <div className="sc-levels">
+              <table>
+                <thead>
+                  <tr>
+                    <th>level</th>
+                    <th>price</th>
+                    <th>zone</th>
+                    <th>distance</th>
+                    <th>strength</th>
+                    <th>order flow</th>
+                    <th>last touch</th>
+                    <th>built from</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...levels]
+                    .sort((a, b2) => b2.price - a.price)
+                    .map((z) => (
+                      <tr
+                        key={`t${z.id}`}
+                        className={z.role === "RESISTANCE" ? "res" : "sup"}
+                      >
+                        <td>{z.label}</td>
+                        <td>{fmt(z.price)}</td>
+                        <td>
+                          {fmt(z.low)}–{fmt(z.high)}
+                        </td>
+                        <td>
+                          {fmt(z.dist)} ({fmt(z.dist_atr, 1)} ATR)
+                        </td>
+                        <td>
+                          {z.strength ?? "—"} · {z.score.toFixed(2)}
+                        </td>
+                        <td title={z.confirmation?.events.join(", ") ?? ""}>
+                          {z.confirmation?.state ?? "—"}
+                          {z.confirmation?.events.length
+                            ? ` · ${z.confirmation.events.join(", ")}`
+                            : ""}
+                        </td>
+                        <td title={z.confirmation?.last_touch?.why ?? ""}>
+                          {z.confirmation?.last_touch
+                            ? `${z.confirmation.last_touch.date.slice(5)} ${z.confirmation.last_touch.winner.toLowerCase()}${z.confirmation.last_touch.flow ? "" : " (price)"}`
+                            : "—"}
+                        </td>
+                        <td className="src">
+                          {z.sources.slice(0, 4).join(" + ")}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

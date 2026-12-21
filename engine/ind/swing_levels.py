@@ -1,6 +1,6 @@
 """Swing support & resistance for the watchlist stocks (owner 2026-12-21 13:55): the S/R engine's own method — the
 same vote families, family weights, saturation caps, source classification, pivot formula and clustering
-(engine/ind/sr_zones.py, engine/ind/anchors.py), untouched — fed with swing inputs, and the top 5 a side.
+(engine/ind/sr_zones.py, engine/ind/anchors.py), untouched — fed with swing inputs, and the top 3 a side.
 
 What changes for swing trading, and why (the engine's core logic does not):
 
@@ -27,7 +27,8 @@ What changes for swing trading, and why (the engine's core logic does not):
   the last 20 sessions (``swing_ob_daily``), failed breaks on daily candles (pierced, closed back), exhaustion (a
   heavy-volume narrow day at the zone) and the order-flow winner of the last daily touch (candle_winner on the day's
   summed delta). Two daily closes through a zone mark it BROKEN, as in the engine.
-* **Top 5 a side** instead of 3; Strong / Medium / Weak at the engine's thresholds.
+* **Top 3 a side by score** — the most important levels, as the intraday engine draws (owner 2026-12-21 20:57; was 5);
+  Strong / Medium / Weak at the engine's thresholds.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from engine.ind.sr_zones import CAP, FAMILY_WEIGHTS, MEDIUM, POC_FACTOR, STRONG,
 from engine.ind.sr_zones import classify as engine_classify
 from engine.opt.option_levels import OptionLevels
 
-PER_SIDE = 5
+PER_SIDE = 3  # the intraday engine draws its top 3 a side by score (sr_zones.PER_SIDE; owner 2026-12-21 20:57)
 ATR_N = 14
 SWING_ATR_MULT = 1.5
 CLUSTER_ATR = 0.25

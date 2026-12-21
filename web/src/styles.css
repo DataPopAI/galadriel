@@ -3336,3 +3336,60 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
   border-color: #3b82f6;
   color: #fff;
 }
+.swing-chart .eod-chart-wrap {
+  flex: 1 1 0;
+}
+.swing-chart .chart-legend.sc-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.swing-chart .tf-btns {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.swing-chart .tf-btns .sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 4px;
+}
+.swing-chart .tf-btns button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.swing-chart .tf-btns button.on {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+.sc-axlbl rect {
+  opacity: 0.85;
+}
+.sc-axlbl.res rect {
+  fill: #b91c1c;
+}
+.sc-axlbl.sup rect {
+  fill: #15803d;
+}
+.sc-axlbl text,
+.sc-cross text.lbl {
+  fill: #fff;
+  font-size: 11px;
+}
+.sc-cross line {
+  stroke: rgba(255, 255, 255, 0.3);
+  stroke-dasharray: 3 3;
+}
+.sc-cross rect.lbl {
+  fill: #475569;
+}
