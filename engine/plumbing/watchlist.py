@@ -4,8 +4,9 @@ depth connections they share with the Nifty future, and the stock option-chain p
 * **Instruments** are read from the Fyers symbol master, never built: each stock's near-month future (TBT depth and
   data socket) and its cash line ``NSE:<SYM>-EQ`` (data socket; the option chain's underlying). A name the master
   does not have is skipped and logged — one missing stock never stops the recorder.
-* **TBT**: Prime allows 15 symbols on 3 connections × 5. The Nifty future keeps connection 1 with the first 4 stocks;
-  the other 10 fill connections 2 and 3. Every frame goes to the recording's ``tbt`` stream; each desk keeps only its
+* **TBT**: Prime allows 15 symbols on 3 connections × 5: the watchlist futures first, the Nifty future only while a
+  slot is free (15 stocks: none — the Nifty intraday system is stopped). Every frame goes to the recording's
+  ``tbt`` stream; each desk keeps only its
   own ticker (engine/ob/desk.py), so the Nifty replay and archive are unchanged.
 * **Option chains**: one stock per ``WATCHLIST_CHAIN_SEC / n`` seconds, round robin, through the shared API budget
   (CHAIN priority), recorded to ``chain_sw`` with the stock's name.
@@ -60,9 +61,11 @@ def resolve(master: SymbolMaster, names: Sequence[str], today: dt.date) -> list[
 
 
 def tbt_groups(nifty_fut: str, items: Sequence[WatchItem]) -> list[list[str]]:
-    """The TBT symbols per connection: the Nifty future first, then the stocks, 5 a connection, at most 3."""
-    syms = [nifty_fut, *(i.fut for i in items)]
+    """The TBT symbols per connection, 5 a connection, at most 3: the watchlist futures first (owner 2026-12-21
+    14:34: 15 stocks fill Prime's 15 slots), the Nifty future only while a slot is free."""
     cap = TBT_PER_CONN * TBT_CONNS
+    stocks = [i.fut for i in items]
+    syms = [*stocks, nifty_fut] if len(stocks) < cap else stocks
     if len(syms) > cap:
         log.error("TBT: %d symbols, Prime allows %d — dropped %s", len(syms), cap, syms[cap:])
         syms = syms[:cap]

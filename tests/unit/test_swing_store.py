@@ -30,7 +30,10 @@ def test_tbt_groups_fit_prime_3x5() -> None:
     items = [SimpleNamespace(fut=f"F{k}") for k in range(14)]
     g = tbt_groups("NIFTY", items)  # type: ignore[arg-type]
     assert [len(x) for x in g] == [5, 5, 5]
-    assert g[0][0] == "NIFTY"
+    assert g[-1][-1] == "NIFTY"  # a free slot: the Nifty future
+    g15 = tbt_groups("NIFTY", [SimpleNamespace(fut=f"F{k}") for k in range(15)])  # type: ignore[arg-type]
+    assert all("NIFTY" not in x for x in g15)  # 15 stocks fill Prime's 15 slots
+    assert sum(len(x) for x in g15) == 15
     g2 = tbt_groups("NIFTY", [SimpleNamespace(fut=f"F{k}") for k in range(20)])  # type: ignore[arg-type]
     assert sum(len(x) for x in g2) == 15
 

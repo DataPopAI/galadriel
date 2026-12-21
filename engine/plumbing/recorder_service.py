@@ -243,7 +243,7 @@ class RecorderService:
             if exch_ns:
                 self.clock_sync.observe(exch_ns, local_ns)
 
-        # Prime: 15 TBT symbols on 3 connections × 5 — the Nifty future and the first 4 stocks on connection 1
+        # Prime: 15 TBT symbols on 3 connections × 5 — the watchlist futures, the Nifty future only in a free slot
         groups = tbt_groups(fut.ticker, watch)
         tbt = TbtFeed(rec.socket_token, groups[0], on_tbt, event("tbt"))
         self.tbt_watch = tbt_watch = [
