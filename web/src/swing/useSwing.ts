@@ -1,0 +1,183 @@
+import { useEffect, useState } from "react";
+
+/** The swing-trading view (owner 2026-12-21 13:55): watchlist, stock chart, option chain and order-book picture,
+ *  served by gateway/app.py /api/swing/* (engine/plumbing/swing_view.py). */
+
+export type SwingTf = "30m" | "1h" | "4h" | "1d" | "1w";
+export const SWING_TFS: readonly { tf: SwingTf; label: string }[] = [
+  { tf: "30m", label: "30m" },
+  { tf: "1h", label: "1H" },
+  { tf: "4h", label: "4H" },
+  { tf: "1d", label: "1D" },
+  { tf: "1w", label: "1W" },
+];
+
+export interface WatchStock {
+  readonly name: string;
+  readonly liquidity: "HIGH" | "MEDIUM" | "LOW" | null;
+  readonly liquidity_why: string | null;
+  readonly liquidity_date: string | null;
+  readonly last: number | null;
+  readonly change_pct: number | null;
+}
+
+export interface SwingBar {
+  readonly t: string;
+  readonly o: number;
+  readonly h: number;
+  readonly l: number;
+  readonly c: number;
+  readonly v: number | null;
+}
+
+export interface SwingLevel {
+  readonly id: string;
+  readonly price: number;
+  readonly low: number;
+  readonly high: number;
+  readonly role: "SUPPORT" | "RESISTANCE";
+  readonly rank: number;
+  readonly score: number;
+  readonly label: string;
+  readonly sources: readonly string[];
+}
+
+export interface SwingChartBody {
+  readonly underlying: string;
+  readonly tf: SwingTf;
+  readonly bars: readonly SwingBar[];
+  readonly live_minutes: number;
+  readonly levels?: readonly SwingLevel[];
+  readonly levels_note?: string | null;
+}
+
+export interface ChainStrike {
+  readonly strike: number;
+  readonly ce_oi?: number;
+  readonly ce_oich?: number;
+  readonly ce_ltp?: number;
+  readonly ce_vol?: number;
+  readonly ce_iv?: number;
+  readonly ce_delta?: number;
+  readonly pe_oi?: number;
+  readonly pe_oich?: number;
+  readonly pe_ltp?: number;
+  readonly pe_vol?: number;
+  readonly pe_iv?: number;
+  readonly pe_delta?: number;
+}
+
+export interface SwingOptionsBody {
+  readonly underlying: string;
+  readonly source: "LIVE" | "STORED" | null;
+  readonly ts?: string | null;
+  readonly expiry?: string | null;
+  readonly spot?: number | null;
+  readonly summary: {
+    readonly pcr: number | null;
+    readonly call_walls: readonly number[];
+    readonly put_walls: readonly number[];
+    readonly max_pain: number | null;
+    readonly atm_iv: number | null;
+    readonly atm?: number;
+    readonly ce_oi: number;
+    readonly pe_oi: number;
+  } | null;
+  readonly strikes: readonly ChainStrike[];
+}
+
+export interface ImbStat {
+  readonly mean: number;
+  readonly median: number;
+  readonly buy_share: number;
+  readonly sell_share: number;
+  readonly n: number;
+}
+
+export interface ObRowSummary {
+  readonly price: number;
+  readonly big: number;
+  readonly iceberg: number;
+  readonly cancelled: number;
+  readonly pulled: number;
+  readonly executed: number;
+  readonly absorbed: number;
+  readonly resting_max: number;
+}
+
+export interface SwingObBody {
+  readonly underlying: string;
+  readonly session_date: string | null;
+  readonly symbol?: string;
+  readonly summary?: {
+    readonly imbalance: Readonly<Record<string, ImbStat | null>>;
+    readonly ofi_depth3: { readonly sum: number; readonly mean: number } | null;
+    readonly spread_ticks_median: number | null;
+    readonly depth5_value_median: number | null;
+    readonly absorption: readonly Record<string, unknown>[];
+    readonly signals: readonly Record<string, unknown>[];
+    readonly trap_zones: readonly Record<string, unknown>[];
+    readonly clusters: readonly Record<string, unknown>[];
+    readonly rows: readonly ObRowSummary[];
+    readonly samples: number;
+  };
+  readonly quality?: Readonly<Record<string, unknown>>;
+  readonly flow?: {
+    readonly volume: number;
+    readonly buy: number;
+    readonly sell: number;
+    readonly uncl: number;
+    readonly delta: number;
+  } | null;
+}
+
+/** Fetch ``url`` now and every ``everyMs`` (null url: nothing). */
+export function useSwingPoll<T>(
+  url: string | null,
+  everyMs = 60_000,
+): [T | null, string | null] {
+  const [data, setData] = useState<T | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!url) return;
+    let alive = true;
+    const load = async (): Promise<void> => {
+      try {
+        const r = await fetch(url, { credentials: "same-origin" });
+        if (!r.ok) throw new Error(`${String(r.status)} ${r.statusText}`);
+        const j = (await r.json()) as T;
+        if (alive) {
+          setData(j);
+          setErr(null);
+        }
+      } catch (e) {
+        if (alive) setErr(String(e));
+      }
+    };
+    setData(null);
+    void load();
+    const id = window.setInterval(() => void load(), everyMs);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [url, everyMs]);
+  return [data, err];
+}
+
+export const fmt = (v: number | null | undefined, d = 2): string =>
+  v === null || v === undefined || !Number.isFinite(v)
+    ? "—"
+    : v.toLocaleString("en-IN", {
+        minimumFractionDigits: d,
+        maximumFractionDigits: d,
+      });
+
+export const big = (v: number | null | undefined): string => {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  const a = Math.abs(v);
+  if (a >= 1e7) return `${(v / 1e7).toFixed(2)} Cr`;
+  if (a >= 1e5) return `${(v / 1e5).toFixed(2)} L`;
+  if (a >= 1e3) return `${(v / 1e3).toFixed(1)} K`;
+  return v.toFixed(0);
+};

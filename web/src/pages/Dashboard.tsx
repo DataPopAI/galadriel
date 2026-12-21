@@ -9,6 +9,20 @@ import type { Eod } from "../eod/useEod";
 import { EodBanner } from "./EodPages";
 import { BattleFavourableCard, BattleLevelsCard } from "../components/Battle";
 import { FavourableCard, LevelsCard } from "../components/LevelTouch";
+import { Watchlist } from "../swing/Watchlist";
+import { SwingChart } from "../swing/SwingChart";
+import { SwingOptions } from "../swing/SwingOptions";
+import { SwingOrderbook } from "../swing/SwingOrderbook";
+
+const SEL_KEY = "galadriel.swing.selected";
+
+function loadSel(): string {
+  try {
+    return window.localStorage.getItem(SEL_KEY) ?? "NIFTY";
+  } catch {
+    return "NIFTY";
+  }
+}
 
 /**
  * UI_SPEC §1: legend + stats strip, footprint chart, position card, ladder strip, terminal and the agent
@@ -17,43 +31,6 @@ import { FavourableCard, LevelsCard } from "../components/LevelTouch";
  */
 
 /** CVD_QUALITY_LOW greys the CVD cells; POC/VAH/VAL are hollow while the profile is still developing (UI_SPEC §1.0). */
-
-/** One thin dashed line from the chart's current-price tag to the ladder's last-price row (Orderbook §10). */
-function LinkLine({ dep }: { dep: unknown }): React.JSX.Element | null {
-  const ref = useRef<SVGSVGElement>(null);
-  const [seg, setSeg] = useState<[number, number, number, number] | null>(null);
-  useEffect(() => {
-    const measure = (): void => {
-      const svg = ref.current;
-      const box = svg?.parentElement;
-      const a = box?.querySelector('[data-link="chart-price"]');
-      const b = box?.querySelector('[data-link="ladder-price"]');
-      if (!box || !a || !b) {
-        setSeg(null);
-        return;
-      }
-      const o = box.getBoundingClientRect();
-      const ra = a.getBoundingClientRect();
-      const rb = b.getBoundingClientRect();
-      setSeg([
-        ra.right - o.left,
-        ra.top + ra.height / 2 - o.top,
-        rb.left - o.left,
-        rb.top + rb.height / 2 - o.top,
-      ]);
-    };
-    const id = window.setInterval(measure, 1000);
-    measure();
-    return () => {
-      window.clearInterval(id);
-    };
-  }, [dep]);
-  return (
-    <svg ref={ref} className="link-line">
-      {seg ? <line x1={seg[0]} y1={seg[1]} x2={seg[2]} y2={seg[3]} /> : null}
-    </svg>
-  );
-}
 
 /** A desk's own input check failed in market hours (owner 2026-12-04). */
 function DeskFail({
@@ -84,6 +61,18 @@ export function Dashboard({
 }): React.JSX.Element {
   const eng = frame?.engine ?? null;
   const agents = useAgents();
+  // owner 2026-12-21 13:55: a swing-trading watchlist; the selected stock drives the chart, options and order book
+  // ("NIFTY" keeps the intraday Nifty view)
+  const [sel, setSel] = useState<string>(loadSel);
+  const pick = (n: string): void => {
+    setSel(n);
+    try {
+      window.localStorage.setItem(SEL_KEY, n);
+    } catch {
+      /* a private window: the choice lasts this page only */
+    }
+  };
+  const nifty = sel === "NIFTY";
   const lines = eng?.terminal ?? eod?.terminal ?? [];
   // the terminal has a fixed height (owner 2026-12-12 10:18) and scrolls inside: it follows the newest line
   // unless the owner has scrolled up to read
@@ -102,7 +91,7 @@ export function Dashboard({
       {/* owner 2026-12-19 23:13: the legend, session card, agent network, trading-system panel and S/R
           commentary were removed; the dashboard keeps the S/R touch and favourable-options cards, the chart,
           the options chain, the open position, the order book and the terminal */}
-      <div className="lt-cards">
+      <div className="lt-cards" hidden={!nifty}>
         {eod?.battle ? (
           <>
             <BattleLevelsCard b={eod.battle} tc={eod.touches} />
@@ -115,10 +104,11 @@ export function Dashboard({
           </>
         )}
       </div>
-      <div className="main-grid">
-        <LinkLine dep={eod?.live?.ts} />
+      <div className="main-grid swing">
         <div className="chart card">
-          {eng ? (
+          {!nifty ? (
+            <SwingChart key={sel} name={sel} />
+          ) : eng ? (
             <div className="placeholder">
               Footprint chart — renders from the engine snapshot
             </div>
@@ -133,27 +123,35 @@ export function Dashboard({
           )}
         </div>
         <div className="card opt-card">
-          {eod?.session ? (
+          {!nifty ? (
+            <SwingOptions key={`so-${sel}`} name={sel} />
+          ) : eod?.session ? (
             <OptionsPanel
               key={`opt-${eod.session.date}`}
               date={eod.session.date}
             />
           ) : null}
         </div>
-        <div className="right-col">
-          {/* the open paper position (S/R battle signals, owner 2026-12-19 23:13): the supervisor's plan */}
-          <PositionCard ag={agents.ag} />
-          <div className="card ladder">
-            <DeskFail frame={frame} desk="orderbook" />
-            {eod?.orderbook ? (
-              <OrderbookLadder eod={eod} />
-            ) : (
-              <div className="eod-side">
-                {/* the session's numbers are on the session card below; here only the archived ladder */}
-                <EodLadder eod={eod} />
-              </div>
-            )}
-          </div>
+        <div className="card wl-card">
+          <Watchlist selected={sel} onSelect={pick} />
+          {nifty ? <PositionCard ag={agents.ag} /> : null}
+        </div>
+        {/* owner 2026-12-21 13:55: the order book moved below the chart and options */}
+        <div className="card ladder ob-row">
+          {!nifty ? (
+            <SwingOrderbook key={`sob-${sel}`} name={sel} />
+          ) : (
+            <>
+              <DeskFail frame={frame} desk="orderbook" />
+              {eod?.orderbook ? (
+                <OrderbookLadder eod={eod} />
+              ) : (
+                <div className="eod-side">
+                  <EodLadder eod={eod} />
+                </div>
+              )}
+            </>
+          )}
         </div>
         <div className="bottom-left">
           <div className="terminal card" ref={termRef}>

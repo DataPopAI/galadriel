@@ -684,6 +684,89 @@ def api_option_candles(request: Request, symbol: str = Query(...), date: str = Q
                         headers={"Cache-Control": "no-store"})  # fmt: skip
 
 
+def _swing_name(u: str) -> str | None:
+    """A watchlist stock's name, or None (only configured names are served)."""
+    from shared.config import startup  # noqa: PLC0415
+
+    n = u.strip().upper()
+    return n if n in {str(x).upper() for x in startup().system.WATCHLIST} else None
+
+
+def _swing_fetch(now: dt.datetime) -> Any:
+    from engine.plumbing.candle_poller import day_candles  # noqa: PLC0415
+    from engine.plumbing.paths import sdk_log_dir  # noqa: PLC0415
+
+    rec = TokenStore(token_path(), os.environ.get("DASHBOARD_LOGIN_SECRET", "x" * 32)).load()
+    if rec is None or now >= rec.expires_at:
+        return None
+
+    def fetch(sym: str, d: dt.date) -> Any:
+        return day_candles(rec.app_id, rec.access_token, sym, d, str(sdk_log_dir()))
+
+    return fetch
+
+
+def _jr(obj: Any) -> Response:
+    return JSONResponse(json.loads(json.dumps(obj, default=str)), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/swing/watchlist")
+def api_swing_watchlist(request: Request) -> Response:
+    """The swing watchlist (owner 2026-12-21 13:55): each stock's liquidity grade and last daily close."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.swing_view import watchlist  # noqa: PLC0415
+    from shared.config import startup  # noqa: PLC0415
+
+    names = [str(x).upper() for x in startup().system.WATCHLIST]
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        return _jr({"stocks": watchlist(conn, names)})
+
+
+@app.get("/api/swing/chart")
+def api_swing_chart(request: Request, u: str = Query(...), tf: str = Query(default="1d")) -> Response:
+    """One stock's chart: 30m, 1h, 4h (from 1-minute candles, aligned on 09:15), 1d or 1w; today's minutes live."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.swing_view import TFS, chart  # noqa: PLC0415
+
+    name = _swing_name(u)
+    if name is None or tf not in TFS:
+        return JSONResponse({"error": "unknown stock or timeframe"}, status_code=400)
+    now = dt.datetime.now(IST)
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        return _jr(chart(conn, name, tf, f"NSE:{name}-EQ", fetch=_swing_fetch(now), now=now))
+
+
+@app.get("/api/swing/options")
+def api_swing_options(request: Request, u: str = Query(...)) -> Response:
+    """One stock's option chain: the recorder's latest poll when fresh, else the latest stored snapshot."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import options  # noqa: PLC0415
+
+    name = _swing_name(u)
+    if name is None:
+        return JSONResponse({"error": "unknown stock"}, status_code=400)
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        return _jr(options(conn, state_dir(), name))
+
+
+@app.get("/api/swing/orderbook")
+def api_swing_orderbook(request: Request, u: str = Query(...)) -> Response:
+    """One stock's latest session order-book picture and order flow (tools/swing_archive.py)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.swing_view import orderbook  # noqa: PLC0415
+
+    name = _swing_name(u)
+    if name is None:
+        return JSONResponse({"error": "unknown stock"}, status_code=400)
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        return _jr(orderbook(conn, name))
+
+
 @app.get("/api/agents")
 def api_agents(request: Request) -> Response:
     """The AI agent layer's view (``agents.runner``): five desk briefs, the Execution decision, the risk

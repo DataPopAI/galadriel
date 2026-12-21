@@ -2928,3 +2928,354 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
 .eod-chart .sr.gflip rect { fill: #f59e0b; }
 .eod-chart .sr.gflip line { stroke: #f59e0b; }
 .eod-chart .sr.crossed line { stroke-dasharray: 2 4; opacity: 0.7; }
+
+/* --- swing-trading watchlist (owner 2026-12-21 13:55) ------------------------------------------------------- */
+.main-grid.swing {
+  grid-template-rows: 640px 640px 460px 300px auto;
+}
+.main-grid.swing .wl-card {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.main-grid.swing .ob-row {
+  grid-row: 3;
+  grid-column: 1 / -1;
+  min-height: 0;
+  overflow: auto;
+}
+.main-grid.swing .bottom-left {
+  grid-row: 4;
+}
+.watchlist {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 2px;
+}
+.wl-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  padding: 2px 6px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.wl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.wl-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.wl-row.sel {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.12);
+}
+.wl-row.nifty {
+  margin-bottom: 4px;
+}
+.wl-name {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.wl-err {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.liq-meter {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 11px;
+}
+.liq-meter i {
+  display: inline-block;
+  width: 5px;
+  background: #374151;
+  border-radius: 1px;
+}
+.liq-meter i:nth-child(1) {
+  height: 6px;
+}
+.liq-meter i:nth-child(2) {
+  height: 10px;
+}
+.liq-meter i:nth-child(3) {
+  height: 14px;
+}
+.liq-meter b {
+  margin-left: 5px;
+  font-weight: 500;
+  min-width: 46px;
+}
+.liq-meter.l3 i {
+  background: #22c55e;
+}
+.liq-meter.l2 i:nth-child(-n + 2) {
+  background: #eab308;
+}
+.liq-meter.l1 i:nth-child(1) {
+  background: #ef4444;
+}
+.liq-meter.l3 b {
+  color: #22c55e;
+}
+.liq-meter.l2 b {
+  color: #eab308;
+}
+.liq-meter.l1 b {
+  color: #ef4444;
+}
+.swing-chart {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.sc-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.sc-bar button {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.sc-bar button.on {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+.sc-ohlc {
+  font-size: 12px;
+  margin-left: 8px;
+}
+.sc-ohlc .up,
+.swing-ob .up,
+.swing-opt .up {
+  color: #22c55e;
+}
+.sc-ohlc .down,
+.swing-ob .down,
+.swing-opt .down {
+  color: #ef4444;
+}
+.sc-plot {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  cursor: crosshair;
+  user-select: none;
+}
+.sc-plot svg {
+  position: absolute;
+  inset: 0;
+}
+.sc-msg {
+  position: absolute;
+  top: 40%;
+  left: 0;
+  right: 64px;
+  text-align: center;
+  color: var(--muted);
+}
+.sc-grid line {
+  stroke: rgba(255, 255, 255, 0.06);
+}
+.sc-grid text,
+.sc-time {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.sc-cdl line {
+  stroke-width: 1;
+}
+.sc-cdl.up line,
+.sc-cdl.up rect {
+  stroke: #22c55e;
+  fill: #22c55e;
+}
+.sc-cdl.down line,
+.sc-cdl.down rect {
+  stroke: #ef4444;
+  fill: #ef4444;
+}
+.sc-cdl rect.vol {
+  opacity: 0.25;
+  stroke: none;
+}
+.sc-last line {
+  stroke: #60a5fa;
+  stroke-dasharray: 3 3;
+}
+.sc-last rect {
+  fill: #2563eb;
+}
+.sc-last text {
+  fill: #fff;
+  font-size: 11px;
+}
+.sc-cross {
+  stroke: rgba(255, 255, 255, 0.25);
+}
+.sc-lvl rect {
+  opacity: 0.12;
+}
+.sc-lvl.sup rect,
+.sc-lvl.sup line {
+  fill: #22c55e;
+  stroke: #22c55e;
+}
+.sc-lvl.res rect,
+.sc-lvl.res line {
+  fill: #ef4444;
+  stroke: #ef4444;
+}
+.sc-lvl text {
+  font-size: 11px;
+  fill: #e5e7eb;
+}
+.sc-note {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.swing-opt {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.so-head,
+.sob-head {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.so-msg,
+.sob-msg {
+  padding: 12px;
+  color: var(--muted);
+}
+.so-table {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+.so-table table,
+.sob-card table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.so-table th,
+.so-table td {
+  padding: 3px 6px;
+  text-align: right;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+}
+.so-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 500;
+}
+.so-table td.k,
+.so-table th.k {
+  text-align: center;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.03);
+}
+.so-table tr.atm td {
+  background: rgba(59, 130, 246, 0.14);
+}
+.so-table td.oi {
+  position: relative;
+}
+.so-table td.oi i {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  opacity: 0.25;
+}
+.so-table td.oi.ce i {
+  right: 0;
+  background: #ef4444;
+}
+.so-table td.oi.pe i {
+  left: 0;
+  background: #22c55e;
+}
+.so-table td.oi span {
+  position: relative;
+}
+.so-table span.wall {
+  font-weight: 700;
+  text-decoration: underline;
+}
+.swing-ob {
+  padding-bottom: 8px;
+}
+.sob-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px;
+  font-size: 12px;
+}
+.sob-card,
+.sob-list {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+.sob-card.wide {
+  grid-column: span 2;
+}
+.sob-card h4,
+.sob-list h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+.sob-card td,
+.sob-card th {
+  padding: 2px 4px;
+  text-align: right;
+}
+.sob-item {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

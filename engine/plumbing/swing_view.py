@@ -1,0 +1,187 @@
+"""What the dashboard's swing view shows (owner 2026-12-21 13:55): the watchlist with its liquidity meter, a stock's
+chart at 30 minutes, 1 hour, 4 hours, 1 day or 1 week, its option chain and its order-book picture.
+
+Bars are built from the stored candles (``swing_candles``; migrations/0031_swing.sql): 30-minute, 1-hour and 4-hour
+bars from the 1-minute candles, aligned on the session open (09:15 — so 4-hour bars are 09:15–13:15 and 13:15–15:30,
+as on NSE charts); daily bars as stored; weekly bars from the daily ones, Monday to Friday. Today's minutes, before
+the post-session store has them, come from the history API (cached a minute). Read-only: nothing here writes."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from engine.plumbing.clock import IST
+
+TF_MIN = {"30m": 30, "1h": 60, "4h": 240}
+TFS = ("30m", "1h", "4h", "1d", "1w")
+LOOKBACK_DAYS = {"30m": 30, "1h": 60, "4h": 90, "1d": 400, "1w": 1500}
+OPEN_MIN = 9 * 60 + 15
+LIVE_TTL_SEC = 60.0
+_cache: dict[str, tuple[float, list[tuple[dt.datetime, float, float, float, float, float]]]] = {}
+
+Bar = tuple[dt.datetime, float, float, float, float, float]  # start, o, h, l, c, v
+
+
+def aggregate(rows: Iterable[Bar], tf: str) -> list[dict[str, Any]]:
+    """1-minute rows (oldest first) → ``tf`` bars aligned on 09:15 (intraday) / daily rows → weekly bars."""
+    out: list[dict[str, Any]] = []
+    key_prev = None
+    for ts, o, h, lo, c, v in rows:
+        t = ts.astimezone(IST)
+        if tf == "1w":
+            monday = t.date() - dt.timedelta(days=t.weekday())
+            key: Any = monday
+            start = dt.datetime.combine(monday, dt.time(0, 0), IST)
+        elif tf == "1d":
+            key, start = t.date(), dt.datetime.combine(t.date(), dt.time(0, 0), IST)
+        else:
+            m = TF_MIN[tf]
+            k = (t.hour * 60 + t.minute - OPEN_MIN) // m
+            key = (t.date(), k)
+            start = dt.datetime.combine(t.date(), dt.time(0, 0), IST) + dt.timedelta(minutes=OPEN_MIN + k * m)
+        if out and key == key_prev:
+            b = out[-1]
+            b["h"], b["l"], b["c"] = max(b["h"], h), min(b["l"], lo), c
+            b["v"] = (b["v"] or 0) + (v or 0)
+        else:
+            out.append({"t": start.isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v})
+            key_prev = key
+    return out
+
+
+def stored(conn: Any, name: str, kind: str, tf: str, since: dt.datetime) -> list[Bar]:
+    base = "1d" if tf in ("1d", "1w") else "1m"
+    rows = conn.execute(
+        "SELECT ts, open, high, low, close, volume FROM galadriel.swing_candles WHERE underlying = %s AND kind = %s "
+        "AND tf = %s AND ts >= %s ORDER BY ts",
+        (name, kind, base, since),
+    ).fetchall()
+    return [(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)) for r in rows]
+
+
+def today_minutes(symbol: str, fetch: Callable[[str, dt.date], Any] | None, now: dt.datetime) -> list[Bar]:
+    """Today's 1-minute candles from the history API, cached LIVE_TTL_SEC (none without a token)."""
+    if fetch is None:
+        return []
+    hit = _cache.get(symbol)
+    if hit is not None and time.time() - hit[0] < LIVE_TTL_SEC:
+        return hit[1]
+    try:
+        resp = fetch(symbol, now.date())
+    except Exception:  # the chart still draws the stored bars
+        return hit[1] if hit else []
+    out: list[Bar] = []
+    for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
+        try:
+            out.append((dt.datetime.fromtimestamp(int(c[0]), tz=IST), float(c[1]), float(c[2]), float(c[3]),
+                        float(c[4]), float(c[5] or 0)))  # fmt: skip
+        except (TypeError, ValueError, IndexError):
+            continue
+    _cache[symbol] = (time.time(), out)
+    return out
+
+
+def chart(
+    conn: Any, name: str, tf: str, symbol: str | None, *, kind: str = "EQ",
+    fetch: Callable[[str, dt.date], Any] | None = None, now: dt.datetime | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    now = now or dt.datetime.now(IST)
+    since = now - dt.timedelta(days=LOOKBACK_DAYS[tf])
+    rows = stored(conn, name, kind, tf, since)
+    live = today_minutes(symbol, fetch, now) if symbol and now.weekday() < 5 else []
+    if live:
+        if tf in TF_MIN:
+            last = rows[-1][0] if rows else None
+            rows += [b for b in live if last is None or b[0] > last]
+        else:  # today's daily bar from its minutes, replacing a stored one for today
+            d0 = live[0][0].date()
+            day_bar = (dt.datetime.combine(d0, dt.time(0, 0), IST), live[0][1], max(b[2] for b in live),
+                       min(b[3] for b in live), live[-1][4], sum(b[5] for b in live))  # fmt: skip
+            rows = [r for r in rows if r[0].astimezone(IST).date() != d0] + [day_bar]
+    return {"underlying": name, "tf": tf, "kind": kind, "bars": aggregate(rows, tf), "live_minutes": len(live)}
+
+
+def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
+    """Each stock's latest liquidity grade and its last two daily closes."""
+    out = []
+    for n in names:
+        liq = conn.execute(
+            "SELECT grade, metrics, session_date FROM galadriel.swing_liquidity WHERE underlying = %s "
+            "ORDER BY session_date DESC LIMIT 1",
+            (n,),
+        ).fetchone()
+        px = conn.execute(
+            "SELECT close FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'EQ' AND tf = '1d' "
+            "ORDER BY ts DESC LIMIT 2",
+            (n,),
+        ).fetchall()
+        last = float(px[0][0]) if px else None
+        prev = float(px[1][0]) if len(px) > 1 else None
+        out.append({
+            "name": n,
+            "liquidity": None if liq is None else liq[0],
+            "liquidity_why": None if liq is None else (liq[1] or {}).get("why"),
+            "liquidity_date": None if liq is None else liq[2].isoformat(),
+            "last": last,
+            "change_pct": None if last is None or not prev else round((last / prev - 1) * 100, 2),
+        })  # fmt: skip
+    return out
+
+
+def live_chain(state: Path, name: str, max_age_sec: float = 900.0) -> dict[str, Any] | None:
+    """The recorder's latest poll of the stock's chain (``<state>/swing/chain_<NAME>.json``), if fresh."""
+    p = state / "swing" / f"chain_{name}.json"
+    try:
+        if time.time() - p.stat().st_mtime > max_age_sec:
+            return None
+        obj = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def options(conn: Any, state: Path, name: str) -> dict[str, Any]:
+    from engine.plumbing.swing_store import chain_snapshot  # noqa: PLC0415
+
+    live = live_chain(state, name)
+    if live is not None and isinstance(live.get("resp"), Mapping):
+        exp, spot, summary, strikes = chain_snapshot(live["resp"])
+        ts = dt.datetime.fromtimestamp(int(live.get("ns", 0)) / 1e9, tz=IST).isoformat() if live.get("ns") else None
+        return {"underlying": name, "source": "LIVE", "ts": ts, "expiry": exp, "spot": spot, "summary": summary,
+                "strikes": strikes}  # fmt: skip
+    r = conn.execute(
+        "SELECT ts, expiry, spot, summary, strikes FROM galadriel.swing_chain WHERE underlying = %s "
+        "ORDER BY ts DESC LIMIT 1",
+        (name,),
+    ).fetchone()
+    if r is None:
+        return {"underlying": name, "source": None, "strikes": [], "summary": None}
+    return {"underlying": name, "source": "STORED", "ts": r[0].isoformat(), "expiry": r[1], "spot": r[2],
+            "summary": r[3], "strikes": r[4]}  # fmt: skip
+
+
+def orderbook(conn: Any, name: str) -> dict[str, Any]:
+    """The latest session's order-book picture and its order flow (delta, CVD, volume shares)."""
+    r = conn.execute(
+        "SELECT session_date, symbol, summary, quality FROM galadriel.swing_ob_daily WHERE underlying = %s "
+        "ORDER BY session_date DESC LIMIT 1",
+        (name,),
+    ).fetchone()
+    if r is None:
+        return {"underlying": name, "session_date": None}
+    f = conn.execute(
+        "SELECT sum(volume), sum(buy_vol), sum(sell_vol), sum(uncl_vol), sum(delta) FROM galadriel.swing_flow_1m "
+        "WHERE underlying = %s AND session_date = %s",
+        (name, r[0]),
+    ).fetchone()
+    flow = None
+    if f and f[0]:
+        flow = {"volume": int(f[0]), "buy": int(f[1] or 0), "sell": int(f[2] or 0), "uncl": int(f[3] or 0),
+                "delta": int(f[4] or 0)}  # fmt: skip
+    return {"underlying": name, "session_date": r[0].isoformat(), "symbol": r[1], "summary": r[2], "quality": r[3],
+            "flow": flow}  # fmt: skip

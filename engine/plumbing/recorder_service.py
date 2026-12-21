@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -453,7 +454,7 @@ class RecorderService:
 
         self.stock_chains = p = StockChainPoller(
             watch, fetch, lambda: self.budget.try_acquire(Category.DATA, Priority.CHAIN, time.monotonic()),
-            lambda ns, obj: recorder.json("chain_sw", ns, 0, obj),
+            lambda ns, obj: _record_stock_chain(recorder, ns, obj),
             float(getattr(self.cfg.system, "WATCHLIST_CHAIN_SEC", 60)), lambda: a <= ist_now().time() < b,
         )  # fmt: skip
         p.start()
@@ -511,6 +512,20 @@ class RecorderService:
         th = threading.Thread(target=loop, name="chain-poller", daemon=True)
         th.start()
         return th
+
+
+def _record_stock_chain(recorder: Recorder, ns: int, obj: Mapping[str, Any]) -> None:
+    """Record the poll, and keep the latest per stock for the dashboard (``<state>/swing/chain_<NAME>.json``)."""
+    recorder.json("chain_sw", ns, 0, obj)
+    try:
+        d = state_dir() / "swing"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"chain_{obj.get('underlying')}.json"
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ns": ns, **obj}, default=str))
+        tmp.replace(p)
+    except OSError:
+        log.debug("latest stock chain not written", exc_info=True)
 
 
 def heal_feeds(feeds: list[TbtFeed], now_m: float, silent_max: float, what: str) -> None:
