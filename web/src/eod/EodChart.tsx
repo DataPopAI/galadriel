@@ -879,11 +879,19 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const s1 = eod.vwap_curve?.sigma ?? [];
     return bars.map((b) => (b.last1m >= 0 ? (s1[b.last1m] ?? null) : null));
   }, [bars, eod.vwap_curve]);
-  const keyLv = showSr
-    ? eod.sr_zones && eod.sr_zones.length > 0
-      ? eod.sr_zones
-      : (eod.key_levels ?? [])
-    : [];
+  // owner 2026-12-21 12:04: options-based S/R lines are drawn at their Nifty spot strike (25600 at 25600), not at
+  // strike + basis; the engine still trades the futures price, shown in the label. Display only.
+  const keyLv = (
+    showSr
+      ? eod.sr_zones && eod.sr_zones.length > 0
+        ? eod.sr_zones
+        : (eod.key_levels ?? [])
+      : []
+  ).map((z) => {
+    if (z.strike === undefined) return z;
+    const b = z.basis ?? z.price - z.strike;
+    return { ...z, price: z.strike, low: z.low - b, high: z.high - b };
+  });
   // the bar a trade's entry / exit falls in, by its IST minute (archived bars may carry another offset than
   // the trade times, so ISO strings are never compared)
   const barPos = useMemo(
@@ -1308,7 +1316,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                   "S/R",
                   showSr,
                   setShowSr,
-                  "options-based support / resistance (owner 2026-12-19): the two biggest put-OI strikes below price (put walls), the two biggest call-OI strikes above (call walls) and the gamma flip, drawn at strike + basis on futures; a wall changes only when another strike's OI is ≥ 20 % bigger for 15 min",
+                  "options-based support / resistance (owner 2026-12-19): the two biggest put-OI strikes below price (put walls), the two biggest call-OI strikes above (call walls) and the gamma flip, drawn at the spot strike (the label gives the futures price the engine trades, strike + basis); a wall changes only when another strike's OI is ≥ 20 % bigger for 15 min",
                 ],
                 [
                   "Trades",
@@ -1528,7 +1536,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
                         : `${res ? "R" : "S"}${String(z.rank)}`}{" "}
                       {z.price.toLocaleString("en-IN", {
                         maximumFractionDigits: 0,
-                      })}{" "}
+                      })}
+                      {z.strike !== undefined
+                        ? ` spot (futures ≈ ${(z.strike + (z.basis ?? 0)).toLocaleString("en-IN", { maximumFractionDigits: 0 })})`
+                        : ""}{" "}
                       {z.strength ? `· ${z.strength} confluence ` : ""}
                       {z.confirmation && z.confirmation.state !== "UNTESTED"
                         ? `· ${z.confirmation.state} `
