@@ -377,6 +377,56 @@ def horizon_iv(points: Sequence[tuple[float, float]], days: float = HORIZON_DAYS
     return pts[-1][1]
 
 
+IV_MIN, IV_MAX = 0.03, 3.0  # implied vols outside 3 %..300 % are stale or crossed prices, not volatility
+EXPIRY_CLOSE = dt.time(15, 30)
+
+
+def fill_greeks(strikes: Sequence[dict[str, Any]], spot: float | None, expiry: dt.date, at: dt.datetime) -> bool:
+    """Implied vol and gamma for a stock chain that comes without them (Fyers' stock option chains carry OI and LTP
+    only, found 2026-12-22). Black-76 on the forward from put-call parity at the strike nearest the spot
+    (F = K + C − P, which carries the cost of carry and dividends); the out-of-the-money side's price gives each
+    strike's IV (the liquid side; the other side at that strike has the same IV by parity), and gamma — the same for
+    the call and the put — follows from it. Vendor values are kept when present. In place; True when filled."""
+    from engine.core.black76 import black76_greeks, implied_vol  # noqa: PLC0415
+
+    if not strikes or spot is None or spot <= 0:
+        return False
+    if any(k.get("ce_iv") or k.get("pe_iv") or k.get("ce_gamma") or k.get("pe_gamma") for k in strikes):
+        return False
+    t = (dt.datetime.combine(expiry, EXPIRY_CLOSE, IST) - at.astimezone(IST)).total_seconds() / (365.0 * 86400)
+    if t <= 0:
+        return False
+    both = [k for k in strikes if float(k.get("ce_ltp") or 0) > 0 and float(k.get("pe_ltp") or 0) > 0]
+    if both:
+        ref = min(both, key=lambda k: abs(float(k["strike"]) - spot))
+        f = float(ref["strike"]) + float(ref["ce_ltp"]) - float(ref["pe_ltp"])
+        if not 0.8 * spot <= f <= 1.2 * spot:
+            f = spot
+    else:
+        f = spot
+    filled = False
+    for k in strikes:
+        kk = float(k["strike"])
+        order = ("ce", "pe") if kk >= f else ("pe", "ce")
+        iv = None
+        for side in order:
+            px = float(k.get(f"{side}_ltp") or 0)
+            iv = implied_vol("CE" if side == "ce" else "PE", px, f, kk, t) if px > 0 else None
+            if iv is not None and IV_MIN <= iv <= IV_MAX:
+                break
+            iv = None
+        if iv is None:
+            continue
+        g = black76_greeks("CE", f, kk, t, iv)
+        if g is None:
+            continue
+        k["ce_iv"] = k["pe_iv"] = round(iv * 100, 2)
+        k["ce_gamma"] = k["pe_gamma"] = g.gamma
+        k["greeks"] = "computed"
+        filled = True
+    return filled
+
+
 def combine_chains(snaps: Sequence[Mapping[str, Any]], today: dt.date) -> dict[str, Any]:
     """The three expiries as one chain for the swing horizon. ``snaps``: [{expiry, spot, summary, strikes}].
     Per strike: OI (and its change) summed with ``expiry_weight``; gamma the weighted-OI average, so

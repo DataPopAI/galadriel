@@ -278,10 +278,17 @@ def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
 
 def options(conn: Any, state: Path, name: str) -> dict[str, Any]:
     """Each expiry's chain and the three combined for the swing horizon (swing_store.combine_chains)."""
-    from engine.plumbing.swing_store import combine_chains  # noqa: PLC0415
+    from engine.plumbing.swing_store import chain_summary, combine_chains, fill_greeks  # noqa: PLC0415
 
     snaps = chain_set(conn, state, name)
-    today = dt.datetime.now(IST).date()
+    now = dt.datetime.now(IST)
+    today = now.date()
+    for sn in snaps:  # stock chains come without IV and greeks: compute them (swing_store.fill_greeks)
+        exp = sn.get("expiry")
+        exp_d = exp if isinstance(exp, dt.date) else dt.date.fromisoformat(str(exp)[:10]) if exp else None
+        at = dt.datetime.fromisoformat(sn["ts"]) if sn.get("ts") else now
+        if exp_d is not None and fill_greeks(sn.get("strikes") or [], sn.get("spot"), exp_d, at):
+            sn["summary"] = {**(sn.get("summary") or {}), **chain_summary(sn["strikes"], sn.get("spot"))}
     comb = combine_chains(snaps, today) if snaps else None
     return {"underlying": name, "expiries": snaps, "combined": comb,
             "source": snaps[0]["source"] if snaps else None}  # fmt: skip

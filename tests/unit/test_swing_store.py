@@ -190,3 +190,27 @@ def test_replay_watchlist_builds_a_desk_per_stock_from_its_own_frames(tmp_path) 
     rows = ss.flow_rows("SBIN", r, dt.date(2026, 12, 3))
     assert rows
     assert sum(x[4] for x in rows) > 0
+
+
+def test_fill_greeks_recovers_iv_and_gamma_for_stock_chains() -> None:
+    from engine.core.black76 import black76_greeks, black76_price
+    from engine.plumbing.clock import IST
+    from engine.plumbing.swing_store import fill_greeks
+
+    exp = dt.date(2026, 12, 29)
+    at = dt.datetime(2026, 12, 22, 9, 50, tzinfo=IST)
+    t = (dt.datetime.combine(exp, dt.time(15, 30), IST) - at).total_seconds() / (365 * 86400)
+    f = 1081.0  # forward above the 1078.8 spot (carry)
+    strikes = [{"strike": float(k), "ce_oi": 1e5, "pe_oi": 1e5, "ce_ltp": round(black76_price("CE", f, k, t, 0.22), 2),
+                "pe_ltp": round(black76_price("PE", f, k, t, 0.22), 2)} for k in range(1000, 1170, 10)]  # fmt: skip
+    assert fill_greeks(strikes, 1078.8, exp, at)
+    mid = next(k for k in strikes if k["strike"] == 1080.0)
+    assert abs(mid["ce_iv"] - 22.0) < 0.5
+    assert mid["ce_iv"] == mid["pe_iv"]
+    g = black76_greeks("CE", f, 1080.0, t, 0.22)
+    assert g is not None
+    assert abs(mid["ce_gamma"] - g.gamma) / g.gamma < 0.05
+    # vendor greeks are kept
+    vend = [{"strike": 1080.0, "ce_ltp": 13.1, "pe_ltp": 12.9, "ce_iv": 30.0}]
+    assert not fill_greeks(vend, 1078.8, exp, at)
+    assert vend[0]["ce_iv"] == 30.0

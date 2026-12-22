@@ -153,11 +153,11 @@ def option_votes(chain: Mapping[str, Any], scale: float | None, m: OptionLevels 
             w = W_WALL * (0.5 + 0.5 * float(v.get("oi") or 0.0) / top)
             out.append({"price": k, "low": k, "high": k, "weight": round(w, 3),
                         "source": f"{side} OI wall {k:g} ({slot}, 3 expiries)"})  # fmt: skip
-    if sd:
-        iv = chain.get("horizon_iv")
+    iv = chain.get("horizon_iv")
+    if sd and isinstance(iv, int | float) and iv > 0:  # an options level only when the IV is known (not ATR-derived)
         for p, lab in ((float(spot) + sd, "high"), (float(spot) - sd, "low")):
             out.append({"price": round(p, 2), "low": round(p, 2), "high": round(p, 2), "weight": W_IV_MOVE,
-                        "source": f"IV 3-week move {lab} (±1σ{'' if iv is None else f', IV {iv:g} %'})"})  # fmt: skip
+                        "source": f"IV 3-week move {lab} (±1σ, IV {iv:g} %)"})  # fmt: skip
     return out
 
 
