@@ -281,10 +281,18 @@ def chain_snapshot(
             continue
         k = float(r["strike_price"])
         e = by.setdefault(k, {"strike": k})
-        for f_out, f_in in (("oi", "oi"), ("oich", "oich"), ("ltp", "ltp"), ("vol", "volume"), ("iv", "iv"),
-                            ("delta", "delta"), ("gamma", "gamma"), ("theta", "theta"), ("vega", "vega")):  # fmt: skip
+        for f_out, f_in in (("oi", "oi"), ("oich", "oich"), ("prev_oi", "prev_oi"), ("ltp", "ltp"), ("vol", "volume"),
+                            ("bid", "bid"), ("ask", "ask")):  # fmt: skip
             if r.get(f_in) is not None:
                 e[f"{side.lower()}_{f_out}"] = r[f_in]
+        # greeks=1: Fyers nests delta, gamma, theta, vega and iv in a "greeks" object per leg (options-chain-v3; the
+        # flat fields are read too, in case a response carries them there)
+        gr = r.get("greeks")
+        g: Mapping[str, Any] = gr if isinstance(gr, Mapping) else {}
+        for f in ("iv", "delta", "gamma", "theta", "vega"):
+            v = g.get(f, r.get(f))
+            if v is not None:
+                e[f"{side.lower()}_{f}"] = v
     strikes = [by[k] for k in sorted(by)]
     return exp, spot, chain_summary(strikes, spot), strikes
 
