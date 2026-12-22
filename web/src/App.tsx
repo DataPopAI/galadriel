@@ -8,6 +8,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthPage } from "./pages/AuthPage";
 import { ItDeskPage } from "./pages/ItDeskPage";
 import { OptionsEod } from "./pages/EodPages";
+import { SwingOptions } from "./swing/SwingOptions";
+import { SwingPicks } from "./swing/SwingPicks";
 import { JournalPage } from "./pages/JournalPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useEod } from "./eod/useEod";
@@ -108,9 +110,26 @@ export function App(): React.JSX.Element {
     case "/it":
       page = <ItDeskPage frame={frame} connected={connected} />;
       break;
-    case "/options":
-      page = <OptionsEod eod={eod} error={eodError} />;
+    case "/options": {
+      // owner 2026-12-22 12:44: the Options page shows the stock on the dashboard's chart ("NIFTY": the Nifty chain)
+      let sel = "NIFTY";
+      try {
+        sel =
+          window.localStorage.getItem("galadriel.swing.selected") ?? "NIFTY";
+      } catch {
+        /* storage blocked: the Nifty chain */
+      }
+      page =
+        sel === "NIFTY" ? (
+          <OptionsEod eod={eod} error={eodError} />
+        ) : (
+          <div className="swing-opt-page card">
+            <SwingPicks key={`sp-${sel}`} name={sel} />
+            <SwingOptions key={`so-${sel}`} name={sel} />
+          </div>
+        );
       break;
+    }
     case "/system": // merged into the dashboard (owner 2026-12-12 09:51)
       page = null;
       break;

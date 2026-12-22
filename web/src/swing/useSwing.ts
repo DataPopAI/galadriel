@@ -74,12 +74,20 @@ export interface ChainStrike {
   readonly ce_vol?: number;
   readonly ce_iv?: number;
   readonly ce_delta?: number;
+  readonly ce_gamma?: number;
+  readonly ce_theta?: number;
+  readonly ce_bid?: number;
+  readonly ce_ask?: number;
   readonly pe_oi?: number;
   readonly pe_oich?: number;
   readonly pe_ltp?: number;
   readonly pe_vol?: number;
   readonly pe_iv?: number;
   readonly pe_delta?: number;
+  readonly pe_gamma?: number;
+  readonly pe_theta?: number;
+  readonly pe_bid?: number;
+  readonly pe_ask?: number;
   /** OI change in the last 15 / 60 minutes and since the session's first poll (real-time tracking). */
   readonly ce_15m?: number;
   readonly pe_15m?: number;
@@ -169,6 +177,80 @@ export interface SwingObBody {
 }
 
 /** Fetch ``url`` now and every ``everyMs`` (null url: nothing). */
+/** A stock's live price from the recorder's data socket (owner 2026-12-22 12:44: the chart in real time). */
+export interface LiveQuote {
+  readonly ltp: number;
+  readonly open?: number;
+  readonly high?: number;
+  readonly low?: number;
+  readonly prev_close?: number;
+  readonly ch?: number;
+  readonly chp?: number;
+  readonly vol?: number;
+  readonly ltt?: number;
+  readonly ts: number;
+  readonly age: number;
+}
+export interface SwingQuoteBody {
+  readonly underlying: string;
+  readonly lot: number | null;
+  readonly EQ: LiveQuote | null;
+  readonly FUT: LiveQuote | null;
+}
+
+/** Swing option picks (engine/opt/swing_picks.py): which call or put to buy, from levels + chain + greeks. */
+export interface SwingPick {
+  readonly side: "CE" | "PE";
+  readonly expiry: string;
+  readonly dte: number;
+  readonly strike: number;
+  readonly ltp: number;
+  readonly bid: number | null;
+  readonly ask: number | null;
+  readonly entry: number;
+  readonly spread_pct: number | null;
+  readonly iv: number;
+  readonly atm_iv: number | null;
+  readonly iv_rich: boolean;
+  readonly delta: number;
+  readonly gamma: number | null;
+  readonly theta: number | null;
+  readonly vega: number | null;
+  readonly oi: number;
+  readonly vol: number;
+  readonly value_at_target: number;
+  readonly value_at_stop: number;
+  readonly reward: number;
+  readonly risk: number;
+  readonly rr: number;
+  readonly return_pct: number;
+  readonly breakeven: number;
+  readonly theta_hold: number | null;
+}
+export interface SwingSidePlan {
+  readonly target: number;
+  readonly stop: number;
+  readonly reward: number;
+  readonly risk: number;
+  readonly rr: number;
+  readonly ok: boolean;
+  readonly hold_days: number;
+}
+export interface SwingPicksBody {
+  readonly underlying: string;
+  readonly bias: "CE" | "PE" | "WAIT";
+  readonly why: readonly string[];
+  readonly spot: number | null;
+  readonly lot: number | null;
+  readonly expiry: string | null;
+  readonly source: "LIVE" | "STORED" | null;
+  readonly note: string;
+  readonly plan: {
+    readonly sides: Readonly<Partial<Record<"CE" | "PE", SwingSidePlan>>>;
+  } | null;
+  readonly picks: Readonly<Partial<Record<"CE" | "PE", readonly SwingPick[]>>>;
+}
+
 export function useSwingPoll<T>(
   url: string | null,
   everyMs = 60_000,

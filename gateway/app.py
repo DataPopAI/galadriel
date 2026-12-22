@@ -762,6 +762,35 @@ def api_swing_chart(request: Request, u: str = Query(...), tf: str = Query(defau
         return _jr(chart_with_levels(conn, state_dir(), name, tf, fetch=_swing_fetch(now), now=now))
 
 
+@app.get("/api/swing/quote")
+def api_swing_quote(request: Request, u: str = Query(...)) -> Response:
+    """One stock's live price from the recorder's data socket (the chart's last candle in real time)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import quote  # noqa: PLC0415
+
+    name = _swing_name(u)
+    if name is None:
+        return JSONResponse({"error": "unknown stock"}, status_code=400)
+    return _jr(quote(state_dir(), name))
+
+
+@app.get("/api/swing/picks")
+def api_swing_picks(request: Request, u: str = Query(...)) -> Response:
+    """Which call or put to buy for the swing: levels, chain and greeks together (paper analysis, no order)."""
+    if not _authed(request):
+        return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import picks  # noqa: PLC0415
+
+    name = _swing_name(u)
+    if name is None:
+        return JSONResponse({"error": "unknown stock"}, status_code=400)
+    with psycopg.connect(_dsn(), autocommit=True) as conn:
+        return _jr(picks(conn, state_dir(), name))
+
+
 @app.get("/api/swing/options")
 def api_swing_options(request: Request, u: str = Query(...)) -> Response:
     """One stock's option chain: the recorder's latest poll when fresh, else the latest stored snapshot."""

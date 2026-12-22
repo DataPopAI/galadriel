@@ -171,6 +171,45 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     return out
 
 
+QUOTE_MAX_AGE_SEC = 30.0
+
+
+def quote(state: Path, name: str, now: float | None = None) -> dict[str, Any]:
+    """The stock's live price from the recorder's data socket (state/swing/quotes.json): the cash line and the future,
+    each with its age; null while the recorder is not streaming (or the quote is older than QUOTE_MAX_AGE_SEC)."""
+    now = time.time() if now is None else now
+    try:
+        d = json.loads((state / "swing" / "quotes.json").read_text())
+    except (OSError, ValueError):
+        return {"underlying": name, "EQ": None, "FUT": None, "lot": None}
+    st = (d.get("stocks") or {}).get(name) or {}
+    out: dict[str, Any] = {"underlying": name, "lot": st.get("lot"), "tick": st.get("tick")}
+    for kind in ("EQ", "FUT"):
+        q = st.get(kind)
+        fresh = (
+            isinstance(q, dict) and isinstance(q.get("ts"), int | float) and now - float(q["ts"]) <= QUOTE_MAX_AGE_SEC
+        )
+        out[kind] = {**q, "age": round(now - float(q["ts"]), 1)} if fresh and isinstance(q, dict) else None
+    return out
+
+
+def picks(conn: Any, state: Path, name: str) -> dict[str, Any]:
+    """Which call or put to buy for the swing (engine/opt/swing_picks.py): the levels, the chain and its greeks."""
+    from engine.opt.swing_picks import swing_picks  # noqa: PLC0415
+
+    lv = levels(conn, state, name)
+    opt = options(conn, state, name)
+    q = quote(state, name)
+    spot = (q.get("EQ") or {}).get("ltp") or lv.get("last")
+    out = swing_picks(
+        None if spot is None else float(spot), lv.get("atr"), lv.get("levels") or [], opt.get("expiries") or [],
+        at=dt.datetime.now(IST), lot=q.get("lot"),
+    )  # fmt: skip
+    out["underlying"] = name
+    out["source"] = opt.get("source")
+    return out
+
+
 def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
     """Each stock's latest liquidity grade and its last two daily closes."""
     out = []

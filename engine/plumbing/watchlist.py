@@ -15,18 +15,21 @@ depth connections they share with the Nifty future, and the stock option-chain p
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from engine.plumbing.symbols import SymbolError, SymbolMaster
 
 log = logging.getLogger("galadriel.watchlist")
 
-__all__ = ["StockChainPoller", "WatchItem", "resolve", "tbt_groups"]
+__all__ = ["QuoteBoard", "StockChainPoller", "WatchItem", "resolve", "tbt_groups"]
 
 TBT_PER_CONN = 5
 TBT_CONNS = 3
@@ -44,6 +47,57 @@ class WatchItem:
     def meta(self) -> dict[str, Any]:
         return {"name": self.name, "fut": self.fut, "eq": self.eq, "lot": self.lot, "tick": self.tick,
                 "expiry": None if self.expiry is None else self.expiry.isoformat()}  # fmt: skip
+
+
+QUOTE_WRITE_SEC = 1.0
+QUOTE_FIELDS = (("ltp", "ltp"), ("open", "open_price"), ("high", "high_price"), ("low", "low_price"),
+                ("prev_close", "prev_close_price"), ("ch", "ch"), ("chp", "chp"), ("vol", "vol_traded_today"),
+                ("ltt", "last_traded_time"))  # fmt: skip
+
+
+class QuoteBoard:
+    """The watchlist's live prices from the data socket (owner 2026-12-22 12:44: the chart's price in real time):
+    each stock's cash line and future, written to ``path`` (state/swing/quotes.json) at most every
+    QUOTE_WRITE_SEC, atomically, with the lot size the option picks need."""
+
+    def __init__(self, items: Sequence[WatchItem], path: Path) -> None:
+        self.path = path
+        self.by_ticker: dict[str, tuple[str, str]] = {}
+        self.data: dict[str, dict[str, Any]] = {}
+        for i in items:
+            self.data[i.name] = {"lot": i.lot, "tick": i.tick}
+            self.by_ticker[i.fut] = (i.name, "FUT")
+            if i.eq:
+                self.by_ticker[i.eq] = (i.name, "EQ")
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    def update(self, msg: Any, now: float | None = None) -> None:
+        if not isinstance(msg, Mapping):
+            return
+        hit = self.by_ticker.get(str(msg.get("symbol")))
+        if hit is None or msg.get("ltp") is None:
+            return
+        name, kind = hit
+        q = self.data[name].setdefault(kind, {})
+        for out, key in QUOTE_FIELDS:
+            if msg.get(key) is not None:
+                q[out] = msg[key]
+        now = time.time() if now is None else now
+        q["ts"] = now
+        if now - self._last >= QUOTE_WRITE_SEC:
+            self.write(now)
+
+    def write(self, now: float) -> None:
+        with self._lock:
+            self._last = now
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"ts": now, "stocks": self.data}))
+                os.replace(tmp, self.path)
+            except OSError as exc:  # the chart falls back to its minute candles
+                log.warning("quotes not written: %s", exc)
 
 
 def resolve(master: SymbolMaster, names: Sequence[str], today: dt.date) -> list[WatchItem]:

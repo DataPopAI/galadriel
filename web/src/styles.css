@@ -3393,3 +3393,20 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
 .sc-cross rect.lbl {
   fill: #475569;
 }
+
+/* swing pick card (owner 2026-12-22 12:44) and the live price on the swing chart */
+.sp-card { padding: 6px 8px; border-bottom: 1px solid var(--line, #2a3342); font-size: 12px; }
+.sp-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin-bottom: 4px; }
+.sp-bias { padding: 1px 8px; border-radius: 4px; font-weight: 700; }
+.sp-bias.ce { background: rgba(38, 166, 91, 0.25); color: #4cd18a; }
+.sp-bias.pe { background: rgba(229, 72, 77, 0.25); color: #ff7b80; }
+.sp-bias.wait { background: rgba(150, 160, 175, 0.2); }
+.sp-side { margin-top: 4px; overflow-x: auto; }
+.sp-side table { width: 100%; border-collapse: collapse; }
+.sp-side th, .sp-side td { padding: 2px 6px; text-align: right; white-space: nowrap; }
+.sp-side th:first-child, .sp-side td:first-child { text-align: left; }
+.sp-side tr.best td { background: rgba(56, 189, 248, 0.08); }
+.sp-side i { font-style: normal; }
+.sc-live { color: #4cd18a; font-weight: 600; }
+.sc-live i { font-style: normal; }
+.swing-opt-page { padding: 8px; }

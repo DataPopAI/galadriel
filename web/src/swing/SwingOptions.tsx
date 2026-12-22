@@ -118,6 +118,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                 <>
                   <th>Vol</th>
                   <th>IV</th>
+                  <th title="call delta (Fyers greeks)">Δ</th>
                   <th>LTP</th>
                 </>
               )}
@@ -125,6 +126,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
               {combined ? null : (
                 <>
                   <th>LTP</th>
+                  <th title="put delta (Fyers greeks)">Δ</th>
                   <th>IV</th>
                   <th>Vol</th>
                 </>
@@ -156,6 +158,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                   <>
                     <td>{big(k.ce_vol)}</td>
                     <td>{fmt(k.ce_iv, 1)}</td>
+                    <td>{fmt(k.ce_delta)}</td>
                     <td>{fmt(k.ce_ltp)}</td>
                   </>
                 )}
@@ -163,6 +166,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
                 {combined ? null : (
                   <>
                     <td>{fmt(k.pe_ltp)}</td>
+                    <td>{fmt(k.pe_delta)}</td>
                     <td>{fmt(k.pe_iv, 1)}</td>
                     <td>{big(k.pe_vol)}</td>
                   </>

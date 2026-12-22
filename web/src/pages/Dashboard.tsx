@@ -13,6 +13,7 @@ import { Watchlist } from "../swing/Watchlist";
 import { SwingChart } from "../swing/SwingChart";
 import { SwingOptions } from "../swing/SwingOptions";
 import { SwingOrderbook } from "../swing/SwingOrderbook";
+import { SwingPicks } from "../swing/SwingPicks";
 
 const SEL_KEY = "galadriel.swing.selected";
 
@@ -124,7 +125,10 @@ export function Dashboard({
         </div>
         <div className="card opt-card">
           {!nifty ? (
-            <SwingOptions key={`so-${sel}`} name={sel} />
+            <>
+              <SwingPicks key={`sp-${sel}`} name={sel} />
+              <SwingOptions key={`so-${sel}`} name={sel} />
+            </>
           ) : eod?.session ? (
             <OptionsPanel
               key={`opt-${eod.session.date}`}

@@ -6,6 +6,7 @@ import {
   type SwingBar,
   type SwingChartBody,
   type SwingLevel,
+  type SwingQuoteBody,
   type SwingTf,
 } from "./useSwing";
 
@@ -127,13 +128,87 @@ function loadDrawings(key: string): Drawing[] {
   }
 }
 
+const IST_MS = 330 * 60_000;
+const OPEN_MIN = 9 * 60 + 15;
+const CLOSE_MIN = 15 * 60 + 45;
+const TF_MIN: Readonly<Record<string, number>> = {
+  "30m": 30,
+  "1h": 60,
+  "4h": 240,
+};
+
+/** The start (ms) of the ``tf`` candle that holds ``ms``, as engine/plumbing/swing_view.aggregate buckets them
+ *  (intraday aligned on 09:15 IST, days at IST midnight, weeks on Monday); null outside the session. */
+function bucketStart(ms: number, tf: SwingTf): number | null {
+  const d = new Date(ms + IST_MS);
+  const day =
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - IST_MS;
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  if (mins < OPEN_MIN || mins > CLOSE_MIN) return null;
+  if (tf === "1d") return day;
+  if (tf === "1w") return day - ((d.getUTCDay() + 6) % 7) * 86_400_000;
+  const m = TF_MIN[tf] ?? 30;
+  return day + (OPEN_MIN + Math.floor((mins - OPEN_MIN) / m) * m) * 60_000;
+}
+
+/** The stored and minute candles with the live price folded into the last one (or a new one when the price is in
+ *  the next candle): owner 2026-12-22 12:44, the chart's price in real time. */
+function withLive(
+  bars: readonly SwingBar[],
+  q: SwingQuoteBody | null,
+  tf: SwingTf,
+): readonly SwingBar[] {
+  const lq = q?.EQ;
+  const last = bars.at(-1);
+  if (!lq || !last || !(lq.ltp > 0)) return bars;
+  const at = (lq.ltt ?? lq.ts) * 1000;
+  const start = bucketStart(at, tf);
+  if (start === null) return bars;
+  const lastStart = Date.parse(last.t);
+  const p = lq.ltp;
+  const dayH = tf === "1d" || tf === "1w" ? (lq.high ?? p) : p;
+  const dayL = tf === "1d" || tf === "1w" ? (lq.low ?? p) : p;
+  if (start === lastStart) {
+    const upd: SwingBar = {
+      ...last,
+      h: Math.max(last.h, p, dayH),
+      l: Math.min(last.l, p, dayL),
+      c: p,
+    };
+    return [...bars.slice(0, -1), upd];
+  }
+  if (start > lastStart) {
+    const o = tf === "1d" ? (lq.open ?? p) : p;
+    return [
+      ...bars,
+      {
+        t: new Date(start).toISOString(),
+        o,
+        h: Math.max(o, p, dayH),
+        l: Math.min(o, p, dayL),
+        c: p,
+        v: null,
+      },
+    ];
+  }
+  return bars;
+}
+
 export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const [tf, setTf] = useState<SwingTf>("1d");
   const [body, err] = useSwingPoll<SwingChartBody>(
     `/api/swing/chart?u=${encodeURIComponent(name)}&tf=${tf}`,
     60_000,
   );
-  const bars: readonly SwingBar[] = useMemo(() => body?.bars ?? [], [body]);
+  // the live price every 2 s from the recorder's data socket; the candles themselves reload every 60 s
+  const [quote] = useSwingPoll<SwingQuoteBody>(
+    `/api/swing/quote?u=${encodeURIComponent(name)}`,
+    2_000,
+  );
+  const bars: readonly SwingBar[] = useMemo(
+    () => withLive(body?.bars ?? [], quote, tf),
+    [body, quote, tf],
+  );
   const levels: readonly SwingLevel[] = useMemo(
     () => body?.levels ?? [],
     [body],
@@ -757,7 +832,22 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                 {(hb.v ?? 0).toLocaleString("en-IN")}
               </span>
             ) : null}
-            {body && body.live_minutes > 0 ? (
+            {quote?.EQ ? (
+              <span
+                className="sc-live"
+                title={`data socket, ${fmt(quote.EQ.age, 1)} s old`}
+              >
+                {" "}
+                ● LIVE {fmt(quote.EQ.ltp)}
+                {quote.EQ.chp !== undefined ? (
+                  <i className={quote.EQ.chp >= 0 ? "up" : "down"}>
+                    {" "}
+                    {quote.EQ.chp >= 0 ? "+" : ""}
+                    {fmt(quote.EQ.chp)}%
+                  </i>
+                ) : null}
+              </span>
+            ) : body && body.live_minutes > 0 ? (
               <span className="muted"> · today live</span>
             ) : null}
           </div>
