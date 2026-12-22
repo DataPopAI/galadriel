@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   big,
   fmt,
@@ -33,6 +33,17 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
           : best,
     null,
   );
+  // the full chain (50 strikes a side, owner 2026-12-22 13:03) opens on the at-the-money strike, once per tab
+  const tableRef = useRef<HTMLDivElement>(null);
+  const centred = useRef<string>("");
+  useEffect(() => {
+    const el = tableRef.current;
+    if (!el || atm === null || centred.current === tab) return;
+    const row = el.querySelector<HTMLTableRowElement>("tr.atm");
+    if (!row) return;
+    centred.current = tab;
+    el.scrollTop = Math.max(0, row.offsetTop - el.clientHeight / 2);
+  }, [atm, tab, strikes.length]);
   const ceTot = strikes.reduce((a, k) => a + (k.ce_oi ?? 0), 0);
   const peTot = strikes.reduce((a, k) => a + (k.pe_oi ?? 0), 0);
   const topCe = [...strikes]
@@ -107,7 +118,7 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
           expiries from the next session.
         </div>
       ) : null}
-      <div className="so-table">
+      <div className="so-table" ref={tableRef}>
         <table>
           <thead>
             <tr>

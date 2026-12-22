@@ -3410,3 +3410,9 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
 .sc-live { color: #4cd18a; font-weight: 600; }
 .sc-live i { font-style: normal; }
 .swing-opt-page { padding: 8px; }
+
+/* owner 2026-12-22 13:03: the chain keeps the card's height — the swing pick above it is capped and scrolls */
+.opt-card > .sp-card { flex: 0 0 auto; max-height: 34%; overflow: auto; }
+.opt-card > .swing-opt { flex: 1 1 0; height: auto; min-height: 0; }
+.swing-opt-page .swing-opt { height: auto; }
+.swing-opt-page .so-table { overflow: auto; flex: none; max-height: calc(100vh - 240px); }
