@@ -282,7 +282,7 @@ def chain_snapshot(
         k = float(r["strike_price"])
         e = by.setdefault(k, {"strike": k})
         for f_out, f_in in (("oi", "oi"), ("oich", "oich"), ("prev_oi", "prev_oi"), ("ltp", "ltp"), ("vol", "volume"),
-                            ("bid", "bid"), ("ask", "ask")):  # fmt: skip
+                            ("bid", "bid"), ("ask", "ask"), ("ltpch", "ltpch"), ("oichp", "oichp")):  # fmt: skip
             if r.get(f_in) is not None:
                 e[f"{side.lower()}_{f_out}"] = r[f_in]
         # greeks=1: Fyers nests delta, gamma, theta, vega and iv in a "greeks" object per leg (options-chain-v3; the

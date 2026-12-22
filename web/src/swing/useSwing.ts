@@ -78,6 +78,9 @@ export interface ChainStrike {
   readonly ce_theta?: number;
   readonly ce_bid?: number;
   readonly ce_ask?: number;
+  readonly ce_vega?: number;
+  readonly ce_ltpch?: number;
+  readonly ce_prev_oi?: number;
   readonly pe_oi?: number;
   readonly pe_oich?: number;
   readonly pe_ltp?: number;
@@ -88,6 +91,9 @@ export interface ChainStrike {
   readonly pe_theta?: number;
   readonly pe_bid?: number;
   readonly pe_ask?: number;
+  readonly pe_vega?: number;
+  readonly pe_ltpch?: number;
+  readonly pe_prev_oi?: number;
   /** OI change in the last 15 / 60 minutes and since the session's first poll (real-time tracking). */
   readonly ce_15m?: number;
   readonly pe_15m?: number;

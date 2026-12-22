@@ -7,6 +7,219 @@ import {
   type SwingOptionsBody,
 } from "./useSwing";
 
+type ColKey =
+  | "bu"
+  | "oi"
+  | "oich"
+  | "oichp"
+  | "m15"
+  | "vol"
+  | "iv"
+  | "delta"
+  | "gamma"
+  | "theta"
+  | "vega"
+  | "bid"
+  | "ask"
+  | "spr"
+  | "ltp";
+/** The Nifty chain's columns (owner 2026-12-22 13:13: the stock chain shows the same), calls left to right, puts
+ *  mirrored; plus the live 15-minute OI change. */
+const CE_COLS: readonly { k: ColKey; label: string; title?: string }[] = [
+  {
+    k: "bu",
+    label: "Buildup",
+    title:
+      "Price × OI on the day: LB long buildup (↑↑), SB short buildup (↓↑), SC short covering (↑↓), LU long unwinding (↓↓)",
+  },
+  { k: "oi", label: "OI" },
+  {
+    k: "oich",
+    label: "Chg in OI",
+    title: "Change in open interest since the previous session close",
+  },
+  {
+    k: "oichp",
+    label: "Chg OI %",
+    title: "The change as a % of the previous session's OI",
+  },
+  { k: "m15", label: "Δ15m", title: "OI change in the last 15 minutes (live)" },
+  { k: "vol", label: "Vol" },
+  { k: "iv", label: "IV" },
+  { k: "delta", label: "δ" },
+  { k: "gamma", label: "Γ" },
+  { k: "theta", label: "Θ", title: "theta per day" },
+  { k: "vega", label: "Vega" },
+  { k: "bid", label: "Bid" },
+  { k: "ask", label: "Ask" },
+  { k: "spr", label: "Spr%", title: "(ask − bid) / mid" },
+  { k: "ltp", label: "LTP" },
+];
+
+type Side = Readonly<
+  Record<
+    | "oi"
+    | "oich"
+    | "prev"
+    | "m15"
+    | "vol"
+    | "iv"
+    | "delta"
+    | "gamma"
+    | "theta"
+    | "vega"
+    | "bid"
+    | "ask"
+    | "ltp"
+    | "ltpch",
+    number | undefined
+  >
+>;
+
+const sideOf = (k: ChainStrike, s: "ce" | "pe"): Side =>
+  s === "ce"
+    ? {
+        oi: k.ce_oi,
+        oich: k.ce_oich,
+        prev: k.ce_prev_oi,
+        m15: k.ce_15m,
+        vol: k.ce_vol,
+        iv: k.ce_iv,
+        delta: k.ce_delta,
+        gamma: k.ce_gamma,
+        theta: k.ce_theta,
+        vega: k.ce_vega,
+        bid: k.ce_bid,
+        ask: k.ce_ask,
+        ltp: k.ce_ltp,
+        ltpch: k.ce_ltpch,
+      }
+    : {
+        oi: k.pe_oi,
+        oich: k.pe_oich,
+        prev: k.pe_prev_oi,
+        m15: k.pe_15m,
+        vol: k.pe_vol,
+        iv: k.pe_iv,
+        delta: k.pe_delta,
+        gamma: k.pe_gamma,
+        theta: k.pe_theta,
+        vega: k.pe_vega,
+        bid: k.pe_bid,
+        ask: k.pe_ask,
+        ltp: k.pe_ltp,
+        ltpch: k.pe_ltpch,
+      };
+
+const sign = (v: number | undefined): string =>
+  v === undefined || v === 0 ? "" : v > 0 ? "up" : "down";
+
+function buildup(dp: number | undefined, doi: number | undefined): string {
+  if (!dp || !doi) return "";
+  return dp > 0 ? (doi > 0 ? "LB" : "SC") : doi > 0 ? "SB" : "LU";
+}
+
+function oiCell(
+  v: number | undefined,
+  s: "ce" | "pe",
+  wall: boolean,
+  maxOi: number,
+  key?: string,
+): React.JSX.Element {
+  return (
+    <td key={key} className={`oi ${s}`}>
+      <i style={{ width: `${String(((v ?? 0) / maxOi) * 100)}%` }} />
+      <span className={wall ? "wall" : undefined}>{big(v)}</span>
+    </td>
+  );
+}
+
+function cell(
+  c: ColKey,
+  k: ChainStrike,
+  s: "ce" | "pe",
+  wall: boolean,
+  maxOi: number,
+): React.JSX.Element {
+  const x = sideOf(k, s);
+  const key = `${s}${c}`;
+  switch (c) {
+    case "bu": {
+      const b = buildup(x.ltpch, x.oich);
+      return (
+        <td key={key} className={`bu ${b}`}>
+          {b}
+        </td>
+      );
+    }
+    case "oi":
+      return oiCell(x.oi, s, wall, maxOi, key);
+    case "oich":
+      return (
+        <td key={key} className={sign(x.oich)}>
+          {x.oich === undefined
+            ? "—"
+            : `${x.oich > 0 ? "+" : ""}${big(x.oich)}`}
+        </td>
+      );
+    case "oichp": {
+      const base =
+        x.prev ??
+        (x.oi !== undefined && x.oich !== undefined
+          ? x.oi - x.oich
+          : undefined);
+      const p =
+        base && x.oich !== undefined ? (x.oich / base) * 100 : undefined;
+      return (
+        <td key={key} className={sign(p)}>
+          {p === undefined ? "—" : `${p > 0 ? "+" : ""}${p.toFixed(1)}`}
+        </td>
+      );
+    }
+    case "m15":
+      return (
+        <td key={key} className={sign(x.m15)}>
+          {big(x.m15)}
+        </td>
+      );
+    case "vol":
+      return <td key={key}>{big(x.vol)}</td>;
+    case "iv":
+      return <td key={key}>{fmt(x.iv, 1)}</td>;
+    case "delta":
+      return <td key={key}>{fmt(x.delta)}</td>;
+    case "gamma":
+      return (
+        <td key={key}>{x.gamma === undefined ? "—" : x.gamma.toFixed(4)}</td>
+      );
+    case "theta":
+      return <td key={key}>{fmt(x.theta)}</td>;
+    case "vega":
+      return <td key={key}>{fmt(x.vega)}</td>;
+    case "bid":
+      return <td key={key}>{fmt(x.bid)}</td>;
+    case "ask":
+      return <td key={key}>{fmt(x.ask)}</td>;
+    case "spr": {
+      const sp =
+        x.bid && x.ask && x.ask >= x.bid
+          ? ((x.ask - x.bid) / ((x.ask + x.bid) / 2)) * 100
+          : undefined;
+      return <td key={key}>{sp === undefined ? "—" : sp.toFixed(1)}</td>;
+    }
+    case "ltp":
+      return (
+        <td
+          key={key}
+          className={sign(x.ltpch)}
+          title={x.ltpch === undefined ? undefined : `change ${fmt(x.ltpch)}`}
+        >
+          {fmt(x.ltp)}
+        </td>
+      );
+  }
+}
+
 /** A watchlist stock's option chains (owner 2026-12-21 19:42 / 20:57): the current month, the next and the month
  *  after, and the three combined for the 3-week swing horizon — the chain the swing levels read. Tracked live in the
  *  session (each expiry polled every 10 s; OI change since the previous session and in the last 15 minutes), else
@@ -119,85 +332,80 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
         </div>
       ) : null}
       <div className="so-table" ref={tableRef}>
-        <table>
-          <thead>
-            <tr>
-              <th>CE OI</th>
-              <th title="Call OI change since the previous session">Δ day</th>
-              <th title="Call OI change in the last 15 minutes (live)">Δ15m</th>
-              {combined ? null : (
-                <>
-                  <th>Vol</th>
-                  <th>IV</th>
-                  <th title="call delta (Fyers greeks)">Δ</th>
-                  <th>LTP</th>
-                </>
-              )}
-              <th className="k">Strike</th>
-              {combined ? null : (
-                <>
-                  <th>LTP</th>
-                  <th title="put delta (Fyers greeks)">Δ</th>
-                  <th>IV</th>
-                  <th>Vol</th>
-                </>
-              )}
-              <th title="Put OI change in the last 15 minutes (live)">Δ15m</th>
-              <th title="Put OI change since the previous session">Δ day</th>
-              <th>PE OI</th>
-            </tr>
-          </thead>
-          <tbody>
-            {strikes.map((k) => (
-              <tr
-                key={k.strike}
-                className={k.strike === atm ? "atm" : undefined}
-              >
-                <td className="oi ce">
-                  <i
-                    style={{
-                      width: `${String(((k.ce_oi ?? 0) / maxOi) * 100)}%`,
-                    }}
-                  />
-                  <span className={k.strike === topCe ? "wall" : undefined}>
-                    {big(k.ce_oi)}
-                  </span>
-                </td>
-                <td className={ch(k.ce_oich)}>{big(k.ce_oich)}</td>
-                <td className={ch(k.ce_15m)}>{big(k.ce_15m)}</td>
-                {combined ? null : (
-                  <>
-                    <td>{big(k.ce_vol)}</td>
-                    <td>{fmt(k.ce_iv, 1)}</td>
-                    <td>{fmt(k.ce_delta)}</td>
-                    <td>{fmt(k.ce_ltp)}</td>
-                  </>
-                )}
-                <td className="k">{fmt(k.strike, k.strike % 1 ? 1 : 0)}</td>
-                {combined ? null : (
-                  <>
-                    <td>{fmt(k.pe_ltp)}</td>
-                    <td>{fmt(k.pe_delta)}</td>
-                    <td>{fmt(k.pe_iv, 1)}</td>
-                    <td>{big(k.pe_vol)}</td>
-                  </>
-                )}
-                <td className={ch(k.pe_15m)}>{big(k.pe_15m)}</td>
-                <td className={ch(k.pe_oich)}>{big(k.pe_oich)}</td>
-                <td className="oi pe">
-                  <i
-                    style={{
-                      width: `${String(((k.pe_oi ?? 0) / maxOi) * 100)}%`,
-                    }}
-                  />
-                  <span className={k.strike === topPe ? "wall" : undefined}>
-                    {big(k.pe_oi)}
-                  </span>
-                </td>
+        {combined ? (
+          <table>
+            <thead>
+              <tr>
+                <th>CE OI</th>
+                <th title="Call OI change since the previous session">Δ day</th>
+                <th title="Call OI change in the last 15 minutes (live)">
+                  Δ15m
+                </th>
+                <th className="k">Strike</th>
+                <th title="Put OI change in the last 15 minutes (live)">
+                  Δ15m
+                </th>
+                <th title="Put OI change since the previous session">Δ day</th>
+                <th>PE OI</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {strikes.map((k) => (
+                <tr
+                  key={k.strike}
+                  className={k.strike === atm ? "atm" : undefined}
+                >
+                  {oiCell(k.ce_oi, "ce", k.strike === topCe, maxOi)}
+                  <td className={ch(k.ce_oich)}>{big(k.ce_oich)}</td>
+                  <td className={ch(k.ce_15m)}>{big(k.ce_15m)}</td>
+                  <td className="k">{fmt(k.strike, k.strike % 1 ? 1 : 0)}</td>
+                  <td className={ch(k.pe_15m)}>{big(k.pe_15m)}</td>
+                  <td className={ch(k.pe_oich)}>{big(k.pe_oich)}</td>
+                  {oiCell(k.pe_oi, "pe", k.strike === topPe, maxOi)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <table className="so-full">
+            <thead>
+              <tr>
+                {CE_COLS.map((c) => (
+                  <th key={`ch${c.k}`} title={c.title}>
+                    {c.label}
+                  </th>
+                ))}
+                <th className="k">Strike</th>
+                {[...CE_COLS].reverse().map((c) => (
+                  <th key={`ph${c.k}`} title={c.title}>
+                    {c.label}
+                  </th>
+                ))}
+              </tr>
+              <tr className="side-head">
+                <th colSpan={CE_COLS.length}>CALLS</th>
+                <th />
+                <th colSpan={CE_COLS.length}>PUTS</th>
+              </tr>
+            </thead>
+            <tbody>
+              {strikes.map((k) => (
+                <tr
+                  key={k.strike}
+                  className={k.strike === atm ? "atm" : undefined}
+                >
+                  {CE_COLS.map((c) =>
+                    cell(c.k, k, "ce", k.strike === topCe, maxOi),
+                  )}
+                  <td className="k">{fmt(k.strike, k.strike % 1 ? 1 : 0)}</td>
+                  {[...CE_COLS]
+                    .reverse()
+                    .map((c) => cell(c.k, k, "pe", k.strike === topPe, maxOi))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

@@ -221,8 +221,8 @@ def test_chain_snapshot_reads_the_nested_greeks_of_options_chain_v3() -> None:
 
     resp = {"data": {"expiryData": [{"date": "28-04-2026", "expiry": "1777370400"}], "optionsChain": [
         {"ltp": 2538, "option_type": "", "strike_price": -1, "symbol": "NSE:TCS-EQ"},
-        {"ltp": 19.5, "oi": 1456350, "oich": -16100, "prev_oi": 1472450, "bid": 19.4, "ask": 19.8, "option_type": "PE",
-         "strike_price": 2400, "volume": 421400,
+        {"ltp": 19.5, "ltpch": -1.3, "oi": 1456350, "oich": -16100, "prev_oi": 1472450, "bid": 19.4, "ask": 19.8,
+         "option_type": "PE", "strike_price": 2400, "volume": 421400,
          "greeks": {"delta": -0.21, "gamma": 0.0018, "theta": -1.27, "vega": 1.61, "iv": 28.71}},
         {"ltp": 146, "oi": 644350, "oich": 875, "option_type": "CE", "strike_price": 2400, "volume": 7000,
          "greeks": {"delta": 0.79, "gamma": 0.0018, "theta": -1.27, "vega": 1.61, "iv": 28.71}},
@@ -235,6 +235,7 @@ def test_chain_snapshot_reads_the_nested_greeks_of_options_chain_v3() -> None:
     assert k["pe_delta"] == -0.21
     assert k["pe_bid"] == 19.4
     assert k["pe_prev_oi"] == 1472450
+    assert k["pe_ltpch"] == -1.3
     assert summary["atm_iv"] == 28.71
     # vendor greeks present: nothing is recomputed
     assert not fill_greeks(strikes, spot, exp, dt.datetime(2026, 4, 20, 10, 0, tzinfo=dt.UTC))
