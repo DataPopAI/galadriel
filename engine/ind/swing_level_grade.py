@@ -10,6 +10,12 @@ A level is followed over the next ``horizon`` daily candles:
   that reaction.
 * **TESTED** — touched, neither within the horizon.
 
+A stricter, symmetric test (``mode="first_passage"``): after the first touch, whichever comes first — a move of
+``PASSAGE_ATR`` ATRs away on the level's side (HELD) or the same distance through it (BROKE); a day that does both
+is AMBIGUOUS (daily candles cannot order them). The lenient test above favours HELD (half an ATR intraday against
+two closes), so a line drawn anywhere "holds" often; the first-passage test is the one that separates levels from
+arbitrary lines.
+
 Hold rate = HELD / (HELD + BROKE). A placebo line ``PLACEBO_ATR`` ATRs nearer the price than each real level (same
 side, no level there) is graded the same way, so the edge over chance is visible: a support or resistance that
 holds no more often than an arbitrary line at a similar distance carries no information.
@@ -24,6 +30,30 @@ TOUCH_ATR = 0.1
 REACT_ATR = 0.5
 BREAK_CLOSES = 2
 PLACEBO_ATR = 0.75
+PASSAGE_ATR = 1.0
+
+
+def first_passage(
+    role: str, low: float, high: float, forward: Sequence[Mapping[str, Any]], atr: float,
+) -> str:  # fmt: skip
+    """After the first touch: a ``PASSAGE_ATR`` move away (HELD) or through (BROKE), whichever comes first."""
+    tol, k = TOUCH_ATR * atr, PASSAGE_ATR * atr
+    touched = False
+    for d in forward:
+        h, lo = float(d["h"]), float(d["l"])
+        if not touched:
+            touched = lo <= high + tol if role == "SUPPORT" else h >= low - tol
+            if not touched:
+                continue
+        away = h >= high + k if role == "SUPPORT" else lo <= low - k
+        through = lo <= low - k if role == "SUPPORT" else h >= high + k
+        if away and through:
+            return "AMBIGUOUS"
+        if away:
+            return "HELD"
+        if through:
+            return "BROKE"
+    return "TESTED" if touched else "UNTESTED"
 
 
 def grade(
@@ -57,8 +87,10 @@ def grade(
 
 def grade_levels(
     levels: Sequence[Mapping[str, Any]], forward: Sequence[Mapping[str, Any]], atr: float, last: float,
+    mode: str = "lenient",
 ) -> list[dict[str, Any]]:  # fmt: skip
     """Each level's outcome and its placebo's (``PLACEBO_ATR`` ATRs nearer the price, same width and side)."""
+    fn = first_passage if mode == "first_passage" else grade
     out = []
     for z in levels:
         role, lo, hi = str(z["role"]), float(z["low"]), float(z["high"])
@@ -67,8 +99,8 @@ def grade_levels(
         placebo_ok = (phi < last) if role == "SUPPORT" else (plo > last)
         out.append({
             "role": role, "price": float(z["price"]), "strength": z.get("strength"), "score": z.get("score"),
-            "outcome": grade(role, lo, hi, forward, atr),
-            "placebo": grade(role, plo, phi, forward, atr) if placebo_ok else None,
+            "outcome": fn(role, lo, hi, forward, atr),
+            "placebo": fn(role, plo, phi, forward, atr) if placebo_ok else None,
         })  # fmt: skip
     return out
 

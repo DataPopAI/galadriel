@@ -30,3 +30,13 @@ def test_summary_and_placebo() -> None:
     s = summarise(rows)
     assert s["hold_rate"] == 100.0
     assert s["levels"] == 1
+
+
+def test_first_passage_is_symmetric() -> None:
+    from engine.ind.swing_level_grade import first_passage
+
+    atr = 10.0
+    assert first_passage("SUPPORT", 95, 100, [_d(104, 99, 103), _d(111, 103, 110)], atr) == "HELD"  # +1 ATR above
+    assert first_passage("SUPPORT", 95, 100, [_d(101, 99, 100), _d(99, 84, 86)], atr) == "BROKE"  # −1 ATR below
+    assert first_passage("SUPPORT", 95, 100, [_d(111, 84, 100)], atr) == "AMBIGUOUS"
+    assert first_passage("RESISTANCE", 100, 105, [_d(101, 95, 96), _d(97, 89, 90)], atr) == "HELD"

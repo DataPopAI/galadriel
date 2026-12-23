@@ -36,7 +36,7 @@ from engine.plumbing.swing_view import stored
 from shared.config import startup
 
 
-def run(conn: Any, name: str, n_dates: int, horizon: int) -> list[dict[str, Any]]:
+def run(conn: Any, name: str, n_dates: int, horizon: int, mode: str = "lenient") -> list[dict[str, Any]]:
     now = dt.datetime.now(IST)
     daily = [{"date": t.astimezone(IST).date().isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v}
              for t, o, h, lo, c, v in stored(conn, name, "EQ", "1d", now - dt.timedelta(days=500))]  # fmt: skip
@@ -58,7 +58,8 @@ def run(conn: Any, name: str, n_dates: int, horizon: int) -> list[dict[str, Any]
         res = swing_levels(ctx)
         if not res.get("levels"):
             continue
-        rows = grade_levels(res["levels"], daily[i + 1 : i + 1 + horizon], float(res["atr"]), float(res["last"]))
+        rows = grade_levels(res["levels"], daily[i + 1 : i + 1 + horizon], float(res["atr"]), float(res["last"]),
+                            mode)  # fmt: skip
         for r in rows:
             r["date"] = d.isoformat()
         out += rows
@@ -70,6 +71,7 @@ def main() -> int:
     ap.add_argument("--dates", type=int, default=30)
     ap.add_argument("--horizon", type=int, default=5)
     ap.add_argument("--names", default="")
+    ap.add_argument("--mode", choices=["lenient", "first_passage"], default="first_passage")
     a = ap.parse_args()
     sysc = startup().system
     tier_a = [str(x).upper() for x in sysc.WATCHLIST]
@@ -84,14 +86,14 @@ def main() -> int:
     by_strength: dict[str, list[dict[str, Any]]] = {}
     with psycopg.connect(os.environ["ENGINE_DSN"], autocommit=True) as conn:
         for n in names:
-            rows = run(conn, n, a.dates, a.horizon)
+            rows = run(conn, n, a.dates, a.horizon, a.mode)
             tier = "A" if n in tier_a else "B"
             per[n] = {"tier": tier, **summarise(rows)}
             by_tier[tier] += rows
             for r in rows:
                 by_strength.setdefault(str(r.get("strength")), []).append(r)
     print(json.dumps({
-        "dates": a.dates, "horizon": a.horizon, "sec": round(time.monotonic() - t0, 1),
+        "dates": a.dates, "horizon": a.horizon, "mode": a.mode, "sec": round(time.monotonic() - t0, 1),
         "tier_A_TBT": summarise(by_tier["A"]), "tier_B_no_TBT": summarise(by_tier["B"]),
         "all": summarise(by_tier["A"] + by_tier["B"]),
         "by_strength": {k: summarise(v) for k, v in by_strength.items()},

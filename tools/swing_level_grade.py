@@ -45,7 +45,8 @@ def main() -> int:
             ).fetchall()
             if not fwd or not atr or last is None:
                 continue
-            graded = grade_levels(levels, [{"h": h, "l": lo, "c": c} for h, lo, c in fwd], float(atr), float(last))
+            graded = grade_levels(levels, [{"h": h, "l": lo, "c": c} for h, lo, c in fwd], float(atr), float(last),
+                                  "first_passage")  # fmt: skip
             for z, r in zip(levels, graded, strict=True):
                 opt = any(str(s).startswith(OPTION_SOURCES) or "OI wall" in str(s) for s in z.get("sources") or [])
                 for key in (f"tier_{tier}", f"tier_{tier}_{'options' if opt else 'no_options'}",
