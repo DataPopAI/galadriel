@@ -610,8 +610,10 @@ def liquidity(
                       "why": "; ".join(why)}  # fmt: skip
 
 
-def history_client(cfg: Any) -> Any:
-    """A budgeted history client on the dashboard's Fyers token (the SDK stays in engine/plumbing, GAL003)."""
+def history_client(cfg: Any, *, paced: bool = False) -> Any:
+    """A budgeted history client on the dashboard's Fyers token (the SDK stays in engine/plumbing, GAL003).
+    ``paced``: the caller holds itself to one request a second, so the market-window stop is lifted (owner
+    2026-12-23 11:59: the Tier B backfill during the session)."""
     import os  # noqa: PLC0415
     import time  # noqa: PLC0415
 
@@ -630,7 +632,7 @@ def history_client(cfg: Any) -> Any:
                                   log_path=str(sdk_log_dir()))  # fmt: skip
     budget = data_budget(cfg, state_dir() / "api_ledger")
     caps = {k: int(v) for k, v in cfg.system.FYERS_HISTORY_MAX_DAYS.items()}
-    return HistoryClient(model, budget, RateLimitGuard(budget), caps, stop_check=_market_window)
+    return HistoryClient(model, budget, RateLimitGuard(budget), caps, stop_check=None if paced else _market_window)
 
 
 # -- database ----------------------------------------------------------------------------------------------------

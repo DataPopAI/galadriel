@@ -127,7 +127,7 @@ def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date, pace
     if pace <= 0 and (why := _market_window()) is not None:
         return {"skipped": why}
     pace = max(pace, PACE_MIN) if pace > 0 else 0.0
-    client = ss.history_client(cfg)
+    client = ss.history_client(cfg, paced=pace > 0)
     out: dict[str, Any] = {}
     for w in watch:
         name, got = str(w["name"]), dict[str, Any]()
