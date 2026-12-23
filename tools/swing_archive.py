@@ -8,7 +8,8 @@ Run by ops/postsession.sh every trading day. Steps, each independent (one failin
 2. the recorded stock option-chain polls → one snapshot per 5 minutes per stock (every poll stays in the recording);
 3. candles from the history API (futures and cash, 1-minute and daily; a first run backfills 90 days of minutes
    and 400 days of daily bars; later runs fetch only what is missing) — refused 08:45–15:45 on weekdays;
-4. each stock's liquidity grade for the day.
+4. each stock's liquidity grade for the day;
+5. each stock's levels for the next session (swing_level_ledger), graded later by tools/swing_level_grade.py.
 
 Uses ENGINE_DSN and the dashboard's Fyers token. Idempotent: a re-run rewrites the day's summaries and adds nothing
 twice."""
@@ -178,6 +179,35 @@ def grades(conn: Any, day: dt.date, watch: list[dict[str, Any]]) -> dict[str, st
     return out
 
 
+LEDGER_SQL = (
+    "INSERT INTO galadriel.swing_level_ledger (underlying, session_date, tier, data_tier, last, atr, levels) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (underlying, session_date) DO UPDATE SET tier = EXCLUDED.tier, "
+    "data_tier = EXCLUDED.data_tier, last = EXCLUDED.last, atr = EXCLUDED.atr, levels = EXCLUDED.levels, "
+    "created_at = now()"
+)
+
+
+def ledger(conn: Any, day: dt.date, watch: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every stock's levels for the next session as the engine plots them, kept for grading (owner 2026-12-23)."""
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
+    from engine.plumbing.swing_view import levels  # noqa: PLC0415
+
+    out: dict[str, Any] = {}
+    for w in watch:
+        name = str(w["name"])
+        try:
+            lv = levels(conn, state_dir(), name)
+        except Exception as exc:  # one stock's failure is reported, the rest continue
+            out[name] = f"error: {exc!r}"[:120]
+            continue
+        if not lv.get("levels"):
+            continue
+        conn.execute(LEDGER_SQL, (name, day, w.get("tier", "A"), lv.get("data_tier"), lv.get("last"), lv.get("atr"),
+                                  json.dumps(lv["levels"], default=str)))  # fmt: skip
+        out[name] = len(lv["levels"])
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--day", type=dt.date.fromisoformat, default=ist_now().date())
@@ -209,6 +239,7 @@ def main() -> int:
         if not a.no_history:
             steps.append(("history", lambda: history(conn, cfg, watch, a.day, a.pace)))
         steps.append(("liquidity", lambda: grades(conn, a.day, watch)))
+        steps.append(("ledger", lambda: ledger(conn, a.day, watch)))
         for name, fn in steps:
             t0 = time.monotonic()
             try:

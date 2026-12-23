@@ -16,8 +16,8 @@
   (``risk_free_rate_daily``; the row records it). source = 'PARITY_FWD_CHAIN' (the backfill wrote 'PARITY_FWD_1M').
 * ``sr_battle_touches`` / ``sr_battle_signals`` — the battle engine's day file (sr_battle_<date>.json), upserted.
 
-A size guard pauses the chain inserts when the database passes ``max_db_bytes`` (the owner's Supabase Pro plan
-includes 8 GB) and says so in the log; it never deletes anything.
+A size guard pauses the chain inserts when the database passes ``max_db_bytes`` (90 GB: the owner's Supabase disk
+is 100 GB, owner 2026-12-23) and says so in the log; it never deletes anything.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ log = logging.getLogger("galadriel.chain_archive")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 CALC_VERSION = 1
 IV_CALC_VERSION = 2
-DEFAULT_MAX_DB_BYTES = 7_500_000_000  # under the Pro plan's 8 GB
+DEFAULT_MAX_DB_BYTES = 90_000_000_000  # the owner's Supabase disk is 100 GB (owner 2026-12-23 12:40; was 7.5 GB)
 
 CHAIN_SQL = (
     "INSERT INTO galadriel.option_chain_snapshots (snapshot_ts, expiry, strike, option_type, ltp, bid, ask, bid_qty, "
