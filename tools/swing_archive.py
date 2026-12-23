@@ -116,11 +116,17 @@ def chains(conn: Any, session: Path, day: dt.date) -> dict[str, int]:
     return per
 
 
-def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date) -> dict[str, Any]:
+PACE_MIN = 1.0  # a paced in-session backfill: at most one history request a second
+
+
+def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date, pace: float = 0.0) -> dict[str, Any]:
+    """``pace`` > 0 (seconds per request, ≥ PACE_MIN): allowed in the market window — the recorder already uses
+    most of Prime's 500/min, so a paced backfill adds at most 60 requests a minute (owner 2026-12-23 11:59)."""
     from engine.plumbing.backfill_jobs import _market_window  # noqa: PLC0415
 
-    if (why := _market_window()) is not None:
+    if pace <= 0 and (why := _market_window()) is not None:
         return {"skipped": why}
+    pace = max(pace, PACE_MIN) if pace > 0 else 0.0
     client = ss.history_client(cfg)
     out: dict[str, Any] = {}
     for w in watch:
@@ -133,11 +139,14 @@ def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date) -> d
                 start = day - dt.timedelta(days=back) if last is None else last.date()
                 if kind == "FUT" and tf == "1m" and w.get("expiry"):
                     start = max(start, day - dt.timedelta(days=MIN_BACKFILL_DAYS))
+                n0 = client.requests
                 try:
                     cs = client.candles(str(sym), res, start, day, f"swing {name} {kind} {tf}", oi=kind == "FUT")
                 except Exception as exc:  # one stock's failure is reported, the rest continue
+                    time.sleep(pace * max(1, client.requests - n0))
                     got[f"{kind}_{tf}"] = f"error: {exc!r}"[:200]
                     continue
+                time.sleep(pace * max(1, client.requests - n0))
                 rows = ss.candle_rows(name, kind, tf, str(sym), cs)
                 with conn.transaction(), conn.cursor() as cur:
                     cur.executemany(ss.CANDLE_SQL, rows)
@@ -174,12 +183,22 @@ def main() -> int:
     ap.add_argument("--day", type=dt.date.fromisoformat, default=ist_now().date())
     ap.add_argument("--no-replay", action="store_true")
     ap.add_argument("--no-history", action="store_true")
+    ap.add_argument("--names", default="", help="comma-separated stocks only (default: the whole watchlist)")
+    ap.add_argument(
+        "--pace",
+        type=float,
+        default=0.0,
+        help=f"history: seconds per request (≥ {PACE_MIN}); allows a backfill in the market window",
+    )
     a = ap.parse_args()
     cfg = startup()
     session: Path | None = recordings_dir() / a.day.isoformat()
     if session is not None and not session.exists():
         session = None
     watch = _watch(session, cfg)
+    if a.names:
+        only = {n.strip().upper() for n in a.names.split(",") if n.strip()}
+        watch = [w for w in watch if str(w["name"]).upper() in only]
     report: dict[str, Any] = {"day": a.day.isoformat(), "stocks": [w["name"] for w in watch]}
     with psycopg.connect(os.environ["ENGINE_DSN"], autocommit=True, connect_timeout=10) as conn:
         steps: list[tuple[str, Any]] = []
@@ -188,7 +207,7 @@ def main() -> int:
         if session is not None:
             steps.append(("chains", lambda: chains(conn, session, a.day)))
         if not a.no_history:
-            steps.append(("history", lambda: history(conn, cfg, watch, a.day)))
+            steps.append(("history", lambda: history(conn, cfg, watch, a.day, a.pace)))
         steps.append(("liquidity", lambda: grades(conn, a.day, watch)))
         for name, fn in steps:
             t0 = time.monotonic()
