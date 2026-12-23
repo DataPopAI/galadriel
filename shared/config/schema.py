@@ -40,6 +40,8 @@ class SystemConfig(_Desk):
     TBT_OPTION_RECENTER_SEC: int  # provisional; Least time between re-centring the option depth strikes on spot (each re-centre resubscribes two sockets and waits for their snapshots)
     WATCHLIST: list[str]  # set; owner 2026-12-21 13:55: swing watchlist
     WATCHLIST_CHAIN_SEC: int  # set; provisional
+    WATCHLIST_EXTRA: list[str]  # set; owner 2026-12-23: Tier B stocks (no TBT)
+    WATCHLIST_CHAIN_SEC_EXTRA: int  # set; provisional
     WATCHLIST_CHAIN_STRIKES: int  # set
     TBT_OPTION_STRIKES: Mapping[str, float]  # set; Owner 2026-12-07 09:54: Prime TBT depth for the trade expiry's at-the-money options. Prime: 15 TBT symbols, 3 connections × 5 (Plans & Limits page, read 2026-12-07); futures keep connection 1, the 5 strikes nearest spot stream CE on connection 2 and PE on connection 3. STANDARD: 1 symbol (the futures) — none
     VETO_TTL_SEC: int  # set; M26.11, M33.3

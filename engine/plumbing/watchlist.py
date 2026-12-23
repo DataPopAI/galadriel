@@ -139,8 +139,13 @@ class StockChainPoller:
     def __init__(  # noqa: PLR0917
         self, items: Sequence[WatchItem], fetch: Callable[[str, str], Any], acquire: Callable[[], bool],
         record: Callable[[int, Mapping[str, Any]], None], every_sec: float, in_window: Callable[[], bool],
+        extra: Sequence[WatchItem] = (), extra_every_sec: float | None = None,
     ) -> None:  # fmt: skip
         self.items = [i for i in items if i.eq]
+        # Tier B (owner 2026-12-23): polled every extra_every_sec, interleaved with the Tier A pairs, which come round
+        # extra_every_sec / every_sec times per cycle
+        self.extra = [i for i in extra if i.eq and i.name not in {x.name for x in self.items}]
+        self.extra_every_sec = float(extra_every_sec or every_sec)
         self.fetch, self.acquire, self.record = fetch, acquire, record
         self.every_sec, self.in_window = float(every_sec), in_window
         self.expiries: dict[str, list[tuple[str, str]]] = {}  # name → [(date dd-mm-yyyy, epoch)], nearest first
@@ -149,7 +154,22 @@ class StockChainPoller:
         self.stop = threading.Event()
 
     def _pairs(self) -> list[tuple[WatchItem, int]]:
-        return [(it, e) for it in self.items for e in range(self.EXPIRIES)]
+        """One cycle (``cycle_sec``): each Tier A pair ``reps`` times, each Tier B pair once, evenly interleaved."""
+        a = [(it, e) for it in self.items for e in range(self.EXPIRIES)]
+        b = [(it, e) for it in self.extra for e in range(self.EXPIRIES)]
+        if not b:
+            return a
+        reps = self.reps
+        chunks = [b[k::reps] for k in range(reps)]
+        return [p for k in range(reps) for p in (*a, *chunks[k])]
+
+    @property
+    def reps(self) -> int:
+        return max(1, round(self.extra_every_sec / self.every_sec)) if self.extra else 1
+
+    @property
+    def cycle_sec(self) -> float:
+        return self.every_sec * self.reps
 
     def step(self) -> None:
         pairs = self._pairs()
@@ -163,8 +183,9 @@ class StockChainPoller:
         if known is not None and e >= len(known):
             return
         ts = "" if known is None else known[e][1]
-        if not self.acquire():
+        if not self.acquire():  # the budget is full: the same pair goes out on the next turn (no gap in its cadence)
             self.stats["skipped_budget"] += 1
+            self.k -= 1
             return
         try:
             resp = self.fetch(str(it.eq), ts)
@@ -189,7 +210,7 @@ class StockChainPoller:
                                      "resp": resp})  # fmt: skip
 
     def run(self) -> None:
-        gap = self.every_sec / max(1, len(self._pairs()))
+        gap = self.cycle_sec / max(1, len(self._pairs()))
         while not self.stop.is_set():
             if self.in_window():
                 self.step()

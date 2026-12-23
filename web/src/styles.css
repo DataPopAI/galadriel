@@ -3422,3 +3422,10 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
 .so-table table.so-full .side-head th { text-align: center; font-size: 11px; color: var(--muted); }
 .so-table table.so-full td.bu { font-weight: 600; text-align: center; }
 .so-table table.so-full thead { position: sticky; top: 0; z-index: 2; background: var(--panel, #0f1724); }
+/* watchlist tiers and search (owner 2026-12-23) */
+.wl-search { margin: 4px 0 6px; padding: 4px 8px; background: var(--bg, #0b1220); color: inherit; border: 1px solid var(--line, #2a3342); border-radius: 4px; font-size: 12px; }
+.wl-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.wl-ghead { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted, #94a3b8); padding: 4px 2px 2px; border-bottom: 1px solid var(--line, #2a3342); }
+.wl-chg { font-size: 11px; margin-left: auto; margin-right: 8px; font-variant-numeric: tabular-nums; }
+.wl-chg.up { color: #4cd18a; }
+.wl-chg.down { color: #ff7b80; }

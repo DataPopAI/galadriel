@@ -167,6 +167,8 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
         "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},
     }
     out = swing_levels(ctx)
+    # which order-book evidence the confirmation had: TBT (50-level depth) or L1 (Tier B: data socket only)
+    out["data_tier"] = "TBT" if any((r[1] or {}).get("data_tier") != "L1" for r in obs if r[1]) else "L1"
     _levels_cache[name] = (time.time(), out)
     return out
 
@@ -210,8 +212,17 @@ def picks(conn: Any, state: Path, name: str) -> dict[str, Any]:
     return out
 
 
-def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
-    """Each stock's latest liquidity grade and its last two daily closes."""
+def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> list[dict[str, Any]]:
+    """Each stock's latest liquidity grade and its last two daily closes; the live price and change from the data
+    socket (state/swing/quotes.json) while the recorder streams."""
+    live: dict[str, Any] = {}
+    if state is not None:
+        try:
+            q = json.loads((state / "swing" / "quotes.json").read_text())
+            if time.time() - float(q.get("ts") or 0) <= QUOTE_MAX_AGE_SEC:
+                live = q.get("stocks") or {}
+        except (OSError, ValueError):
+            live = {}
     out = []
     for n in names:
         liq = conn.execute(
@@ -226,6 +237,10 @@ def watchlist(conn: Any, names: Sequence[str]) -> list[dict[str, Any]]:
         ).fetchall()
         last = float(px[0][0]) if px else None
         prev = float(px[1][0]) if len(px) > 1 else None
+        eq = (live.get(n) or {}).get("EQ") or {}
+        if eq.get("ltp"):  # in the session: the live price against the previous close
+            prev = float(eq["prev_close"]) if eq.get("prev_close") else last
+            last = float(eq["ltp"])
         out.append({
             "name": n,
             "liquidity": None if liq is None else liq[0],

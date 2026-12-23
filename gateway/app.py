@@ -696,9 +696,8 @@ def _swing_refresher() -> None:
     session for every watchlist stock (engine/plumbing/swing_view.refresh_loop)."""
     from engine.plumbing.paths import state_dir  # noqa: PLC0415
     from engine.plumbing.swing_view import refresh_loop  # noqa: PLC0415
-    from shared.config import startup  # noqa: PLC0415
 
-    names = [str(x).upper() for x in startup().system.WATCHLIST]
+    names = _swing_names()
 
     def connect() -> Any:
         return psycopg.connect(_dsn(), autocommit=True)
@@ -707,12 +706,25 @@ def _swing_refresher() -> None:
                      daemon=True).start()  # fmt: skip
 
 
-def _swing_name(u: str) -> str | None:
-    """A watchlist stock's name, or None (only configured names are served)."""
+def _swing_names() -> list[str]:
+    """Tier A (WATCHLIST, TBT depth) then Tier B (WATCHLIST_EXTRA, owner 2026-12-23), each name once."""
     from shared.config import startup  # noqa: PLC0415
 
+    sysc = startup().system
+    a = [str(x).upper() for x in sysc.WATCHLIST]
+    return a + [n for n in (str(x).upper() for x in getattr(sysc, "WATCHLIST_EXTRA", []) or []) if n not in a]
+
+
+def _swing_tier(name: str) -> str:
+    from shared.config import startup  # noqa: PLC0415
+
+    return "A" if name in {str(x).upper() for x in startup().system.WATCHLIST} else "B"
+
+
+def _swing_name(u: str) -> str | None:
+    """A watchlist stock's name, or None (only configured names are served)."""
     n = u.strip().upper()
-    return n if n in {str(x).upper() for x in startup().system.WATCHLIST} else None
+    return n if n in set(_swing_names()) else None
 
 
 def _swing_fetch(now: dt.datetime) -> Any:
@@ -738,12 +750,13 @@ def api_swing_watchlist(request: Request) -> Response:
     """The swing watchlist (owner 2026-12-21 13:55): each stock's liquidity grade and last daily close."""
     if not _authed(request):
         return _unauth()
+    from engine.plumbing.paths import state_dir  # noqa: PLC0415
     from engine.plumbing.swing_view import watchlist  # noqa: PLC0415
-    from shared.config import startup  # noqa: PLC0415
 
-    names = [str(x).upper() for x in startup().system.WATCHLIST]
+    names = _swing_names()
     with psycopg.connect(_dsn(), autocommit=True) as conn:
-        return _jr({"stocks": watchlist(conn, names)})
+        rows = watchlist(conn, names, state_dir())
+    return _jr({"stocks": [{**r, "tier": _swing_tier(r["name"])} for r in rows]})
 
 
 @app.get("/api/swing/chart")

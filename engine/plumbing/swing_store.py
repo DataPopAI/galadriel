@@ -36,7 +36,7 @@ from engine.plumbing.clock import IST
 log = logging.getLogger("galadriel.swing")
 
 SAMPLE_SEC = 5  # order-book summary sampling (a swing view needs the day's picture, not every second)
-CHAIN_SNAPSHOT_MIN = 15
+CHAIN_SNAPSHOT_MIN = 5  # owner 2026-12-23 11:32: every 5 minutes (every poll stays in the recording)
 IMB_KEYS = ("I1", "I5", "I10", "I20", "I50")
 MAX_ITEMS = 200
 # liquidity (futures), recalibrated on the first recorded session (21 Dec 2026: watchlist futures traded ₹157 cr –
@@ -236,6 +236,108 @@ def replay_watchlist(session: Path, watch: Sequence[Mapping[str, Any]], cfg: Any
     for t, w in pending.items():
         log.warning("watchlist %s (%s): no TBT snapshot in the recording", w["name"], t)
     return out
+
+
+def replay_l1(session: Path, watch: Sequence[Mapping[str, Any]], t_open: dt.time,
+              t_close: dt.time) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """Tier B (owner 2026-12-23: no TBT depth): order flow from the data socket alone, per stock future. Each print
+    comes from the cumulative volume (the order-book desk's ``TradeDeriver``) and is classified by the desk's own
+    ``Classifier`` against the same message's best bid / ask (quote rule; tick rule between them) — the TBT book's
+    top level replaced by the data socket's. Per minute: volume, buy / sell / unclassified, delta and footprint
+    cells; per day (sampled every SAMPLE_SEC): the median spread and the level-1 imbalance (I1)."""
+    from engine.ob.flow import Classifier, Side, TradeDeriver  # noqa: PLC0415
+    from engine.plumbing.recorder import Kind  # noqa: PLC0415
+    from engine.plumbing.replay import merged  # noqa: PLC0415
+
+    day = dt.date.fromisoformat(session.name)
+    open_ns = int(dt.datetime.combine(day, t_open, IST).timestamp() * 1e9)
+    close_ns = int(dt.datetime.combine(day, t_close, IST).timestamp() * 1e9)
+    sample_ns = SAMPLE_SEC * 1_000_000_000
+    by_t = {str(w["fut"]): w for w in watch if w.get("fut")}
+    st: dict[str, dict[str, Any]] = {}
+    for t, w in by_t.items():
+        tick = float(w.get("tick") or 0.05)
+        st[t] = {"name": str(w["name"]), "tick": tick, "der": TradeDeriver(tick), "cls": Classifier(),
+                 "bars": {}, "spread": [], "i1": [], "next": None, "bid": None, "ask": None, "bq": None,
+                 "aq": None, "prints": 0, "uncl": 0}  # fmt: skip
+    for _stream, rec in merged(session, ["data"]):
+        if rec.kind is not Kind.JSON:
+            continue
+        msg = rec.json()
+        sym = msg.get("symbol") if isinstance(msg, dict) else None
+        x = st.get(str(sym)) if sym else None
+        if x is None:
+            continue
+        tick = x["tick"]
+        bid, ask = msg.get("bid_price"), msg.get("ask_price")
+        if bid and ask and float(ask) >= float(bid) > 0:
+            x["bid"], x["ask"] = round(float(bid) / tick), round(float(ask) / tick)
+            x["bq"], x["aq"] = msg.get("bid_size"), msg.get("ask_size")
+        ltt = msg.get("last_traded_time")
+        trade_ns = int(ltt) * 1_000_000_000 if ltt else (rec.exch_ns or rec.local_ns)
+        if open_ns <= rec.local_ns < close_ns:
+            if x["next"] is None:
+                x["next"] = rec.local_ns - rec.local_ns % sample_ns + sample_ns
+            while rec.local_ns >= x["next"]:
+                if x["bid"] is not None and x["ask"] is not None:
+                    x["spread"].append(float(x["ask"] - x["bid"]))
+                    bq, aq = float(x["bq"] or 0), float(x["aq"] or 0)
+                    if bq + aq > 0:
+                        x["i1"].append((bq - aq) / (bq + aq))
+                x["next"] += sample_ns
+        rp = x["der"].on_quote(msg, rec.local_ns, trade_ns)
+        if rp is None or not open_ns <= trade_ns < close_ns:
+            continue
+        pr = x["cls"].classify(rp, x["bid"], x["ask"], 0.0 if x["bid"] is not None else None, 1.0)
+        m = trade_ns - trade_ns % 60_000_000_000
+        b = x["bars"].setdefault(m, {"volume": 0, "buy": 0, "sell": 0, "uncl": 0, "cells": {}})
+        cell = b["cells"].setdefault(rp.price_ticks, [0, 0, 0])  # [bid (sell) vol, ask (buy) vol, unclassified]
+        b["volume"] += rp.qty
+        x["prints"] += 1
+        if pr.side is Side.BUY:
+            b["buy"] += rp.qty
+            cell[1] += rp.qty
+        elif pr.side is Side.SELL:
+            b["sell"] += rp.qty
+            cell[0] += rp.qty
+        else:
+            b["uncl"] += rp.qty
+            cell[2] += rp.qty
+            x["uncl"] += 1
+    out: dict[str, dict[str, Any]] = {}
+    for t, x in st.items():
+        if not x["bars"]:
+            continue
+        i1 = x["i1"]
+        out[x["name"]] = {
+            "symbol": t, "tick": x["tick"],
+            "minutes": [(m, x["bars"][m]) for m in sorted(x["bars"])],
+            "summary": {
+                "data_tier": "L1", "samples": len(x["spread"]),
+                "spread_ticks_median": statistics.median(x["spread"]) if x["spread"] else None,
+                "depth5_value_median": None,
+                "imbalance": {"I1": None if not i1 else {
+                    "mean": round(statistics.fmean(i1), 4), "median": round(statistics.median(i1), 4),
+                    "buy_share": round(sum(v >= 0.2 for v in i1) / len(i1), 3),
+                    "sell_share": round(sum(v <= -0.2 for v in i1) / len(i1), 3), "n": len(i1)}},
+                "absorption": [], "signals": [], "trap_zones": [], "clusters": [], "rows": [],
+            },
+            "quality": {"data_tier": "L1", "prints": x["prints"],
+                        "unclassified_pct": round(100 * x["uncl"] / x["prints"], 1) if x["prints"] else None},
+        }  # fmt: skip
+    return out
+
+
+def flow_rows_l1(name: str, res: Mapping[str, Any], day: dt.date) -> list[tuple[Any, ...]]:
+    """``replay_l1`` minutes → swing_flow_1m rows (the same columns as the TBT tier)."""
+    tick, cvd, rows = float(res["tick"]), 0, []
+    for m, b in res["minutes"]:
+        delta = int(b["buy"]) - int(b["sell"])
+        cvd += delta
+        cells = [[round(k * tick, 4), c[0], c[1], c[2]] for k, c in sorted(b["cells"].items())]
+        rows.append((name, dt.datetime.fromtimestamp(m / 1e9, tz=IST), day, res["symbol"], int(b["volume"]),
+                     int(b["buy"]), int(b["sell"]), int(b["uncl"]), delta, cvd, json.dumps(cells)))  # fmt: skip
+    return rows
 
 
 def flow_rows(name: str, res: Mapping[str, Any], day: dt.date) -> list[tuple[Any, ...]]:

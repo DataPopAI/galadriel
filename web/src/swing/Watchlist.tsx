@@ -1,4 +1,5 @@
-import { useSwingPoll, type WatchStock } from "./useSwing";
+import { useState } from "react";
+import { fmt, useSwingPoll, type WatchStock } from "./useSwing";
 
 /** The swing watchlist (owner 2026-12-21 13:55): one row per stock with only its liquidity meter (High / Medium /
  *  Low, graded daily after the session from futures turnover, spread and top-5 depth); hover for the reason.
@@ -12,9 +13,25 @@ export function Watchlist({
 }): React.JSX.Element {
   const [body, err] = useSwingPoll<{ stocks: WatchStock[] }>(
     "/api/swing/watchlist",
-    300_000,
+    30_000,
   );
-  const stocks = body?.stocks ?? [];
+  const [q, setQ] = useState("");
+  const all = body?.stocks ?? [];
+  const f = q.trim().toUpperCase();
+  const shown = f ? all.filter((s) => s.name.includes(f)) : all;
+  // owner 2026-12-23: Tier A streams the 50-level TBT order book (Prime's 15 slots); Tier B has everything else
+  const groups: readonly [string, string, readonly WatchStock[]][] = [
+    [
+      "TBT order book",
+      "50-level depth, order flow and the full S/R confirmation",
+      shown.filter((s) => (s.tier ?? "A") === "A"),
+    ],
+    [
+      "Other F&O",
+      "no TBT depth (Prime allows 15): order flow from the data socket; levels, options and picks the same",
+      shown.filter((s) => s.tier === "B"),
+    ],
+  ];
   return (
     <div className="watchlist">
       <div className="wl-head">
@@ -35,36 +52,65 @@ export function Watchlist({
       {body === null && !err ? (
         <div className="muted wl-err">loading…</div>
       ) : null}
-      {stocks.map((s) => {
-        const g = s.liquidity;
-        const lvl = g === "HIGH" ? 3 : g === "MEDIUM" ? 2 : g === "LOW" ? 1 : 0;
-        return (
-          <button
-            type="button"
-            key={s.name}
-            className={`wl-row${selected === s.name ? " sel" : ""}`}
-            onClick={() => {
-              onSelect(s.name);
-            }}
-            title={
-              g
-                ? `Liquidity ${g} (${s.liquidity_date ?? ""}): ${s.liquidity_why ?? ""}`
-                : "Liquidity not graded yet: the first grade is written after the session's store"
-            }
-          >
-            <span className="wl-name">{s.name}</span>
-            <span
-              className={`liq-meter l${String(lvl)}`}
-              aria-label={`liquidity ${g ?? "unknown"}`}
-            >
-              <i />
-              <i />
-              <i />
-              <b>{g ? `${g.slice(0, 1)}${g.slice(1).toLowerCase()}` : "—"}</b>
-            </span>
-          </button>
-        );
-      })}
+      <input
+        className="wl-search"
+        type="search"
+        placeholder={`search ${String(all.length)} stocks`}
+        value={q}
+        onChange={(e) => {
+          setQ(e.target.value);
+        }}
+      />
+      {groups.map(([title, why, list]) =>
+        list.length ? (
+          <div key={title} className="wl-group">
+            <div className="wl-ghead" title={why}>
+              {title} <span className="muted">({list.length})</span>
+            </div>
+            {list.map((s) => {
+              const g = s.liquidity;
+              const lvl =
+                g === "HIGH" ? 3 : g === "MEDIUM" ? 2 : g === "LOW" ? 1 : 0;
+              return (
+                <button
+                  type="button"
+                  key={s.name}
+                  className={`wl-row${selected === s.name ? " sel" : ""}`}
+                  onClick={() => {
+                    onSelect(s.name);
+                  }}
+                  title={
+                    g
+                      ? `Liquidity ${g} (${s.liquidity_date ?? ""}): ${s.liquidity_why ?? ""}`
+                      : "Liquidity not graded yet: the first grade is written after the session's store"
+                  }
+                >
+                  <span className="wl-name">{s.name}</span>
+                  {s.change_pct !== null ? (
+                    <span
+                      className={`wl-chg ${s.change_pct >= 0 ? "up" : "down"}`}
+                    >
+                      {s.change_pct >= 0 ? "+" : ""}
+                      {fmt(s.change_pct)}%
+                    </span>
+                  ) : null}
+                  <span
+                    className={`liq-meter l${String(lvl)}`}
+                    aria-label={`liquidity ${g ?? "unknown"}`}
+                  >
+                    <i />
+                    <i />
+                    <i />
+                    <b>
+                      {g ? `${g.slice(0, 1)}${g.slice(1).toLowerCase()}` : "—"}
+                    </b>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null,
+      )}
     </div>
   );
 }

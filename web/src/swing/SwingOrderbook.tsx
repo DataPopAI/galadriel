@@ -48,7 +48,11 @@ export function SwingOrderbook({ name }: { name: string }): React.JSX.Element {
         <b>{name} order book</b>
         <span className="muted">
           {b?.session_date
-            ? `session ${b.session_date} · ${b.symbol ?? ""} · 50-level TBT replay`
+            ? `session ${b.session_date} · ${b.symbol ?? ""} · ${
+                (s as { data_tier?: string } | undefined)?.data_tier === "L1"
+                  ? "Tier B: no TBT depth (Prime allows 15 symbols) — order flow from the data socket, level-1 spread and imbalance only"
+                  : "50-level TBT replay"
+              }`
             : "no stored session yet: the first order-book picture is written after the next session"}
         </span>
       </div>

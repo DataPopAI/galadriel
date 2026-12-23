@@ -100,6 +100,7 @@ class RecorderService:
         self.tbt_watch: list[TbtFeed] = []  # the watchlist futures' depth connections (owner 2026-12-21)
         self.stock_chains: StockChainPoller | None = None
         self.watch: list[Any] = []
+        self.watch_extra: list[Any] = []
         self.guard = RateLimitGuard(self.budget)
         self.clock_sync = ClockSync(
             int(self.cfg.system.CLOCK_DRIFT_WARN_MS),
@@ -199,8 +200,15 @@ class RecorderService:
         # the swing watchlist (owner 2026-12-21 13:55): each stock's future and cash line on the data socket
         self.watch = watch = resolve_watchlist(master, list(getattr(self.cfg.system, "WATCHLIST", []) or []), today)
         log.info("watchlist: %d stocks (%s)", len(watch), ", ".join(i.name for i in watch))
+        # Tier B (owner 2026-12-23): no TBT depth — data socket, quotes and option chains only
+        names_a = {i.name for i in watch}
+        extra_names = [
+            n for n in getattr(self.cfg.system, "WATCHLIST_EXTRA", []) or [] if str(n).upper() not in names_a
+        ]
+        self.watch_extra = extra = resolve_watchlist(master, extra_names, today)
+        log.info("watchlist tier B: %d stocks (%s)", len(extra), ", ".join(i.name for i in extra))
         data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options,
-                        *(x for i in watch for x in (i.fut, i.eq) if x)]  # fmt: skip
+                        *(x for i in (*watch, *extra) for x in (i.fut, i.eq) if x)]  # fmt: skip
 
         recorder = Recorder(recordings_dir(), today.isoformat())
         meta: dict[str, Any] = {
@@ -226,7 +234,7 @@ class RecorderService:
                 "tickers": options,
             },
             "hours": [hours.open.isoformat(), hours.close.isoformat()],
-            "watchlist": [i.meta() for i in watch],
+            "watchlist": [{**i.meta(), "tier": "A"} for i in watch] + [{**i.meta(), "tier": "B"} for i in extra],
         }
         for stream in ("tbt", "data", "order", "chain", "chain_sw"):
             recorder.meta(stream, time.time_ns(), meta)
@@ -251,7 +259,7 @@ class RecorderService:
         ]
         log.info("TBT depth: %s", " | ".join(",".join(g) for g in groups))
 
-        quotes = QuoteBoard(watch, state_dir() / "swing" / "quotes.json")
+        quotes = QuoteBoard([*watch, *extra], state_dir() / "swing" / "quotes.json")
 
         def data_sink(local_ns: int, exch_ns: int, msg: Any) -> None:
             recorder.json("data", local_ns, exch_ns, msg)
@@ -282,7 +290,7 @@ class RecorderService:
         data.start()
         order.start()
         chain_thread = self._start_chain_poller(rec, recorder, today)
-        stock_chains = self._start_stock_chains(rec, recorder, watch)
+        stock_chains = self._start_stock_chains(rec, recorder, watch, extra)
         candle_thread = self._start_candle_poller(rec, recorder, today, fut.ticker, hours)
 
         # record until DATA_END_TIME (15:45, owner 2026-12-21 03:52) or the close + POST_CLOSE_MIN, whichever is later
@@ -442,9 +450,12 @@ class RecorderService:
             "candles": None if self.candles is None else dict(self.candles.stats),
         }
 
-    def _start_stock_chains(self, rec: TokenRecord, recorder: Recorder, watch: list[Any]) -> StockChainPoller | None:
-        """The watchlist stocks' option chains, round robin (engine/plumbing/watchlist.py)."""
-        if not watch:
+    def _start_stock_chains(
+        self, rec: TokenRecord, recorder: Recorder, watch: list[Any], extra: list[Any] | None = None,
+    ) -> StockChainPoller | None:  # fmt: skip
+        """The watchlist stocks' option chains, round robin (engine/plumbing/watchlist.py): Tier A every
+        WATCHLIST_CHAIN_SEC, Tier B (WATCHLIST_EXTRA) every WATCHLIST_CHAIN_SEC_EXTRA."""
+        if not watch and not extra:
             self.stock_chains = None
             return None
         model = fyersModel.FyersModel(client_id=rec.app_id, token=rec.access_token, is_async=False,
@@ -459,6 +470,7 @@ class RecorderService:
             watch, fetch, lambda: self.budget.try_acquire(Category.DATA, Priority.CHAIN, time.monotonic()),
             lambda ns, obj: _record_stock_chain(recorder, ns, obj),
             float(getattr(self.cfg.system, "WATCHLIST_CHAIN_SEC", 60)), lambda: a <= ist_now().time() < b,
+            extra=extra or [], extra_every_sec=float(getattr(self.cfg.system, "WATCHLIST_CHAIN_SEC_EXTRA", 60)),
         )  # fmt: skip
         p.start()
         return p
@@ -517,7 +529,7 @@ class RecorderService:
         return th
 
 
-CHAIN_RECORD_SEC = 30  # a stock expiry's chain is recorded at most this often (polled every WATCHLIST_CHAIN_SEC)
+CHAIN_RECORD_SEC = 14  # every poll is recorded (Tier A every 15 s, Tier B every 30 s; owner 2026-12-23 11:32)
 CHAIN_HIST_SEC = 300  # the intraday OI history kept per expiry: one sample per 5 minutes …
 CHAIN_HIST_KEEP = 90  # … for the whole session (7.5 hours)
 _chain_rec_last: dict[tuple[str, int], int] = {}

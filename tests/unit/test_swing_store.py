@@ -91,10 +91,10 @@ def test_chain_rows_one_per_window_per_expiry() -> None:
     objs = [(base + k * m, {"underlying": "SBIN", "expiry": "30-12-2026", "resp": _resp(800 + k)}) for k in range(20)]
     objs += [(base + k * m, {"underlying": "SBIN", "expiry": "27-01-2027", "resp": _resp(800 + k)}) for k in range(5)]
     rows = ss.chain_rows(objs, TODAY)
-    assert len(rows) == 3  # Dec: 10:00–10:14 and 10:15–10:19; Jan: 10:00–10:04
+    assert len(rows) == 5  # 5-minute windows (owner 2026-12-23): Dec 10:00, 10:05, 10:10, 10:15; Jan 10:00
     assert {r[1] for r in rows} == {dt.date(2026, 12, 30), dt.date(2027, 1, 27)}
     dec = [r for r in rows if r[1] == dt.date(2026, 12, 30)]
-    assert dec[0][4] == 814  # the last poll of the first window
+    assert dec[0][4] == 804  # the last poll of the first window
 
 
 def test_combine_three_expiries_weights_oi_and_gamma() -> None:
@@ -239,3 +239,51 @@ def test_chain_snapshot_reads_the_nested_greeks_of_options_chain_v3() -> None:
     assert summary["atm_iv"] == 28.71
     # vendor greeks present: nothing is recomputed
     assert not fill_greeks(strikes, spot, exp, dt.datetime(2026, 4, 20, 10, 0, tzinfo=dt.UTC))
+
+
+def test_stock_chain_poller_two_tiers_and_budget_retry() -> None:
+    a = [SimpleNamespace(name="A", eq="NSE:A-EQ")]
+    b = [SimpleNamespace(name=n, eq=f"NSE:{n}-EQ") for n in ("B1", "B2")]
+    p = StockChainPoller(a, lambda s, t: {}, lambda: True, lambda ns, o: None, 15, lambda: True,  # type: ignore[arg-type]
+                         extra=b, extra_every_sec=30)  # type: ignore[arg-type]  # fmt: skip
+    pairs = p._pairs()
+    assert p.cycle_sec == 30
+    assert sum(1 for it, _ in pairs if it.name == "A") == 2 * 3  # Tier A twice per 30 s cycle
+    assert sum(1 for it, _ in pairs if it.name == "B1") == 3  # Tier B once
+    # a refused budget slot retries the same pair on the next turn
+    ok = iter([False, True])
+    calls: list[str] = []
+    q = StockChainPoller(a, lambda s, t: calls.append(s) or {}, lambda: next(ok), lambda ns, o: None, 15,  # type: ignore[arg-type, func-returns-value]
+                         lambda: True)  # fmt: skip
+    q.step()
+    q.step()
+    assert calls == ["NSE:A-EQ"]
+    assert q.k == 1
+
+
+def test_replay_l1_classifies_data_socket_prints(tmp_path) -> None:
+    from engine.plumbing.recorder import Recorder
+
+    s = 1_000_000_000
+    t0 = int(dt.datetime(2026, 12, 3, 9, 15, tzinfo=ss.IST).timestamp()) * s
+    rec = Recorder(tmp_path, "2026-12-03")
+    fut = "NSE:TCS26DECFUT"
+    vol = 1000
+    rec.json("data", t0, t0, {"symbol": fut, "ltp": 3000.0, "vol_traded_today": vol, "last_traded_time": t0 // s,
+                              "bid_price": 2999.9, "ask_price": 3000.1, "bid_size": 600, "ask_size": 200})  # fmt: skip
+    for i in range(1, 121):  # two minutes: buys at the ask in the first, sells at the bid in the second
+        t = t0 + i * s
+        vol += 100
+        px = 3000.1 if i <= 60 else 2999.9
+        q = {"bid_price": 2999.9, "ask_price": 3000.1, "bid_size": 600, "ask_size": 200}
+        rec.json("data", t, t, {"symbol": fut, "ltp": px, "vol_traded_today": vol, "last_traded_time": t // s, **q})
+    rec.close()
+    watch = [{"name": "TCS", "fut": fut, "tick": 0.1, "lot": 175, "tier": "B"}]
+    res = ss.replay_l1(tmp_path / "2026-12-03", watch, dt.time(9, 15), dt.time(15, 30))
+    r = res["TCS"]
+    assert r["summary"]["data_tier"] == "L1"
+    assert r["summary"]["spread_ticks_median"] == 2
+    assert r["summary"]["imbalance"]["I1"]["mean"] == 0.5
+    rows = ss.flow_rows_l1("TCS", r, dt.date(2026, 12, 3))
+    assert [(x[5], x[6]) for x in rows] == [(5900, 0), (100, 5900), (0, 100)]  # buys at the ask, then sells at the bid
+    assert rows[-1][9] == 6000 - 6000  # CVD back to zero after the selling minute

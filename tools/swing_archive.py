@@ -5,7 +5,7 @@
 Run by ops/postsession.sh every trading day. Steps, each independent (one failing never stops the others):
 
 1. replay the day's recording: per stock future its order flow per minute and its order-book day summary;
-2. the recorded stock option-chain polls → one snapshot per 15 minutes per stock;
+2. the recorded stock option-chain polls → one snapshot per 5 minutes per stock (every poll stays in the recording);
 3. candles from the history API (futures and cash, 1-minute and daily; a first run backfills 90 days of minutes
    and 400 days of daily bars; later runs fetch only what is missing) — refused 08:45–15:45 on weekdays;
 4. each stock's liquidity grade for the day.
@@ -48,7 +48,11 @@ def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
                 if "watchlist" in m:
                     last = m
         if last is not None:
-            return [dict(w) for w in last["watchlist"]]
+            got = [dict(w) for w in last["watchlist"]]
+            names = {str(w["name"]) for w in got}
+            missing = [n for n in _names(cfg) if n not in names]
+            if not missing:
+                return got  # a recording made before WATCHLIST_EXTRA lists Tier A only: the rest come from the master
     try:  # no recording with the watchlist yet: read the symbol master as the recorder would
         import requests  # noqa: PLC0415
 
@@ -60,9 +64,17 @@ def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
             r = requests.get(url, timeout=60)
             r.raise_for_status()
             insts += parse_master(r.text)
-        return [i.meta() for i in resolve(SymbolMaster(insts), list(cfg.system.WATCHLIST), ist_now().date())]
+        a_names = {str(n).upper() for n in cfg.system.WATCHLIST}
+        return [{**i.meta(), "tier": "A" if i.name in a_names else "B"}
+                for i in resolve(SymbolMaster(insts), _names(cfg), ist_now().date())]  # fmt: skip
     except Exception:  # offline: cash lines only
-        return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in cfg.system.WATCHLIST]
+        return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in _names(cfg)]
+
+
+def _names(cfg: Any) -> list[str]:
+    """Tier A (WATCHLIST) then Tier B (WATCHLIST_EXTRA), each name once."""
+    out = [str(n).upper() for n in cfg.system.WATCHLIST]
+    return out + [n for n in (str(x).upper() for x in getattr(cfg.system, "WATCHLIST_EXTRA", []) or []) if n not in out]
 
 
 def _hours(session: Path) -> tuple[dt.time, dt.time]:
@@ -74,10 +86,14 @@ def _hours(session: Path) -> tuple[dt.time, dt.time]:
 
 def replay(conn: Any, cfg: Any, session: Path, watch: list[dict[str, Any]], day: dt.date) -> dict[str, Any]:
     t_open, t_close = _hours(session)
-    res = ss.replay_watchlist(session, [w for w in watch if w.get("fut")], cfg, t_open, t_close)
+    tier_a = [w for w in watch if w.get("fut") and w.get("tier", "A") == "A"]
+    tier_b = [w for w in watch if w.get("fut") and w.get("tier") == "B"]
+    res = ss.replay_watchlist(session, tier_a, cfg, t_open, t_close)
+    # Tier B (no TBT): order flow from the data socket's prints and best bid / ask
+    res_b = ss.replay_l1(session, tier_b, t_open, t_close) if tier_b else {}
     out = {}
-    for name, r in res.items():
-        rows = ss.flow_rows(name, r, day)
+    for name, r in [*res.items(), *res_b.items()]:
+        rows = ss.flow_rows_l1(name, r, day) if name in res_b else ss.flow_rows(name, r, day)
         with conn.transaction(), conn.cursor() as cur:
             cur.executemany(ss.FLOW_SQL, rows)
             cur.execute(ss.OB_SQL, (name, day, r["symbol"], json.dumps(r["summary"], default=str),

@@ -19,6 +19,8 @@ export interface WatchStock {
   readonly liquidity_date: string | null;
   readonly last: number | null;
   readonly change_pct: number | null;
+  /** A: 50-level TBT order book (Prime's 15 slots); B: data socket only (owner 2026-12-23) */
+  readonly tier?: "A" | "B";
 }
 
 export interface SwingBar {
