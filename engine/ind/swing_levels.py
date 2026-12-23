@@ -450,7 +450,10 @@ def swing_levels(ctx: Mapping[str, Any]) -> dict[str, Any]:
         if not set(fam) - {"pivots"}:
             continue  # a pivot alone is not a zone (as in the engine)
         wsum = sum(float(c["weight"]) for c in g)
-        price = sum(float(c["price"]) * float(c["weight"]) for c in g) / wsum
+        # weights are rounded to 3 decimals, so a cluster of tiny ones can sum to 0: then a plain average (found by
+        # the walk-forward backtest, 2026-12-23 — it raised ZeroDivisionError)
+        price = (sum(float(c["price"]) * float(c["weight"]) for c in g) / wsum if wsum > 0
+                 else sum(float(c["price"]) for c in g) / len(g))  # fmt: skip
         lo = max(min(min(float(c["low"]), float(c["price"])) for c in g), price - dist)
         hi = min(max(max(float(c["high"]), float(c["price"])) for c in g), price + dist)
         lo, hi = min(lo, price - 0.1 * a), max(hi, price + 0.1 * a)

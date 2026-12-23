@@ -164,3 +164,22 @@ def test_role_reversal_is_confirmation() -> None:
     z = {"price": 100.0, "low": 99.0, "high": 101.0}
     ev = _confirm(z, "SUPPORT", {"daily": rows}, 2.0)[1]
     assert any(e.startswith("role reversal") for e in ev)
+
+
+def test_zero_weight_cluster_does_not_divide_by_zero(monkeypatch) -> None:
+    import engine.ind.swing_levels as sl
+
+    daily = _daily()
+    last = float(daily[-1]["c"])
+    real = sl.candidates
+    p1, p2 = last * 0.5, last * 0.501  # far from every real candidate: a cluster of its own
+    zero = [{"price": p1, "low": p1, "high": p1, "weight": 0.0, "source": "prev-week low"},
+            {"price": p2, "low": p2, "high": p2, "weight": 0.0, "source": "20-session VAL"}]  # fmt: skip
+
+    def fake(ctx):
+        cands, a = real(ctx)
+        return [*cands, *zero], a
+
+    monkeypatch.setattr(sl, "candidates", fake)
+    out = swing_levels({"daily": daily, "minutes": [], "chain": {}, "ob_days": [], "day_delta": {}})
+    assert out["levels"]  # no ZeroDivisionError
