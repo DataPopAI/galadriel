@@ -654,6 +654,7 @@ class OptionDepthFeeds:
 
     def health(self) -> dict[str, Any]:
         return {
+            "strikes": self.n,  # 0: off by configuration (TBT_OPTION_STRIKES; Prime's slots go to the watchlist)
             "expiry": None if self.expiry is None else self.expiry.isoformat(),
             "atm": self.center,
             "tickers": self.tickers,

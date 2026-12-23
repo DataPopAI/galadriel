@@ -14,6 +14,7 @@ interface Health {
   data?: { connected: boolean; msgs: number };
   order?: { connected: boolean; msgs: number };
   tbt_opt?: {
+    strikes?: number;
     expiry: string | null;
     atm: number | null;
     tickers: string[];
@@ -82,6 +83,14 @@ interface It {
   }[];
 }
 
+/** The Nifty option TBT depth is configured off (no strikes; or, in older health records, no legs and no
+ *  connections at all). */
+function optDepthOff(t: Health["tbt_opt"] | undefined): boolean {
+  if (!t) return false;
+  if (t.strikes !== undefined) return t.strikes === 0;
+  return t.tickers.length === 0 && t.connected.length === 0;
+}
+
 function dot(ok: boolean | null | undefined, warn = false): string {
   return ok === null || ok === undefined
     ? "⚪"
@@ -135,14 +144,20 @@ export function ItDeskPage({
     ],
     [
       "Option depth (TBT)",
-      h?.tbt_opt
-        ? fresh &&
-          h.tbt_opt.connected.length > 0 &&
-          h.tbt_opt.connected.every(Boolean)
-        : null,
-      h?.tbt_opt
-        ? `ATM ${String(h.tbt_opt.atm ?? "—")} · ${h.tbt_opt.expiry ?? "—"} · ${String(h.tbt_opt.tickers.length)} legs · ${h.tbt_opt.msgs.toLocaleString("en-IN")} msgs · ${String(h.tbt_opt.recenters)} re-centres`
-        : "—",
+      // owner 2026-12-21 13:55: Prime's 15 TBT slots stream the watchlist futures (TBT_OPTION_STRIKES = 0), so the
+      // Nifty option depth is off by design — neutral, not a fault (owner 2026-12-23 11:56)
+      optDepthOff(h?.tbt_opt)
+        ? null
+        : h?.tbt_opt
+          ? fresh &&
+            h.tbt_opt.connected.length > 0 &&
+            h.tbt_opt.connected.every(Boolean)
+          : null,
+      optDepthOff(h?.tbt_opt)
+        ? "off by design — Prime's 15 TBT slots stream the watchlist futures (TBT_OPTION_STRIKES = 0); Nifty option prices come from the data socket and the chain"
+        : h?.tbt_opt
+          ? `ATM ${String(h.tbt_opt.atm ?? "—")} · ${h.tbt_opt.expiry ?? "—"} · ${String(h.tbt_opt.tickers.length)} legs · ${h.tbt_opt.msgs.toLocaleString("en-IN")} msgs · ${String(h.tbt_opt.recenters)} re-centres`
+          : "—",
     ],
     [
       "Order socket",
