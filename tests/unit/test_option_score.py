@@ -78,3 +78,12 @@ def test_fast_rank_picks_the_liquid_in_the_money_put_not_the_cheap_one() -> None
     ce = score_options(rows, "CE", spot, move, 1.0, rank="fast")
     assert ce
     assert ce[0]["delta"] >= 0.45
+
+
+def test_fast_rank_keeps_stock_option_spreads_of_a_few_percent() -> None:
+    """LT's closing quotes on 24 Dec were 5–7 % wide: such contracts are ranked (marked down), not dropped."""
+    row = {"type": "CE", "strike": 4200.0, "bid": 22.25, "ask": 23.55, "delta": 0.57, "gamma": 0.004,
+           "theta": -1.95, "iv": 10.08, "oi": 860475, "volume": 635600}  # fmt: skip
+    out = score_options([row], "CE", 4220.0, 27.0, 1.0, rank="fast", atm=10.08)
+    assert len(out) == 1
+    assert out[0]["factors"]["spread"] < 0.9

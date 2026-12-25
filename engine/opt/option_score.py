@@ -41,7 +41,7 @@ from typing import Any
 DELTA_BAND = (0.30, 0.70)
 MAX_SPREAD = 0.05
 FAST_DELTA_BAND = (0.45, 0.85)
-FAST_MAX_SPREAD = 0.04
+FAST_MAX_SPREAD = 0.08  # stock options close 5–7 % wide (LT 24 Dec); the spread still scales the score
 RICH_IV = 1.2
 
 

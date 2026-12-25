@@ -60,7 +60,7 @@ export function SwingFavourableCard({
         ) : rows.length === 0 ? (
           <div className="muted">
             No contract passes the filters yet (nearest expiry, |Δ| 0.45–0.85, a
-            two-sided quote, spread ≤ 4 %, open interest).
+            two-sided quote, spread ≤ 8 %, open interest).
           </div>
         ) : (
           <>
