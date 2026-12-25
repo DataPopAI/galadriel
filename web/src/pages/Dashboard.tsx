@@ -93,24 +93,6 @@ export function Dashboard({
       {/* owner 2026-12-19 23:13: the legend, session card, agent network, trading-system panel and S/R
           commentary were removed; the dashboard keeps the S/R touch and favourable-options cards, the chart,
           the options chain, the open position, the order book and the terminal */}
-      {!nifty ? (
-        <div className="lt-cards">
-          <SwingFavourableCard key={`sf-${sel}`} name={sel} />
-        </div>
-      ) : null}
-      <div className="lt-cards" hidden={!nifty}>
-        {eod?.battle ? (
-          <>
-            <BattleLevelsCard b={eod.battle} tc={eod.touches} />
-            <BattleFavourableCard b={eod.battle} />
-          </>
-        ) : (
-          <>
-            <LevelsCard tc={eod?.touches} />
-            <FavourableCard tc={eod?.touches} />
-          </>
-        )}
-      </div>
       <div className="main-grid swing">
         <div className="chart card">
           {!nifty ? (
@@ -126,6 +108,25 @@ export function Dashboard({
               {eod?.session ? (
                 <EodChart key={eod.session.date} eod={eod} />
               ) : null}
+            </>
+          )}
+        </div>
+        {/* owner 2026-12-25 13:20: the chart on top, the S/R setup cards directly below it */}
+        {!nifty ? (
+          <div className="lt-cards grid-cards">
+            <SwingFavourableCard key={`sf-${sel}`} name={sel} />
+          </div>
+        ) : null}
+        <div className="lt-cards grid-cards" hidden={!nifty}>
+          {eod?.battle ? (
+            <>
+              <BattleLevelsCard b={eod.battle} tc={eod.touches} />
+              <BattleFavourableCard b={eod.battle} />
+            </>
+          ) : (
+            <>
+              <LevelsCard tc={eod?.touches} />
+              <FavourableCard tc={eod?.touches} />
             </>
           )}
         </div>
