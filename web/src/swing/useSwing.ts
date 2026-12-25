@@ -302,7 +302,8 @@ export interface SwingPicksBody {
 }
 export interface SwingFav {
   readonly type: "CE" | "PE";
-  readonly basis: "plan" | "greeks";
+  readonly basis: "plan" | "greeks" | "fast";
+  readonly dte?: number;
   readonly strike: number;
   readonly expiry?: string | null;
   readonly ltp: number | null;

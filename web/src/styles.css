@@ -3565,9 +3565,6 @@ text.sc-pane-lbl { font-size: 10px; fill: var(--muted, #94a3b8); }
     height: auto;
     margin: 2px 4px;
   }
-  .chart-legend {
-    white-space: normal;
-  }
   .tf-btns,
   .swing-chart .tf-btns {
     flex-wrap: wrap;
@@ -3630,4 +3627,27 @@ ul.fav-why li {
   background: rgba(15, 23, 42, 0.8);
   color: #cbd5e1;
   font-size: 16px;
+}
+
+/* the hover line has its own fixed-height row (owner 2026-12-25 12:52: the chart jittered on hover — the OHLC / Δ /
+   CVD text changed width, wrapped the toolbar to a second line and resized the chart under the pointer) */
+.sc-info {
+  flex: 0 0 100%;
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.sc-info .sc-ohlc {
+  margin-left: 0;
+}
+.sc-daysep {
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-dasharray: 2 4;
+}
+text.sc-time.day {
+  fill: #e2e8f0;
+  font-weight: 600;
 }

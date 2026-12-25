@@ -52,3 +52,29 @@ def test_atm_iv_and_positioning() -> None:
     assert positioning(-1.0, 5) == "SHORT BUILDUP"
     assert positioning(1.0, -5) == "SHORT COVERING"
     assert positioning(-1.0, -5) == "LONG UNWINDING"
+
+
+def test_fast_rank_picks_the_liquid_in_the_money_put_not_the_cheap_one() -> None:
+    """LT, 24 Dec 2026 open (spot 4254.8, 29-Dec expiry, IV ~19 %): the 4300 PE (+78 % by the close) must rank
+    first, not the cheap 4200 / 4250 PE (owner 2026-12-25 12:52); volumes are the day's."""
+    spot, t, iv = 4254.8, 5 / 365, 0.19
+    vols = {("PE", 4150): 485275, ("PE", 4200): 1492575, ("PE", 4250): 556850, ("PE", 4300): 401975,
+            ("PE", 4350): 24675, ("PE", 4400): 5075, ("CE", 4100): 40950, ("CE", 4150): 65450,
+            ("CE", 4200): 634200, ("CE", 4250): 1317400, ("CE", 4300): 2462250, ("CE", 4350): 720475}  # fmt: skip
+    rows: list[dict[str, object]] = []
+    for (kind, k), v in vols.items():
+        p = black76_price(kind, spot, k, t, iv)  # type: ignore[arg-type]
+        g = black76_greeks(kind, spot, k, t, iv)  # type: ignore[arg-type]
+        assert p is not None
+        assert g is not None
+        rows.append({"type": kind, "strike": float(k), "ltp": p, "bid": p * 0.995, "ask": p * 1.005,
+                     "delta": g.delta, "gamma": g.gamma, "theta": g.theta / 365, "vega": g.vega, "iv": 19.0,
+                     "oi": 2e5, "volume": v})  # fmt: skip
+    move = spot * 0.19 / 252**0.5
+    pe = score_options(rows, "PE", spot, move, 1.0, rank="fast")
+    assert pe[0]["strike"] == 4300
+    assert all(0.45 <= abs(x["delta"]) <= 0.85 for x in pe)
+    assert "follows" in pe[0]["reason"]
+    ce = score_options(rows, "CE", spot, move, 1.0, rank="fast")
+    assert ce
+    assert ce[0]["delta"] >= 0.45

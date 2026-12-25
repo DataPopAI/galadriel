@@ -114,13 +114,41 @@ function distToSeg(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+const MON = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** Times in IST, 24-hour (owner 2026-12-25 12:52), whatever the browser's time zone: the hover reads
+ *  "Thu 24 Dec 2026 14:35 IST"; the axis shows each day's date at its first bar and HH:MM between. */
 function label(ms: number, tf: SwingTf, long = false): string {
-  const iso = new Date(ms + 330 * 60_000).toISOString();
+  const d = new Date(ms + 330 * 60_000); // IST wall clock read through the UTC getters
+  const day = `${String(d.getUTCDate())} ${MON[d.getUTCMonth()] ?? ""}`;
+  const hm = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+  if (long) {
+    const date = `${DOW[d.getUTCDay()] ?? ""} ${day} ${String(d.getUTCFullYear())}`;
+    return tf === "1d" || tf === "1w" ? date : `${date} ${hm} IST`;
+  }
+  return tf === "1d" || tf === "1w" ? day : hm;
+}
+
+/** The axis label of a day's first bar: the date (with the year in January), or the month on daily charts. */
+function dayLabel(ms: number, tf: SwingTf): string {
+  const d = new Date(ms + 330 * 60_000);
   if (tf === "1d" || tf === "1w")
-    return long ? iso.slice(0, 10) : iso.slice(2, 10);
-  return long
-    ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}`
-    : `${iso.slice(5, 10)} ${iso.slice(11, 16)}`;
+    return `${MON[d.getUTCMonth()] ?? ""} ${String(d.getUTCFullYear()).slice(2)}`;
+  return `${DOW[d.getUTCDay()] ?? ""} ${String(d.getUTCDate())} ${MON[d.getUTCMonth()] ?? ""}`;
 }
 
 function loadDrawings(key: string): Drawing[] {
@@ -666,12 +694,28 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     for (let p = Math.ceil(ylo / st) * st; p <= yhi; p += st) out.push(p);
     return out;
   }, [ylo, yhi]);
+  // axis ticks: every day's (month's, on 1D / 1W) first bar carries its date; times fill the gaps, 64 px apart
   const tTicks = useMemo(() => {
-    const every = Math.max(1, Math.ceil(vis.length / 8));
-    return vis
-      .map((b, k) => ({ b, i: a0 + k }))
-      .filter((_, k) => k % every === 0);
-  }, [vis, a0]);
+    const daily = tf === "1d" || tf === "1w";
+    const minBars = 64 / Math.max(0.01, plotW / span);
+    const key = (t: string): string => (daily ? t.slice(0, 7) : t.slice(0, 10));
+    const firsts: { b: SwingBar; i: number; day: boolean }[] = [];
+    vis.forEach((b, k) => {
+      const prev = k > 0 ? vis[k - 1] : a0 > 0 ? bars[a0 - 1] : undefined;
+      if (!prev || key(prev.t) !== key(b.t))
+        firsts.push({ b, i: a0 + k, day: true });
+    });
+    const kept: { b: SwingBar; i: number; day: boolean }[] = [];
+    for (const f of firsts)
+      if (kept.every((q) => Math.abs(q.i - f.i) >= minBars)) kept.push(f);
+    const every = Math.max(1, Math.ceil(minBars));
+    vis.forEach((b, k) => {
+      const i = a0 + k;
+      if (i % every === 0 && kept.every((q) => Math.abs(q.i - i) >= minBars))
+        kept.push({ b, i, day: false });
+    });
+    return kept.sort((p, q) => p.i - q.i);
+  }, [vis, a0, bars, tf, plotW, span]);
 
   const renderDrawing = (d: Drawing, preview: boolean): React.JSX.Element => {
     const ax = x(iOf(d.a.t));
@@ -923,50 +967,52 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                 A
               </button>
             </span>
-            {hb ? (
-              <span className="sc-ohlc">
-                {label(Date.parse(hb.t), tf, true)} O {fmt(hb.o)} H {fmt(hb.h)}{" "}
-                L {fmt(hb.l)} C{" "}
-                <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i> Vol{" "}
-                {(hb.v ?? 0).toLocaleString("en-IN")}
-                {hb.delta !== undefined && hb.delta !== null ? (
-                  <>
-                    {" "}
-                    Δ{" "}
-                    <i className={hb.delta >= 0 ? "up" : "down"}>
-                      {hb.delta > 0 ? "+" : ""}
-                      {hb.delta.toLocaleString("en-IN")}
-                    </i>{" "}
-                    CVD{" "}
-                    {(
-                      cvd[
-                        hoverI !== null && hoverI >= 0 && hoverI < n
-                          ? hoverI
-                          : n - 1
-                      ] ?? 0
-                    ).toLocaleString("en-IN")}
-                  </>
-                ) : null}
-              </span>
-            ) : null}
-            {quote?.EQ ? (
-              <span
-                className="sc-live"
-                title={`data socket, ${fmt(quote.EQ.age, 1)} s old`}
-              >
-                {" "}
-                ● LIVE {fmt(quote.EQ.ltp)}
-                {quote.EQ.chp !== undefined ? (
-                  <i className={quote.EQ.chp >= 0 ? "up" : "down"}>
-                    {" "}
-                    {quote.EQ.chp >= 0 ? "+" : ""}
-                    {fmt(quote.EQ.chp)}%
-                  </i>
-                ) : null}
-              </span>
-            ) : body && body.live_minutes > 0 ? (
-              <span className="muted"> · today live</span>
-            ) : null}
+            <div className="sc-info">
+              {hb ? (
+                <span className="sc-ohlc">
+                  {label(Date.parse(hb.t), tf, true)} O {fmt(hb.o)} H{" "}
+                  {fmt(hb.h)} L {fmt(hb.l)} C{" "}
+                  <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i>{" "}
+                  Vol {(hb.v ?? 0).toLocaleString("en-IN")}
+                  {hb.delta !== undefined && hb.delta !== null ? (
+                    <>
+                      {" "}
+                      Δ{" "}
+                      <i className={hb.delta >= 0 ? "up" : "down"}>
+                        {hb.delta > 0 ? "+" : ""}
+                        {hb.delta.toLocaleString("en-IN")}
+                      </i>{" "}
+                      CVD{" "}
+                      {(
+                        cvd[
+                          hoverI !== null && hoverI >= 0 && hoverI < n
+                            ? hoverI
+                            : n - 1
+                        ] ?? 0
+                      ).toLocaleString("en-IN")}
+                    </>
+                  ) : null}
+                </span>
+              ) : null}
+              {quote?.EQ ? (
+                <span
+                  className="sc-live"
+                  title={`data socket, ${fmt(quote.EQ.age, 1)} s old`}
+                >
+                  {" "}
+                  ● LIVE {fmt(quote.EQ.ltp)}
+                  {quote.EQ.chp !== undefined ? (
+                    <i className={quote.EQ.chp >= 0 ? "up" : "down"}>
+                      {" "}
+                      {quote.EQ.chp >= 0 ? "+" : ""}
+                      {fmt(quote.EQ.chp)}%
+                    </i>
+                  ) : null}
+                </span>
+              ) : body && body.live_minutes > 0 ? (
+                <span className="muted"> · today live</span>
+              ) : null}
+            </div>
           </div>
           <div className="chart-host" ref={host}>
             {err ? <div className="sc-msg">chart: {err}</div> : null}
@@ -1283,17 +1329,32 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                   </text>
                 </g>
               ) : null}
-              {tTicks.map(({ b, i }) => (
-                <text
-                  key={`t${b.t}`}
-                  className="sc-time"
-                  x={x(i)}
-                  y={H - 6}
-                  textAnchor="middle"
-                >
-                  {label(Date.parse(b.t), tf)}
-                </text>
+              {tTicks.map(({ b, i, day }) => (
+                <g key={`t${b.t}`}>
+                  {day ? (
+                    <line
+                      className="sc-daysep"
+                      x1={x(i) - bw / 2}
+                      x2={x(i) - bw / 2}
+                      y1={0}
+                      y2={plotH}
+                    />
+                  ) : null}
+                  <text
+                    className={`sc-time${day ? " day" : ""}`}
+                    x={x(i)}
+                    y={H - 6}
+                    textAnchor="middle"
+                  >
+                    {day
+                      ? dayLabel(Date.parse(b.t), tf)
+                      : label(Date.parse(b.t), tf)}
+                  </text>
+                </g>
               ))}
+              <text className="sc-time" x={plotW + 4} y={H - 6}>
+                IST
+              </text>
               {mouse && mouse.x < plotW && mouse.y < plotH ? (
                 <g className="sc-cross">
                   <line x1={mouse.x} x2={mouse.x} y1={0} y2={plotH} />

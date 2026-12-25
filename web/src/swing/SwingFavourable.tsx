@@ -59,8 +59,8 @@ export function SwingFavourableCard({
           <div className="muted">loading…</div>
         ) : rows.length === 0 ? (
           <div className="muted">
-            No contract passes the filters yet (|Δ| 0.30–0.70, a two-sided
-            quote, spread ≤ 6 %, open interest).
+            No contract passes the filters yet (nearest expiry, |Δ| 0.45–0.85, a
+            two-sided quote, spread ≤ 4 %, open interest).
           </div>
         ) : (
           <>
@@ -73,8 +73,10 @@ export function SwingFavourableCard({
                 ? "No side set up yet: the best call and the best put for reference"
                 : `Setup: BUY ${b.bias}`}
               {b.why.length ? ` · ${b.why.join(" · ")}` : ""}
-              {b.expiry ? ` · expiry ${b.expiry}` : ""} · analysis only, no
-              order is placed
+              {rows[0]?.expiry
+                ? ` · nearest expiry ${rows[0].expiry} (${String(fav.CE?.dte ?? fav.PE?.dte ?? "")} d): liquid contracts that follow the move, ranked by effective delta, volume, time decay and spread`
+                : ""}{" "}
+              · analysis only, no order is placed
             </div>
             <FavourableTable rows={rows} />
           </>

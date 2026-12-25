@@ -3189,9 +3189,10 @@ class SrBattle:
                 f"{waiting['decision']['direction']} setup waiting for the candle close at {waiting['level']:.0f}: "
                 f"BUY {want} if it confirms"
             )
-        # owner 2026-12-25 12:08: the favourable contracts are chosen from the chain and its greeks together
-        # (engine/opt/option_score.py: gain per rupee for a one-day 1σ move net of half a day's theta, after the
-        # spread, liquidity and IV penalties) — the signal's own contract (``held``) keeps the strike rule
+        # owner 2026-12-25: the favourable contracts are chosen from the chain and its greeks together — the fast
+        # rank of engine/opt/option_score.py (12:52: liquid contracts that follow the move, not cheap ones:
+        # effective delta over a one-day 1σ move, volume, half a day's theta, spread) — the signal's own
+        # contract (``held``) keeps the strike rule
         from engine.opt.option_score import atm_iv, score_options  # noqa: PLC0415
 
         out = []
@@ -3199,11 +3200,11 @@ class SrBattle:
         atm = atm_iv(rows, spot) if spot else None
         move = spot * atm / 100 * math.sqrt(1 / 252) if spot and atm else None
         for kind in ("CE", "PE"):
-            ranked = score_options(rows, kind, spot, move, 0.5, atm=atm) if spot and move else []
+            ranked = score_options(rows, kind, spot, move, 0.5, atm=atm, rank="fast") if spot and move else []
             if ranked:
                 best = ranked[0]
                 out.append({**best, "suits": want == kind, "alternatives": [
-                    {k: x[k] for k in ("strike", "ask", "delta", "iv", "return_pct", "payoff", "score")}
+                    {k: x[k] for k in ("strike", "ask", "delta", "volume", "score")}
                     for x in ranked[1:3]]})  # fmt: skip
                 continue
             p = self._pick(rows, kind)  # no contract passes the scorer's filters: the strike rule, as before

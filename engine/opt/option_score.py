@@ -16,7 +16,19 @@ bought at the ask. The score is the gain per rupee of premium, ``gain / ask``, s
 
 so a contract wins by paying the most for the move per rupee after costs, not by a delta band and the tightest
 spread alone. Each result carries the numbers behind its rank (gain, loss, payoff ratio, the penalties) as its reason.
-Analysis for paper trading only.
+
+``rank="fast"`` (owner 2026-12-25 12:52, after LT: the 29-Dec 4300 PE that went +78 % on 24 Dec was right, the
+cheap January 4200 that barely moved was wrong — "we need the option with more liquidity that moves quickly in any
+direction"): gain per rupee favours cheap contracts, so the fast rank scores how much of the underlying's move the
+premium follows and how liquid the contract is, with time decay as the cost:
+
+    speed    = (|Δ|·M + ½·Γ·M²) / M                      (the effective delta over the move)
+    liquid   = 0.4 + 0.6 · √(volume / the side's top volume), × 0.85 below the side's median OI
+    decay    = max(0.2, 1 − |Θ|·h / ask)                  (the share of the premium time costs over the hold)
+    score    = speed × liquid × decay × (1 − 2 · spread / mid) × (0.85 if rich IV)
+
+inside |Δ| ``FAST_DELTA_BAND`` and a spread of at most ``FAST_MAX_SPREAD``: at-the-money to in-the-money, traded
+contracts, not cheap out-of-the-money ones. Analysis for paper trading only.
 """
 
 from __future__ import annotations
@@ -28,6 +40,8 @@ from typing import Any
 
 DELTA_BAND = (0.30, 0.70)
 MAX_SPREAD = 0.05
+FAST_DELTA_BAND = (0.45, 0.85)
+FAST_MAX_SPREAD = 0.04
 RICH_IV = 1.2
 
 
@@ -67,10 +81,14 @@ def positioning(ltp_ch: Any, oi_ch: Any) -> str | None:
 
 def score_options(
     rows: Sequence[Mapping[str, Any]], kind: str, spot: float, move: float, hold_days: float, *,
-    delta_band: tuple[float, float] = DELTA_BAND, max_spread: float = MAX_SPREAD, atm: float | None = None,
+    delta_band: tuple[float, float] | None = None, max_spread: float | None = None, atm: float | None = None,
+    rank: str = "value",
 ) -> list[dict[str, Any]]:  # fmt: skip
     """The side's contracts ranked best first. ``rows``: chain legs with type (CE / PE), strike, bid, ask, ltp,
     delta, gamma, theta (per day), vega, iv, oi, oi_change, volume and optionally ltp_ch, symbol."""
+    fast = rank == "fast"
+    band = delta_band or (FAST_DELTA_BAND if fast else DELTA_BAND)
+    max_sp = max_spread if max_spread is not None else FAST_MAX_SPREAD if fast else MAX_SPREAD
     legs = [r for r in rows if str(r.get("type")) == kind]
     if not legs or spot <= 0 or move <= 0:
         return []
@@ -79,6 +97,7 @@ def score_options(
     vols = [x for r in legs if (x := _f(r.get("volume"))) is not None and x > 0]
     oi_med = statistics.median(ois) if ois else 0.0
     vol_med = statistics.median(vols) if vols else 0.0
+    vol_top = max(vols) if vols else 0.0
     out: list[dict[str, Any]] = []
     for r in legs:
         d, g, th = _f(r.get("delta")), _f(r.get("gamma")) or 0.0, _f(r.get("theta"))
@@ -86,23 +105,39 @@ def score_options(
         oi, vol = _f(r.get("oi")) or 0.0, _f(r.get("volume")) or 0.0
         if d is None or b is None or a is None or b <= 0 or a <= b or oi <= 0:
             continue
-        if not delta_band[0] <= abs(d) <= delta_band[1]:
+        if not band[0] <= abs(d) <= band[1]:
             continue
         mid = (a + b) / 2
         spread = (a - b) / mid
-        if spread > max_spread:
+        if spread > max_sp:
             continue
         decay = (th or 0.0) * hold_days
         gain = abs(d) * move + 0.5 * g * move * move + decay
         loss = -abs(d) * move + 0.5 * g * move * move + decay
         iv = _iv_pct(r.get("iv"))
         rich = atm is not None and iv is not None and iv > RICH_IV * atm
-        factors = {"spread": round(1 - 2 * spread, 3), "oi": 0.85 if oi < oi_med else 1.0,
-                   "volume": 0.9 if vol < vol_med else 1.0, "iv": 0.85 if rich else 1.0}  # fmt: skip
-        score = gain / a * math.prod(factors.values())
+        if fast:
+            speed = (abs(d) * move + 0.5 * g * move * move) / move
+            liquid = 0.4 + 0.6 * math.sqrt(vol / vol_top) if vol_top > 0 else 0.4
+            dec = max(0.2, 1 - abs(th or 0.0) * hold_days / a)
+            factors = {"speed": round(speed, 3), "liquidity": round(liquid, 3), "decay": round(dec, 3),
+                       "spread": round(1 - 2 * spread, 3), "oi": 0.85 if oi < oi_med else 1.0,
+                       "iv": 0.85 if rich else 1.0}  # fmt: skip
+            score = math.prod(factors.values())
+        else:
+            factors = {"spread": round(1 - 2 * spread, 3), "oi": 0.85 if oi < oi_med else 1.0,
+                       "volume": 0.9 if vol < vol_med else 1.0, "iv": 0.85 if rich else 1.0}  # fmt: skip
+            score = gain / a * math.prod(factors.values())
         pos = positioning(r.get("ltp_ch"), r.get("oi_change"))
         why = (
-            f"for a {move:.1f}-pt move in {hold_days:g} d: +{gain:.2f} vs {loss:.2f} on {a:.2f} paid "
+            (
+                f"follows {factors['speed'] * 100:.0f}% of the move, volume {vol:,.0f} "
+                f"({vol / vol_top * 100 if vol_top else 0:.0f}% of the most traded {kind}), time costs "
+                f"{(1 - factors['decay']) * 100:.0f}% of the premium over {hold_days:g} d; "
+                if fast
+                else ""
+            )
+            + f"for a {move:.1f}-pt move in {hold_days:g} d: +{gain:.2f} vs {loss:.2f} on {a:.2f} paid "
             f"({gain / a * 100:+.0f}% / {loss / a * 100:+.0f}%); Δ {d:.2f} Γ {g:.4f} "
             f"Θ {th if th is not None else 0:.2f}/d; spread {spread * 100:.1f}%"
             + (f"; IV {iv:.1f}% vs ATM {atm:.1f}%" if iv is not None and atm is not None else "")
