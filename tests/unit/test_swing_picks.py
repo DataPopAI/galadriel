@@ -89,3 +89,25 @@ def test_favourable_has_both_sides_even_when_waiting() -> None:
     assert set(fav) == {"CE", "PE"}
     assert fav["CE"]["delta"] > 0 > fav["PE"]["delta"]
     assert fav["CE"]["reason"]
+
+
+def test_favourable_relaxes_when_no_put_passes() -> None:
+    """LT after the 24-Dec close: the near puts are 12 % wide or too deep — a relaxed pass still names one."""
+    from engine.opt.swing_picks import favourable
+
+    snap = {"expiry": "2026-12-29", "strikes": [
+        {"strike": 4200.0, "ce_bid": 22.25, "ce_ask": 23.55, "ce_ltp": 22.9, "ce_delta": 0.57, "ce_gamma": 0.008,
+         "ce_theta": -1.95, "ce_iv": 10.08, "ce_oi": 860475, "ce_vol": 635600,
+         "pe_bid": 16.0, "pe_ask": 16.95, "pe_ltp": 16.6, "pe_delta": -0.43, "pe_gamma": 0.008, "pe_theta": -1.95,
+         "pe_iv": 10.08, "pe_oi": 391300, "pe_vol": 1493800},
+        {"strike": 4250.0, "ce_bid": 7.7, "ce_ask": 8.05, "ce_ltp": 7.9, "ce_delta": 0.24, "ce_gamma": 0.006,
+         "ce_theta": -1.78, "ce_iv": 11.72, "ce_oi": 240450, "ce_vol": 1322650,
+         "pe_bid": 46.1, "pe_ask": 52.0, "pe_ltp": 51.5, "pe_delta": -0.76, "pe_gamma": 0.006, "pe_theta": -1.78,
+         "pe_iv": 11.72, "pe_oi": 113750, "pe_vol": 557550},
+    ]}  # fmt: skip
+    at = dt.datetime(2026, 12, 25, 13, 0, tzinfo=IST)
+    fav = favourable([snap], 4220.0, at)
+    assert fav["CE"]["strike"] == 4200.0
+    assert fav["CE"]["relaxed"] is False
+    assert fav["PE"]["relaxed"] is True
+    assert fav["PE"]["reason"].startswith("relaxed filters")

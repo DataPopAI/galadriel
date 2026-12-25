@@ -170,6 +170,8 @@ def chain_rows(snap: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 FAST_MIN_DTE = 2  # the nearest expiry until 2 days before it, then the next month
 FAST_HOLD_DAYS = 1.0
+RELAXED_DELTA_BAND = (0.35, 0.92)  # the second pass when no contract passes the fast rank's filters
+RELAXED_MAX_SPREAD = 0.15
 
 
 def favourable(snaps: Sequence[Mapping[str, Any]], spot: float, at: dt.datetime) -> dict[str, Any]:
@@ -192,9 +194,17 @@ def favourable(snaps: Sequence[Mapping[str, Any]], spot: float, at: dt.datetime)
     out: dict[str, Any] = {}
     for side in ("CE", "PE"):
         ranked = score_options(rows, side, spot, move, FAST_HOLD_DAYS, atm=atm, rank="fast")
+        relaxed = False
+        if not ranked:  # e.g. after the close the stock-option quotes widen: a looser pass, said in the reason
+            ranked = score_options(rows, side, spot, move, FAST_HOLD_DAYS, atm=atm, rank="fast",
+                                   delta_band=RELAXED_DELTA_BAND, max_spread=RELAXED_MAX_SPREAD)  # fmt: skip
+            relaxed = bool(ranked)
+        if relaxed:
+            ranked[0]["reason"] = (f"relaxed filters (no {side} with |Δ| 0.45–0.85 and spread ≤ 8 %): "
+                                   + ranked[0]["reason"])  # fmt: skip
         if ranked:
             out[side] = {
-                **ranked[0], "basis": "fast", "expiry": str(snap["expiry"])[:10],
+                **ranked[0], "basis": "fast", "relaxed": relaxed, "expiry": str(snap["expiry"])[:10],
                 "dte": (_date(snap["expiry"]) - today).days,
                 "alternatives": [{k: x[k] for k in ("strike", "ask", "delta", "volume", "score")} for x in ranked[1:3]],
             }  # fmt: skip
