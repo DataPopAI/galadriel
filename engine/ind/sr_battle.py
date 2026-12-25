@@ -3189,9 +3189,24 @@ class SrBattle:
                 f"{waiting['decision']['direction']} setup waiting for the candle close at {waiting['level']:.0f}: "
                 f"BUY {want} if it confirms"
             )
+        # owner 2026-12-25 12:08: the favourable contracts are chosen from the chain and its greeks together
+        # (engine/opt/option_score.py: gain per rupee for a one-day 1σ move net of half a day's theta, after the
+        # spread, liquidity and IV penalties) — the signal's own contract (``held``) keeps the strike rule
+        from engine.opt.option_score import atm_iv, score_options  # noqa: PLC0415
+
         out = []
+        spot = _f(price)
+        atm = atm_iv(rows, spot) if spot else None
+        move = spot * atm / 100 * math.sqrt(1 / 252) if spot and atm else None
         for kind in ("CE", "PE"):
-            p = self._pick(rows, kind)
+            ranked = score_options(rows, kind, spot, move, 0.5, atm=atm) if spot and move else []
+            if ranked:
+                best = ranked[0]
+                out.append({**best, "suits": want == kind, "alternatives": [
+                    {k: x[k] for k in ("strike", "ask", "delta", "iv", "return_pct", "payoff", "score")}
+                    for x in ranked[1:3]]})  # fmt: skip
+                continue
+            p = self._pick(rows, kind)  # no contract passes the scorer's filters: the strike rule, as before
             if p is None:
                 continue
             b, a_ = float(p["bid"]), float(p["ask"])
@@ -3211,7 +3226,7 @@ class SrBattle:
                         "liquidity": "GOOD" if mid and (a_ - b) / mid <= 0.01 else "FAIR" if mid and (a_ - b) / mid
                         <= 0.02 else "THIN",
                         "suits": want == kind,
-                        "reason": "delta band 0.45–0.65, tightest spread (the system's strike rule)"})  # fmt: skip
+                        "reason": "no contract passed the greeks scorer: |Δ| 0.45–0.65, tightest spread"})  # fmt: skip
         return {"rows": out, "for": want, "why": why, "price": price, "held": held}
 
 

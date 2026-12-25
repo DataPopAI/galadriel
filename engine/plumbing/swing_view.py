@@ -1,10 +1,16 @@
 """What the dashboard's swing view shows (owner 2026-12-21 13:55): the watchlist with its liquidity meter, a stock's
-chart at 30 minutes, 1 hour, 4 hours, 1 day or 1 week, its option chain and its order-book picture.
+chart at 5, 15 or 30 minutes, 1 hour, 4 hours, 1 day or 1 week, its option chain and its order-book picture.
 
-Bars are built from the stored candles (``swing_candles``; migrations/0031_swing.sql): 30-minute, 1-hour and 4-hour
-bars from the 1-minute candles, aligned on the session open (09:15 — so 4-hour bars are 09:15–13:15 and 13:15–15:30,
-as on NSE charts); daily bars as stored; weekly bars from the daily ones, Monday to Friday. Today's minutes, before
-the post-session store has them, come from the history API (cached a minute). Read-only: nothing here writes."""
+Bars are built from the stored candles (``swing_candles``; migrations/0031_swing.sql): 5-, 15- and 30-minute,
+1-hour and 4-hour bars from the 1-minute candles, aligned on the session open (09:15 — so 4-hour bars are
+09:15–13:15 and 13:15–15:30, as on NSE charts); daily bars as stored; weekly bars from the daily ones, Monday to
+Friday. Today's minutes, before the post-session store has them, come from the history API (cached a minute).
+
+Order flow per bar (owner 2026-12-25: delta, volume coloured by bar delta and CVD, as on the Nifty chart): the stock
+future's classified minutes — stored (``swing_flow_1m``: the TBT replay for Tier A, the data-socket replay for Tier
+B) and, for today, the recorder's live minutes (``state/swing/flow_live.json``, engine/plumbing/watchlist.LiveFlow).
+Expected range per session (engine/ind/expected_range.py, the Nifty chart's method): σ from the previous session's
+ATM IV of the stock's options (``swing_chain``), bands from the session's open. Read-only: nothing here writes."""
 
 from __future__ import annotations
 
@@ -18,12 +24,14 @@ from typing import Any
 
 from engine.plumbing.clock import IST
 
-TF_MIN = {"30m": 30, "1h": 60, "4h": 240}
-TFS = ("30m", "1h", "4h", "1d", "1w")
-LOOKBACK_DAYS = {"30m": 30, "1h": 60, "4h": 90, "1d": 400, "1w": 1500}
+TF_MIN = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}  # 5m and 15m: owner 2026-12-25
+TFS = ("5m", "15m", "30m", "1h", "4h", "1d", "1w")
+LOOKBACK_DAYS = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 90, "1d": 400, "1w": 1500}
 OPEN_MIN = 9 * 60 + 15
 LIVE_TTL_SEC = 60.0
 _cache: dict[str, tuple[float, list[tuple[dt.datetime, float, float, float, float, float]]]] = {}
+
+log = logging.getLogger(__name__)
 
 Bar = tuple[dt.datetime, float, float, float, float, float]  # start, o, h, l, c, v
 
@@ -104,11 +112,152 @@ def chart(
             day_bar = (dt.datetime.combine(d0, dt.time(0, 0), IST), live[0][1], max(b[2] for b in live),
                        min(b[3] for b in live), live[-1][4], sum(b[5] for b in live))  # fmt: skip
             rows = [r for r in rows if r[0].astimezone(IST).date() != d0] + [day_bar]
-    return {"underlying": name, "tf": tf, "kind": kind, "bars": aggregate(rows, tf), "live_minutes": len(live)}
+    bars = aggregate(rows, tf)
+    return {"underlying": name, "tf": tf, "kind": kind, "bars": bars, "live_minutes": len(live)}
+
+
+def _bucket(t: dt.datetime, tf: str) -> str:
+    """The start of the ``tf`` bar holding ``t``, as ``aggregate`` names it."""
+    t = t.astimezone(IST)
+    if tf == "1w":
+        return dt.datetime.combine(t.date() - dt.timedelta(days=t.weekday()), dt.time(0, 0), IST).isoformat()
+    if tf == "1d":
+        return dt.datetime.combine(t.date(), dt.time(0, 0), IST).isoformat()
+    m = TF_MIN[tf]
+    k = (t.hour * 60 + t.minute - OPEN_MIN) // m
+    return (dt.datetime.combine(t.date(), dt.time(0, 0), IST) + dt.timedelta(minutes=OPEN_MIN + k * m)).isoformat()
+
+
+FlowMin = tuple[
+    dt.datetime, int, int, int, int
+]  # minute start, volume, bought at the ask, sold at the bid, unclassified
+
+
+def flow_minutes(
+    conn: Any, state: Path, name: str, since: dt.datetime, now: dt.datetime, *, daily: bool = False,
+) -> tuple[list[FlowMin], str]:  # fmt: skip
+    """The stock future's classified minutes since ``since``: stored ones, then today's live ones from the recorder
+    when the store has none for today. Returns (minutes oldest first, today's source: "stored" / "live" / "none")."""
+    sql = (  # daily and weekly charts: one row a session (min(ts) keeps it inside the session)
+        "SELECT min(ts), sum(volume), sum(buy_vol), sum(sell_vol), sum(uncl_vol) FROM galadriel.swing_flow_1m "
+        "WHERE underlying = %s AND ts >= %s GROUP BY session_date ORDER BY 1"
+        if daily
+        else "SELECT ts, volume, buy_vol, sell_vol, uncl_vol FROM galadriel.swing_flow_1m WHERE underlying = %s "
+        "AND ts >= %s ORDER BY ts"
+    )
+    rows = conn.execute(sql, (name, since)).fetchall()
+    out: list[FlowMin] = [(r[0], int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in rows]
+    today = now.astimezone(IST).date()
+    if out and out[-1][0].astimezone(IST).date() == today:
+        return out, "stored"
+    try:
+        body = json.loads((state / "swing" / "flow_live.json").read_text())
+    except (OSError, ValueError):
+        return out, "none"
+    if body.get("day") != today.isoformat():
+        return out, "none"
+    live = ((body.get("stocks") or {}).get(name) or {}).get("m") or []
+    for m in live:
+        try:
+            out.append((dt.datetime.fromtimestamp(int(m[0]), tz=IST), int(m[1]), int(m[2]), int(m[3]), int(m[4])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out, "live" if live else "none"
+
+
+def add_flow(bars: list[dict[str, Any]], minutes: Iterable[FlowMin], tf: str) -> int:
+    """Each bar's futures order flow: ``fv`` (classified volume), ``buy``, ``sell``, ``delta`` = buy − sell;
+    ``delta`` None where no minute was recorded. Returns how many bars carry flow."""
+    acc: dict[str, list[int]] = {}
+    for ts, v, bv, sl, _u in minutes:
+        a = acc.setdefault(_bucket(ts, tf), [0, 0, 0])
+        a[0] += v
+        a[1] += bv
+        a[2] += sl
+    n = 0
+    for bar in bars:
+        got = acc.get(bar["t"])
+        if got is None:
+            bar["delta"] = None
+            continue
+        bar["fv"], bar["buy"], bar["sell"], bar["delta"] = got[0], got[1], got[2], got[1] - got[2]
+        n += 1
+    return n
+
+
+def prev_atm_iv(conn: Any, name: str, since: dt.date) -> dict[dt.date, float]:
+    """Each session's closing ATM IV (the last snapshot of the nearest expiry, swing_chain) since ``since``."""
+    rows = conn.execute(
+        "SELECT DISTINCT ON (session_date) session_date, (summary->>'atm_iv')::float FROM galadriel.swing_chain "
+        "WHERE underlying = %s AND session_date >= %s AND summary ? 'atm_iv' AND summary->>'atm_iv' IS NOT NULL "
+        "ORDER BY session_date, expiry, ts DESC",
+        (name, since),
+    ).fetchall()
+    return {r[0]: float(r[1]) for r in rows if r[1]}
+
+
+def expected_ranges(
+    minutes: Sequence[Bar], ivs: Mapping[dt.date, float], calib: Mapping[str, Any], now: dt.datetime,
+    sessions: int = 30,
+) -> dict[str, Any]:  # fmt: skip
+    """Each session's expected-range bands (engine/ind/expected_range.bands: the Nifty chart's method) from its
+    open and the PREVIOUS session's ATM IV; today's with the live projection from its high / low so far. A session
+    without a previous ATM IV has none. The calibration table is the Nifty one ("iv"): it is not yet calibrated on
+    the stocks, and the bands say so."""
+    from engine.ind.expected_range import bands, sigma_of  # noqa: PLC0415
+
+    by_day: dict[dt.date, list[Bar]] = {}
+    for b in minutes:
+        by_day.setdefault(b[0].astimezone(IST).date(), []).append(b)
+    days = sorted(by_day)
+    today = now.astimezone(IST).date()
+    out: list[dict[str, Any]] = []
+    cur = None
+    for d in days[-sessions:]:
+        prev = [k for k in ivs if k < d]
+        if not prev:
+            continue
+        sig, table = sigma_of(None, ivs[max(prev)])
+        rows = by_day[d]
+        o, h, lo = rows[0][1], max(r[2] for r in rows), min(r[3] for r in rows)
+        live = d == today
+        t_now = now.astimezone(IST)
+        minute = t_now.hour * 60 + t_now.minute - OPEN_MIN
+        eb = bands(o, sig, table, calib, h if live else None, lo if live else None, minute if live else None)
+        if eb is None:
+            continue
+        eb |= {"day": d.isoformat(), "iv_prev": round(ivs[max(prev)], 2), "iv_day": max(prev).isoformat()}
+        if live:
+            cur = eb
+        else:
+            eb["actual"] = {"high": round(h, 2), "low": round(lo, 2)}
+            out.append(eb)
+    return {"today": cur, "days": out, "calibration": "Nifty ATM-IV table (8 years); not yet calibrated on stocks"}
 
 
 def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> dict[str, Any]:
     body = chart(conn, name, tf, f"NSE:{name}-EQ", **kw)
+    now = kw.get("now") or dt.datetime.now(IST)
+    bars = body["bars"]
+    try:  # order flow per bar (owner 2026-12-25)
+        since = dt.datetime.fromisoformat(bars[0]["t"]) if bars else now - dt.timedelta(days=LOOKBACK_DAYS[tf])
+        mins, src = flow_minutes(conn, state, name, since, now, daily=tf not in TF_MIN)
+        body["flow"] = {"bars": add_flow(bars, mins, tf), "today": src, "instrument": "FUT"}
+    except Exception as exc:  # the chart draws without flow
+        log.warning("swing flow %s: %r", name, exc)
+        body["flow"] = {"bars": 0, "today": "none", "note": f"order flow failed: {exc!r}"[:200]}
+    if tf in TF_MIN:
+        try:  # the expected range of each session, as on the Nifty chart
+            from engine.ind.expected_range import load_calib  # noqa: PLC0415
+
+            d0 = dt.datetime.fromisoformat(bars[0]["t"]).date() if bars else now.date()
+            day_rows = [(dt.datetime.fromisoformat(b["t"]), b["o"], b["h"], b["l"], b["c"], b["v"] or 0) for b in bars]
+            ivs = prev_atm_iv(conn, name, d0 - dt.timedelta(days=7))
+            body["expected_range"] = expected_ranges(day_rows, ivs, load_calib(state / "expected_range_calib.json"),
+                                                     now)  # fmt: skip
+        except Exception as exc:
+            log.warning("swing expected range %s: %r", name, exc)
+            body["expected_range"] = None
     try:
         lv = levels(conn, state, name)
     except Exception as exc:  # the chart draws without levels

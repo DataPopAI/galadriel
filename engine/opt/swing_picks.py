@@ -154,6 +154,66 @@ def pick_strikes(
     return out[:PICKS_PER_SIDE]
 
 
+FALLBACK_HOLD_SESSIONS = 5  # no plan for a side: scored on a 1σ move over this many sessions
+FALLBACK_HOLD_DAYS = 7.0  # … and a week of theta
+
+
+def chain_rows(snap: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A stored stock chain's strikes as one row per leg (the scorer's input)."""
+    out = []
+    for k in snap.get("strikes") or []:
+        for s in ("ce", "pe"):
+            out.append({"type": s.upper(), "strike": k.get("strike"), "expiry": str(snap.get("expiry"))[:10],
+                        "ltp": k.get(f"{s}_ltp"), "bid": k.get(f"{s}_bid"), "ask": k.get(f"{s}_ask"),
+                        "delta": k.get(f"{s}_delta"), "gamma": k.get(f"{s}_gamma"), "theta": k.get(f"{s}_theta"),
+                        "vega": k.get(f"{s}_vega"), "iv": k.get(f"{s}_iv"), "oi": k.get(f"{s}_oi"),
+                        "oi_change": k.get(f"{s}_oich"), "volume": k.get(f"{s}_vol"),
+                        "ltp_ch": k.get(f"{s}_ltpch")})  # fmt: skip
+    return out
+
+
+def favourable(
+    snap: Mapping[str, Any], spot: float, picks: Mapping[str, Sequence[Mapping[str, Any]]], at: dt.datetime,
+) -> dict[str, Any]:  # fmt: skip
+    """The best call and the best put of the swing expiry (owner 2026-12-25 12:08: both sides, chosen from the
+    chain and the greeks): the plan's pick (Black-76 repriced at the target and the stop) where the side has one,
+    else the greeks scorer (engine/opt/option_score.py) on a 1σ move over FALLBACK_HOLD_SESSIONS sessions."""
+    from engine.opt.option_score import atm_iv, positioning, score_options  # noqa: PLC0415
+
+    rows = chain_rows(snap)
+    by = {(r["type"], _f(r["strike"])): r for r in rows}
+    atm = atm_iv(rows, spot)
+    out: dict[str, Any] = {}
+    for side in ("CE", "PE"):
+        ps = picks.get(side) or []
+        if ps:
+            b = dict(ps[0])
+            leg = by.get((side, b["strike"])) or {}
+            b.update({"type": side, "oi_change": _f(leg.get("oi_change")), "volume": _f(leg.get("volume")),
+                      "positioning_today": positioning(leg.get("ltp_ch"), leg.get("oi_change")),
+                      "liquidity": None if b.get("spread_pct") is None else "GOOD" if b["spread_pct"] <= 1
+                      else "FAIR" if b["spread_pct"] <= 2 else "THIN", "basis": "plan",
+                      "reason": (f"plan to the {'resistance' if side == 'CE' else 'support'}: worth "
+                                 f"{b['value_at_target']:g} at the target / {b['value_at_stop']:g} at the stop "
+                                 f"(Black-76 at its IV {b['iv']:g}%, after theta), bought at {b['entry']:g}: "
+                                 f"R:R {b['rr']:g}")})  # fmt: skip
+            out[side] = b
+            continue
+        move = spot * (atm or 0) / 100 * math.sqrt(FALLBACK_HOLD_SESSIONS / 252)
+        ranked = score_options(rows, side, spot, move, FALLBACK_HOLD_DAYS, max_spread=MAX_SPREAD, atm=atm)
+        if ranked:
+            out[side] = {
+                **ranked[0],
+                "basis": "greeks",
+                "dte": (_date(snap["expiry"]) - at.astimezone(IST).date()).days,
+            }
+    return out
+
+
+def _date(v: Any) -> dt.date:
+    return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v)[:10])
+
+
 def swing_picks(
     spot: float | None, atr: float | None, levels: Sequence[Mapping[str, Any]],
     snaps: Sequence[Mapping[str, Any]], *, at: dt.datetime, lot: int | None = None,
@@ -166,11 +226,6 @@ def swing_picks(
     if not spot or not atr or not levels:
         base["why"].append("no swing levels or price yet")
         return base
-    p = plan(spot, atr, levels)
-    base["plan"] = p
-    if not p["sides"]:
-        base["why"].append("needs a support below and a resistance above the price")
-        return base
     today = at.astimezone(IST).date()
     snap = None
     for sn in sorted(snaps, key=lambda s: str(s.get("expiry"))):
@@ -182,9 +237,17 @@ def swing_picks(
     if snap is None:
         base["why"].append(f"no expiry with at least {MIN_DTE} days left")
         return base
+    p = plan(spot, atr, levels)
+    base["plan"] = p
+    if not p["sides"]:
+        base["why"].append("needs a support below and a resistance above the price")
+        base["expiry"] = str(snap["expiry"])[:10]
+        base["favourable"] = favourable(snap, spot, {}, at)  # both sides from the greeks scorer
+        return base
     base["expiry"] = str(snap["expiry"])[:10]
     for side in ("CE", "PE"):
         base["picks"][side] = pick_strikes(side, snap, spot, p["sides"][side], at)
+    base["favourable"] = favourable(snap, spot, base["picks"], at)
     ok = [s for s in ("CE", "PE") if p["sides"][s]["ok"] and base["picks"][s]]
     if ok:
         base["bias"] = max(ok, key=lambda s: p["sides"][s]["rr"])

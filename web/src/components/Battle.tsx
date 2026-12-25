@@ -220,9 +220,16 @@ export interface FavRow2 {
   readonly oi_change: number | null;
   readonly volume: number | null;
   readonly positioning_today: string | null;
-  readonly liquidity: string;
+  readonly liquidity: string | null;
   readonly suits: boolean;
   readonly reason: string;
+  /** owner 2026-12-25: the greeks scorer's numbers (engine/opt/option_score.py) */
+  readonly gain?: number;
+  readonly loss?: number;
+  readonly payoff?: number | null;
+  readonly return_pct?: number;
+  readonly score?: number;
+  readonly expiry?: string | null;
 }
 export interface Battle {
   readonly atr5: number | null;
@@ -553,64 +560,109 @@ export function BattleFavourableCard({
                   : ` · bid now ${fx(f.held.bid_now, 2)} (${f.held.premium_change !== null && f.held.premium_change >= 0 ? "+" : ""}${f.held.premium_change?.toFixed(2) ?? "—"})`}
               </div>
             ) : null}
-            <table className="lt-table">
-              <thead>
-                <tr>
-                  <th>Contract</th>
-                  <th>LTP</th>
-                  <th>Bid / ask (spread)</th>
-                  <th>Δ</th>
-                  <th>Γ</th>
-                  <th>Θ</th>
-                  <th>Vega</th>
-                  <th>IV</th>
-                  <th>OI (ΔOI)</th>
-                  <th>Volume</th>
-                  <th>Positioning</th>
-                  <th>Liquidity</th>
-                  <th>Suits</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr
-                    key={r.type}
-                    className={r.suits ? "cur" : ""}
-                    title={`${r.symbol ?? ""} · ${r.reason}`}
-                  >
-                    <td className={r.type === "CE" ? "up" : "down"}>
-                      {fx(r.strike, 0)} {r.type}
-                    </td>
-                    <td>{r.ltp === null ? "—" : fx(r.ltp, 2)}</td>
-                    <td>
-                      {fx(r.bid, 2)} / {fx(r.ask, 2)} (
-                      {r.spread_pct === null ? "—" : `${fx(r.spread_pct, 2)}%`})
-                    </td>
-                    <td>{r.delta === null ? "—" : fx(r.delta, 2)}</td>
-                    <td>{r.gamma === null ? "—" : fx(r.gamma, 4)}</td>
-                    <td>{r.theta === null ? "—" : fx(r.theta, 1)}</td>
-                    <td>{r.vega === null ? "—" : fx(r.vega, 1)}</td>
-                    <td>
-                      {r.iv === null
-                        ? "—"
-                        : `${(r.iv > 1 ? r.iv : r.iv * 100).toFixed(1)}%`}
-                    </td>
-                    <td>
-                      {big(r.oi)} ({(r.oi_change ?? 0) > 0 ? "+" : ""}
-                      {big(r.oi_change)})
-                    </td>
-                    <td>{big(r.volume)}</td>
-                    <td>{words(r.positioning_today)}</td>
-                    <td>{words(r.liquidity)}</td>
-                    <td>{r.suits ? "✓ setup" : ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <FavourableTable rows={rows} />
           </>
         )}
       </div>
     </div>
+  );
+}
+
+/** The favourable call and put with their greeks and why each was chosen (Nifty battle card and the stock card). */
+export function FavourableTable({
+  rows,
+}: {
+  rows: readonly FavRow2[];
+}): React.JSX.Element {
+  return (
+    <>
+      <table className="lt-table">
+        <thead>
+          <tr>
+            <th>Contract</th>
+            <th>LTP</th>
+            <th>Bid / ask (spread)</th>
+            <th>Δ</th>
+            <th>Γ</th>
+            <th>Θ</th>
+            <th>Vega</th>
+            <th>IV</th>
+            <th>OI (ΔOI)</th>
+            <th>Volume</th>
+            <th>Positioning</th>
+            <th>Liquidity</th>
+            <th title="the premium change for a favourable 1σ move of the underlying (and the same move the wrong way), after theta">
+              Move your way / against
+            </th>
+            <th>Suits</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr
+              key={r.type}
+              className={r.suits ? "cur" : ""}
+              title={`${r.symbol ?? ""} · ${r.reason}`}
+            >
+              <td className={r.type === "CE" ? "up" : "down"}>
+                {fx(r.strike, 0)} {r.type}
+              </td>
+              <td>{r.ltp === null ? "—" : fx(r.ltp, 2)}</td>
+              <td>
+                {fx(r.bid, 2)} / {fx(r.ask, 2)} (
+                {r.spread_pct === null ? "—" : `${fx(r.spread_pct, 2)}%`})
+              </td>
+              <td>{r.delta === null ? "—" : fx(r.delta, 2)}</td>
+              <td>{r.gamma === null ? "—" : fx(r.gamma, 4)}</td>
+              <td>{r.theta === null ? "—" : fx(r.theta, 1)}</td>
+              <td>{r.vega === null ? "—" : fx(r.vega, 1)}</td>
+              <td>
+                {r.iv === null
+                  ? "—"
+                  : `${(r.iv > 1 ? r.iv : r.iv * 100).toFixed(1)}%`}
+              </td>
+              <td>
+                {big(r.oi)} ({(r.oi_change ?? 0) > 0 ? "+" : ""}
+                {big(r.oi_change)})
+              </td>
+              <td>{big(r.volume)}</td>
+              <td>{words(r.positioning_today)}</td>
+              <td>{words(r.liquidity)}</td>
+              <td>
+                {r.return_pct === undefined ? (
+                  "—"
+                ) : (
+                  <>
+                    <i className="up">
+                      {r.return_pct >= 0 ? "+" : ""}
+                      {fx(r.return_pct, 0)}%
+                    </i>{" "}
+                    /{" "}
+                    <i className="down">
+                      {r.loss !== undefined && r.ask
+                        ? `${fx((r.loss / r.ask) * 100, 0)}%`
+                        : "—"}
+                    </i>
+                    {r.payoff ? ` · ${fx(r.payoff, 1)}×` : ""}
+                  </>
+                )}
+              </td>
+              <td>{r.suits ? "✓ setup" : ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <ul className="fav-why">
+        {rows.map((r) => (
+          <li key={`w${r.type}`} className={r.type === "CE" ? "up" : "down"}>
+            <b>
+              {fx(r.strike, r.strike % 1 ? 1 : 0)} {r.type}
+            </b>
+            : {r.reason}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

@@ -100,6 +100,93 @@ class QuoteBoard:
                 log.warning("quotes not written: %s", exc)
 
 
+FLOW_WRITE_SEC = 5.0
+
+
+class LiveFlow:
+    """Today's order flow per stock future, live (owner 2026-12-25: delta, volume coloured by bar delta and CVD on
+    every watchlist chart, as on the Nifty chart). The same method as the post-session Tier B replay
+    (engine/plumbing/swing_store.replay_l1): each print from the data socket's cumulative volume (the order-book
+    desk's ``TradeDeriver``), classified by its ``Classifier`` against the same message's best bid / ask. Per minute
+    [start epoch s, volume, bought at the ask, sold at the bid, unclassified], written to ``path``
+    (state/swing/flow_live.json) at most every FLOW_WRITE_SEC. The stored minutes (swing_flow_1m; TBT for Tier A)
+    replace these once the post-session archive has run."""
+
+    def __init__(self, items: Sequence[WatchItem], path: Path, t_open: dt.time, t_close: dt.time) -> None:
+        from engine.ob.flow import Classifier, TradeDeriver  # noqa: PLC0415
+
+        self.path = path
+        self.t_open, self.t_close = t_open, t_close
+        self._deriver, self._classifier = TradeDeriver, Classifier
+        self.items = {i.fut: i for i in items}
+        self.day: dt.date | None = None
+        self.st: dict[str, dict[str, Any]] = {}
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    def _window(self, day: dt.date) -> tuple[int, int]:
+        from engine.plumbing.clock import IST  # noqa: PLC0415
+
+        a = dt.datetime.combine(day, self.t_open, IST).timestamp()
+        b = dt.datetime.combine(day, self.t_close, IST).timestamp()
+        return int(a * 1e9), int(b * 1e9)
+
+    def update(self, msg: Any, local_ns: int, now: float | None = None) -> None:
+        from engine.ob.flow import Side  # noqa: PLC0415
+        from engine.plumbing.clock import IST  # noqa: PLC0415
+
+        if not isinstance(msg, Mapping):
+            return
+        sym = str(msg.get("symbol"))
+        item = self.items.get(sym)
+        if item is None:
+            return
+        day = dt.datetime.fromtimestamp(local_ns / 1e9, IST).date()
+        if day != self.day:  # a new session starts from nothing
+            self.day, self.st = day, {}
+        x = self.st.get(sym)
+        if x is None:
+            tk = float(item.tick or 0.05)
+            x = self.st[sym] = {"der": self._deriver(tk), "cls": self._classifier(), "bid": None, "ask": None,
+                                "tick": tk, "m": {}}  # fmt: skip
+        tick = x["tick"]
+        bid, ask = msg.get("bid_price"), msg.get("ask_price")
+        if bid and ask and float(ask) >= float(bid) > 0:
+            x["bid"], x["ask"] = round(float(bid) / tick), round(float(ask) / tick)
+        ltt = msg.get("last_traded_time")
+        trade_ns = int(ltt) * 1_000_000_000 if ltt else local_ns
+        rp = x["der"].on_quote(msg, local_ns, trade_ns)
+        open_ns, close_ns = self._window(day)
+        if rp is not None and open_ns <= trade_ns < close_ns:
+            pr = x["cls"].classify(rp, x["bid"], x["ask"], 0.0 if x["bid"] is not None else None, 1.0)
+            m = trade_ns // 60_000_000_000 * 60
+            b = x["m"].setdefault(m, [m, 0, 0, 0, 0])
+            b[1] += rp.qty
+            b[2 if pr.side is Side.BUY else 3 if pr.side is Side.SELL else 4] += rp.qty
+        now = time.time() if now is None else now
+        if now - self._last >= FLOW_WRITE_SEC:
+            self.write(now)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "day": self.day.isoformat() if self.day else None, "method": "L1",
+            "stocks": {self.items[s].name: {"symbol": s, "m": [x["m"][k] for k in sorted(x["m"])]}
+                       for s, x in self.st.items() if x["m"]},
+        }  # fmt: skip
+
+    def write(self, now: float) -> None:
+        with self._lock:
+            self._last = now
+            try:
+                body = self.snapshot() | {"ts": now}
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(body, separators=(",", ":")))
+                os.replace(tmp, self.path)
+            except OSError as exc:  # the chart shows the stored minutes only
+                log.warning("live flow not written: %s", exc)
+
+
 def resolve(master: SymbolMaster, names: Sequence[str], today: dt.date) -> list[WatchItem]:
     out: list[WatchItem] = []
     for name in dict.fromkeys(str(n).strip().upper() for n in names if str(n).strip()):

@@ -80,3 +80,12 @@ def test_quote_board_writes_and_reads(tmp_path: Path) -> None:
     assert q["EQ"]["high"] == 1082.0
     assert q["FUT"] is None
     assert quote(tmp_path, "SBIN", now=200.0)["EQ"] is None  # stale
+
+
+def test_favourable_has_both_sides_even_when_waiting() -> None:
+    out = swing_picks(1035.0, 20.0, _lv(990.0, 1080.0), [_snap(dt.date(2027, 1, 25), 1035.0)], at=AT)
+    assert out["bias"] == "WAIT"
+    fav = out["favourable"]
+    assert set(fav) == {"CE", "PE"}
+    assert fav["CE"]["delta"] > 0 > fav["PE"]["delta"]
+    assert fav["CE"]["reason"]

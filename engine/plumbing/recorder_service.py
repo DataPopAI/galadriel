@@ -42,7 +42,7 @@ from engine.plumbing.paths import recordings_dir, refresh_path, sdk_log_dir, sta
 from engine.plumbing.recorder import Recorder
 from engine.plumbing.supervisor import Backoff, GapTracker, MarketHours
 from engine.plumbing.symbols import CM_URL, FO_URL, SymbolMaster, parse_master
-from engine.plumbing.watchlist import QuoteBoard, StockChainPoller, tbt_groups
+from engine.plumbing.watchlist import LiveFlow, QuoteBoard, StockChainPoller, tbt_groups
 from engine.plumbing.watchlist import resolve as resolve_watchlist
 from shared.config import startup
 
@@ -260,10 +260,15 @@ class RecorderService:
         log.info("TBT depth: %s", " | ".join(",".join(g) for g in groups))
 
         quotes = QuoteBoard([*watch, *extra], state_dir() / "swing" / "quotes.json")
+        flow = LiveFlow([*watch, *extra], state_dir() / "swing" / "flow_live.json", hours.open, hours.close)
 
         def data_sink(local_ns: int, exch_ns: int, msg: Any) -> None:
             recorder.json("data", local_ns, exch_ns, msg)
             quotes.update(msg)
+            try:
+                flow.update(msg, local_ns)
+            except Exception:  # the recording never stops for the chart's flow
+                log.exception("live flow")
             if isinstance(msg, dict) and msg.get("symbol") == spot.ticker and msg.get("ltp"):
                 self.spot_ltp = float(msg["ltp"])
 

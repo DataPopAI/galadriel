@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 /** The swing-trading view (owner 2026-12-21 13:55): watchlist, stock chart, option chain and order-book picture,
  *  served by gateway/app.py /api/swing/* (engine/plumbing/swing_view.py). */
 
-export type SwingTf = "30m" | "1h" | "4h" | "1d" | "1w";
+export type SwingTf = "5m" | "15m" | "30m" | "1h" | "4h" | "1d" | "1w";
 export const SWING_TFS: readonly { tf: SwingTf; label: string }[] = [
+  { tf: "5m", label: "5m" },
+  { tf: "15m", label: "15m" },
   { tf: "30m", label: "30m" },
   { tf: "1h", label: "1H" },
   { tf: "4h", label: "4H" },
@@ -30,6 +32,11 @@ export interface SwingBar {
   readonly l: number;
   readonly c: number;
   readonly v: number | null;
+  /** the future's classified order flow in the bar (owner 2026-12-25); delta null: no minute recorded */
+  readonly delta?: number | null;
+  readonly fv?: number;
+  readonly buy?: number;
+  readonly sell?: number;
 }
 
 export interface SwingLevel {
@@ -66,6 +73,39 @@ export interface SwingChartBody {
   readonly levels?: readonly SwingLevel[];
   readonly levels_note?: string | null;
   readonly atr_daily?: number | null;
+  readonly flow?: {
+    readonly bars: number;
+    readonly today: "stored" | "live" | "none";
+    readonly note?: string;
+  };
+  readonly expected_range?: {
+    readonly today: SwingExpected | null;
+    readonly days: readonly SwingExpected[];
+    readonly calibration?: string;
+  } | null;
+}
+export interface SwingExpected {
+  readonly day: string;
+  readonly open: number;
+  readonly sigma_pct: number;
+  readonly sigma_pts: number;
+  readonly source: string;
+  readonly iv_prev?: number;
+  readonly iv_day?: string;
+  readonly up: { p50: number; p80: number; p90: number };
+  readonly down: { p50: number; p80: number; p90: number };
+  readonly range_pts: { p50: number; p80: number; p90: number };
+  readonly actual?: { high: number; low: number };
+  readonly live?: {
+    high: number;
+    low: number;
+    range_used: number;
+    minute: number;
+    p_high_in?: number;
+    p_low_in?: number;
+    proj_high: { p50: number; p80: number };
+    proj_low: { p50: number; p80: number };
+  };
 }
 
 export interface ChainStrike {
@@ -257,6 +297,36 @@ export interface SwingPicksBody {
     readonly sides: Readonly<Partial<Record<"CE" | "PE", SwingSidePlan>>>;
   } | null;
   readonly picks: Readonly<Partial<Record<"CE" | "PE", readonly SwingPick[]>>>;
+  /** owner 2026-12-25: the best call and the best put (plan pick, else the greeks scorer) */
+  readonly favourable?: Readonly<Partial<Record<"CE" | "PE", SwingFav>>>;
+}
+export interface SwingFav {
+  readonly type: "CE" | "PE";
+  readonly basis: "plan" | "greeks";
+  readonly strike: number;
+  readonly expiry?: string | null;
+  readonly ltp: number | null;
+  readonly bid: number | null;
+  readonly ask: number | null;
+  readonly entry?: number;
+  readonly spread_pct: number | null;
+  readonly delta: number | null;
+  readonly gamma: number | null;
+  readonly theta: number | null;
+  readonly vega: number | null;
+  readonly iv: number | null;
+  readonly oi: number | null;
+  readonly oi_change: number | null;
+  readonly volume: number | null;
+  readonly positioning_today: string | null;
+  readonly liquidity: string | null;
+  readonly reason: string;
+  readonly rr?: number;
+  readonly risk?: number;
+  readonly return_pct?: number;
+  readonly gain?: number;
+  readonly loss?: number;
+  readonly payoff?: number | null;
 }
 
 export function useSwingPoll<T>(

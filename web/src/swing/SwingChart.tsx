@@ -22,12 +22,16 @@ import {
  *                 Lines and boxes: click the first point, click the second (Esc cancels). Click a drawing to
  *                 select it, drag it to move, drag a handle to reshape, Delete removes it. Drawings are kept per
  *                 stock in this browser and anchored in time, so they stay put when the timeframe changes.
- * Layers          candles, volume, swing S/R zones with labels on the price axis, crosshair with price and time.
+ * Layers          candles, swing S/R zones with labels on the price axis, crosshair with price and time; the
+ *                 expected range of each session (intraday), the volume pane coloured by bar delta and the delta /
+ *                 CVD pane from the future's classified order flow, as on the Nifty chart (owner 2026-12-25).
  */
 
 const AXIS_W = 64;
 const TIME_H = 22;
-const VOL_FRAC = 0.16;
+const VOL_FRAC = 0.13; // the volume pane, coloured by bar delta
+const FLOW_FRAC = 0.17; // the delta bars and CVD pane (owner 2026-12-25)
+const PANE_GAP = 4;
 const HIT_PX = 6;
 
 type Tool =
@@ -132,6 +136,8 @@ const IST_MS = 330 * 60_000;
 const OPEN_MIN = 9 * 60 + 15;
 const CLOSE_MIN = 15 * 60 + 45;
 const TF_MIN: Readonly<Record<string, number>> = {
+  "5m": 5,
+  "15m": 15,
   "30m": 30,
   "1h": 60,
   "4h": 240,
@@ -235,6 +241,8 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
   }
   const [showSr, setShowSr] = useState(true);
   const [showVol, setShowVol] = useState(true);
+  const [showFlow, setShowFlow] = useState(true);
+  const [showEr, setShowEr] = useState(true);
   const [showTable, setShowTable] = useState(true);
   const [tool, setTool] = useState<Tool>("cursor");
   const [magnet, setMagnet] = useState(true);
@@ -281,7 +289,13 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const H = size.h;
   const plotW = W - AXIS_W;
   const plotH = H - TIME_H;
-  const priceH = showVol ? plotH * (1 - VOL_FRAC) : plotH;
+  const volH = showVol ? Math.round(plotH * VOL_FRAC) : 0;
+  const flowH = showFlow ? Math.round(plotH * FLOW_FRAC) : 0;
+  const priceH =
+    plotH - (volH ? volH + PANE_GAP : 0) - (flowH ? flowH + PANE_GAP : 0);
+  const volTop = priceH + PANE_GAP;
+  const flowTop = (volH ? volTop + volH : priceH) + PANE_GAP;
+  const flowMid = flowTop + flowH / 2;
   const span = view.i1 - view.i0;
   const a0 = Math.max(0, Math.floor(view.i0));
   const a1 = Math.min(n, Math.ceil(view.i1));
@@ -293,6 +307,35 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const ylo = view.ylo ?? autoLo - pad;
   const auto = view.ylo === null;
   const vmax = Math.max(1, ...vis.map((b) => b.v ?? 0));
+  // CVD: cumulative bar delta, reset at each session open on intraday charts; over the loaded range on 1D / 1W
+  const cvd = useMemo(() => {
+    const intra = tf !== "1d" && tf !== "1w";
+    const out: (number | null)[] = [];
+    let acc = 0;
+    let day = "";
+    let any = false;
+    for (const b of bars) {
+      const d = b.t.slice(0, 10);
+      if (intra && d !== day) {
+        day = d;
+        acc = 0;
+        any = false;
+      }
+      if (b.delta === null || b.delta === undefined) {
+        out.push(any ? acc : null);
+        continue;
+      }
+      any = true;
+      acc += b.delta;
+      out.push(acc);
+    }
+    return out;
+  }, [bars, tf]);
+  const dVis = vis.map((b) => Math.abs(b.delta ?? 0));
+  const dmax = Math.max(1, ...dVis);
+  const cVis = cvd.slice(a0, a1).filter((v): v is number => v !== null);
+  const cmax = Math.max(1, ...cVis.map((v) => Math.abs(v)));
+  const flowBars = body?.flow?.bars ?? 0;
 
   const x = (i: number): number => ((i - view.i0) / span) * plotW;
   const y = (p: number): number => ((yhi - p) / (yhi - ylo)) * priceH;
@@ -444,11 +487,36 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     return "plot";
   };
 
+  // two-finger pinch on phones and tablets (owner 2026-12-25): zooms time around the fingers' midpoint
+  const touches = useRef(new Map<number, number>());
+  const pinch = useRef<{ dist: number; at: number; v: View } | null>(null);
+  const zoomBy = (k: number, at?: number): void => {
+    setView((v) => {
+      const c = at ?? (v.i0 + v.i1) / 2;
+      const s2 = Math.min(Math.max(8, (v.i1 - v.i0) * k), n + 40);
+      const f = (c - v.i0) / (v.i1 - v.i0);
+      return { ...v, i0: c - f * s2, i1: c + (1 - f) * s2 };
+    });
+  };
   const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
     if (e.button !== 0) return;
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
+    if (e.pointerType === "touch") {
+      touches.current.set(e.pointerId, px);
+      if (touches.current.size === 2) {
+        const [p1, p2] = [...touches.current.values()];
+        drag.current = null;
+        setDraft(null);
+        pinch.current = {
+          dist: Math.max(10, Math.abs((p1 ?? 0) - (p2 ?? 0))),
+          at: iAt(((p1 ?? 0) + (p2 ?? 0)) / 2),
+          v: view,
+        };
+        return;
+      }
+    }
     const reg = region(px, py);
     e.currentTarget.setPointerCapture(e.pointerId);
     if (reg === "price") {
@@ -511,6 +579,18 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
+    if (e.pointerType === "touch" && touches.current.has(e.pointerId)) {
+      touches.current.set(e.pointerId, px);
+      const pz = pinch.current;
+      if (pz && touches.current.size === 2) {
+        const [p1, p2] = [...touches.current.values()];
+        const k = pz.dist / Math.max(10, Math.abs((p1 ?? 0) - (p2 ?? 0)));
+        const s2 = Math.min(Math.max(8, (pz.v.i1 - pz.v.i0) * k), n + 40);
+        const f = (pz.at - pz.v.i0) / (pz.v.i1 - pz.v.i0);
+        setView({ ...pz.v, i0: pz.at - f * s2, i1: pz.at + (1 - f) * s2 });
+        return;
+      }
+    }
     setMouse({ x: px, y: py });
     if (draft) setDraft({ ...draft, b: snap(px, py) });
     const d = drag.current;
@@ -561,8 +641,10 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     }
   };
 
-  const onUp = (): void => {
+  const onUp = (e?: React.PointerEvent<SVGSVGElement>): void => {
     drag.current = null;
+    if (e) touches.current.delete(e.pointerId);
+    if (touches.current.size < 2) pinch.current = null;
   };
   const resetAll = (): void => {
     setView(homeView());
@@ -721,7 +803,24 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       setShowSr,
       "swing support / resistance, top 3 a side (engine/ind/swing_levels.py)",
     ],
-    ["Volume", showVol, setShowVol, "volume bars"],
+    [
+      "Volume",
+      showVol,
+      setShowVol,
+      "volume, coloured by the bar's order-flow delta",
+    ],
+    [
+      "Δ / CVD",
+      showFlow,
+      setShowFlow,
+      "bar delta (bought at the ask − sold at the bid, the future) and the cumulative delta",
+    ],
+    [
+      "Exp. range",
+      showEr,
+      setShowEr,
+      "expected range of each session from its open and the previous close's ATM IV (intraday charts)",
+    ],
     ["Levels table", showTable, setShowTable, "the levels with their evidence"],
   ];
 
@@ -830,6 +929,24 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                 L {fmt(hb.l)} C{" "}
                 <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i> Vol{" "}
                 {(hb.v ?? 0).toLocaleString("en-IN")}
+                {hb.delta !== undefined && hb.delta !== null ? (
+                  <>
+                    {" "}
+                    Δ{" "}
+                    <i className={hb.delta >= 0 ? "up" : "down"}>
+                      {hb.delta > 0 ? "+" : ""}
+                      {hb.delta.toLocaleString("en-IN")}
+                    </i>{" "}
+                    CVD{" "}
+                    {(
+                      cvd[
+                        hoverI !== null && hoverI >= 0 && hoverI < n
+                          ? hoverI
+                          : n - 1
+                      ] ?? 0
+                    ).toLocaleString("en-IN")}
+                  </>
+                ) : null}
               </span>
             ) : null}
             {quote?.EQ ? (
@@ -853,6 +970,26 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
           </div>
           <div className="chart-host" ref={host}>
             {err ? <div className="sc-msg">chart: {err}</div> : null}
+            <div className="sc-zoom">
+              <button
+                type="button"
+                title="Zoom out"
+                onClick={() => {
+                  zoomBy(1.25);
+                }}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                title="Zoom in (or pinch on a touch screen)"
+                onClick={() => {
+                  zoomBy(0.8);
+                }}
+              >
+                +
+              </button>
+            </div>
             {body && n === 0 ? (
               <div className="sc-msg">
                 No candles stored yet for {name}: the history loads after the
@@ -867,6 +1004,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
               onPointerDown={onDown}
               onPointerMove={onMove}
               onPointerUp={onUp}
+              onPointerCancel={onUp}
               onPointerLeave={() => {
                 setMouse(null);
               }}
@@ -875,7 +1013,15 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
               <rect className="bg" x={0} y={0} width={W} height={H} />
               <defs>
                 <clipPath id={`sc-clip-${name}`}>
-                  <rect x={0} y={0} width={plotW} height={plotH} />
+                  <rect x={0} y={0} width={plotW} height={priceH} />
+                </clipPath>
+                <clipPath id={`sc-clipp-${name}`}>
+                  <rect
+                    x={0}
+                    y={priceH}
+                    width={plotW}
+                    height={plotH - priceH}
+                  />
                 </clipPath>
               </defs>
               {ticks.map((p) => (
@@ -921,20 +1067,8 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                   const up = b.c >= b.o;
                   const cx = x(i);
                   const w = Math.max(1, bw * 0.7);
-                  const vh = showVol
-                    ? ((b.v ?? 0) / vmax) * plotH * VOL_FRAC
-                    : 0;
                   return (
                     <g key={b.t} className={`sc-cdl ${up ? "up" : "down"}`}>
-                      {showVol ? (
-                        <rect
-                          className="vol"
-                          x={cx - w / 2}
-                          width={w}
-                          y={plotH - vh}
-                          height={vh}
-                        />
-                      ) : null}
                       <line x1={cx} x2={cx} y1={y(b.h)} y2={y(b.l)} />
                       <rect
                         x={cx - w / 2}
@@ -945,8 +1079,177 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                     </g>
                   );
                 })}
+                {showEr && tf !== "1d" && tf !== "1w"
+                  ? [
+                      ...(body?.expected_range?.days ?? []),
+                      ...(body?.expected_range?.today
+                        ? [body.expected_range.today]
+                        : []),
+                    ].map((er) => {
+                      // one session's bands, across that session's bars only (the Nifty chart's drawing)
+                      let e0 = -1;
+                      let e1 = -1;
+                      bars.forEach((b, i) => {
+                        if (b.t.slice(0, 10) === er.day) {
+                          if (e0 < 0) e0 = i;
+                          e1 = i;
+                        }
+                      });
+                      const s0 = Math.max(e0, a0);
+                      const s1 = Math.min(e1, a1 - 1);
+                      if (e0 < 0 || s1 < s0) return null;
+                      const xa = x(s0) - bw / 2;
+                      const xb = x(s1) + bw / 2;
+                      const band = (
+                        v: number,
+                        cls: string,
+                        lab: string,
+                      ): React.JSX.Element | null =>
+                        v < ylo || v > yhi ? null : (
+                          <g key={`${er.day}-${lab}`}>
+                            <line
+                              x1={xa}
+                              x2={xb}
+                              y1={y(v)}
+                              y2={y(v)}
+                              className={`er-line ${cls}`}
+                            />
+                            <text
+                              x={xb - 4}
+                              y={y(v) - 3}
+                              textAnchor="end"
+                              className="er-label"
+                            >
+                              {lab} {fmt(v)}
+                            </text>
+                          </g>
+                        );
+                      const lv = er.live;
+                      return (
+                        <g key={`er${er.day}`} className="er">
+                          <title>{`Expected range ${er.day}: open ${fmt(er.open)}, σ ${fmt(er.sigma_pts)} (${fmt(er.sigma_pct, 2)} %) from the ${er.iv_day ?? "previous"} close ATM IV ${fmt(er.iv_prev ?? null, 1)} %; typical day range ${fmt(er.range_pts.p50)} (p80 ${fmt(er.range_pts.p80)})${er.actual ? `; actual ${fmt(er.actual.low)}–${fmt(er.actual.high)}` : ""}. ${body?.expected_range?.calibration ?? ""}`}</title>
+                          {band(er.up.p50, "up p50", "EH50")}
+                          {band(er.up.p80, "up p80", "EH80")}
+                          {band(er.up.p90, "up p90", "EH90")}
+                          {band(er.down.p50, "dn p50", "EL50")}
+                          {band(er.down.p80, "dn p80", "EL80")}
+                          {band(er.down.p90, "dn p90", "EL90")}
+                          {lv
+                            ? band(
+                                lv.proj_high.p80,
+                                "proj up",
+                                `proj HOD p80${lv.p_high_in !== undefined ? ` · high in ${(lv.p_high_in * 100).toFixed(0)}%` : ""}`,
+                              )
+                            : null}
+                          {lv
+                            ? band(
+                                lv.proj_low.p80,
+                                "proj dn",
+                                `proj LOD p80${lv.p_low_in !== undefined ? ` · low in ${(lv.p_low_in * 100).toFixed(0)}%` : ""}`,
+                              )
+                            : null}
+                        </g>
+                      );
+                    })
+                  : null}
                 {drawings.map((d) => renderDrawing(d, false))}
                 {draft ? renderDrawing(draft, true) : null}
+              </g>
+              <g clipPath={`url(#sc-clipp-${name})`}>
+                {volH ? (
+                  <>
+                    <line
+                      className="sc-pane"
+                      x1={0}
+                      x2={plotW}
+                      y1={volTop - PANE_GAP / 2}
+                      y2={volTop - PANE_GAP / 2}
+                    />
+                    {vis.map((b, k) => {
+                      const vh = ((b.v ?? 0) / vmax) * (volH - 2);
+                      const w = Math.max(1, bw * 0.7);
+                      const cls =
+                        b.delta === null || b.delta === undefined
+                          ? "na"
+                          : b.delta >= 0
+                            ? "up"
+                            : "down";
+                      return (
+                        <rect
+                          key={`v${b.t}`}
+                          className={`sc-vol ${cls}`}
+                          x={x(a0 + k) - w / 2}
+                          width={w}
+                          y={volTop + volH - vh}
+                          height={vh}
+                        />
+                      );
+                    })}
+                    <text className="sc-pane-lbl" x={4} y={volTop + 10}>
+                      Volume (coloured by bar delta)
+                      {flowBars === 0 ? " · no order flow recorded yet" : ""}
+                    </text>
+                  </>
+                ) : null}
+                {flowH ? (
+                  <>
+                    <line
+                      className="sc-pane"
+                      x1={0}
+                      x2={plotW}
+                      y1={flowTop - PANE_GAP / 2}
+                      y2={flowTop - PANE_GAP / 2}
+                    />
+                    <line
+                      className="sc-zero"
+                      x1={0}
+                      x2={plotW}
+                      y1={flowMid}
+                      y2={flowMid}
+                    />
+                    {vis.map((b, k) => {
+                      if (b.delta === null || b.delta === undefined)
+                        return null;
+                      const h = (Math.abs(b.delta) / dmax) * (flowH / 2 - 2);
+                      const w = Math.max(1, bw * 0.6);
+                      return (
+                        <rect
+                          key={`d${b.t}`}
+                          className={`sc-delta ${b.delta >= 0 ? "up" : "down"}`}
+                          x={x(a0 + k) - w / 2}
+                          width={w}
+                          y={b.delta >= 0 ? flowMid - h : flowMid}
+                          height={Math.max(0.5, h)}
+                        />
+                      );
+                    })}
+                    <path
+                      className="sc-cvd"
+                      d={cvd
+                        .map((v, i) => {
+                          if (v === null || i < a0 - 1 || i > a1) return "";
+                          const prev = i > 0 ? cvd[i - 1] : null;
+                          const yy = flowMid - (v / cmax) * (flowH / 2 - 2);
+                          const cmd =
+                            prev === null || prev === undefined || i === a0 - 1
+                              ? "M"
+                              : "L";
+                          return `${cmd}${x(i).toFixed(1)},${yy.toFixed(1)}`;
+                        })
+                        .join(" ")}
+                    />
+                    <text className="sc-pane-lbl" x={4} y={flowTop + 10}>
+                      Δ bars (max {Math.round(dmax).toLocaleString("en-IN")}) ·{" "}
+                      <tspan className="sc-cvd-lbl">CVD</tspan>
+                      {tf === "1d" || tf === "1w"
+                        ? " (over the range)"
+                        : " (per session)"}
+                      {body?.flow?.today === "live"
+                        ? " · today live (data-socket prints; replaced after the session)"
+                        : ""}
+                    </text>
+                  </>
+                ) : null}
               </g>
               {showSr
                 ? levels.map((z) => (

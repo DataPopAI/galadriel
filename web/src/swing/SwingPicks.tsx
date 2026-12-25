@@ -18,8 +18,9 @@ export function SwingPicks({ name }: { name: string }): React.JSX.Element {
   );
   if (err) return <div className="sp-card so-msg">picks: {err}</div>;
   if (!b) return <div className="sp-card muted">picks: loading…</div>;
+  // owner 2026-12-25: both sides always, the set-up side first
   const sides: readonly ("CE" | "PE")[] =
-    b.bias === "WAIT" ? ["CE", "PE"] : [b.bias];
+    b.bias === "PE" ? ["PE", "CE"] : ["CE", "PE"];
   const row = (p: SwingPick, best: boolean): React.JSX.Element => (
     <tr key={`${p.side}${String(p.strike)}`} className={best ? "best" : ""}>
       <td>

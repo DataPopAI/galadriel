@@ -39,3 +39,76 @@ def test_weekly_from_daily() -> None:
     assert [b["t"][:10] for b in w] == ["2026-12-14", "2026-12-21"]
     assert w[0]["h"] == 16.0
     assert w[0]["v"] == 25.0
+
+
+def test_five_and_fifteen_minute_bars() -> None:
+    rows = _min(dt.date(2026, 12, 21), 375)
+    assert len(aggregate(rows, "5m")) == 75
+    m15 = aggregate(rows, "15m")
+    assert len(m15) == 25
+    assert m15[1]["t"][11:16] == "09:30"
+    assert m15[0]["v"] == 150.0
+
+
+def test_flow_per_bar_and_live_minutes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    from engine.plumbing.swing_view import add_flow, flow_minutes
+
+    day = dt.date(2026, 12, 21)
+    bars = aggregate(_min(day, 30), "15m")
+    t0 = dt.datetime.combine(day, dt.time(9, 15), IST)
+    (tmp_path / "swing").mkdir()
+    live = [[int((t0 + dt.timedelta(minutes=k)).timestamp()), 10, 6 if k < 15 else 1, 2 if k < 15 else 7, 2]
+            for k in range(30)]  # fmt: skip
+    (tmp_path / "swing" / "flow_live.json").write_text(
+        json.dumps({"day": day.isoformat(), "stocks": {"X": {"m": live}}})
+    )
+
+    class Conn:
+        def execute(self, *_a: object) -> Conn:
+            return self
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return []
+
+    mins, src = flow_minutes(Conn(), tmp_path, "X", t0, t0 + dt.timedelta(hours=1))
+    assert src == "live"
+    assert len(mins) == 30
+    assert add_flow(bars, mins, "15m") == 2
+    assert bars[0]["delta"] == 15 * 4
+    assert bars[1]["delta"] == -15 * 6
+    assert bars[0]["fv"] == 150
+
+
+def test_expected_range_uses_the_previous_session_iv() -> None:
+    from engine.plumbing.swing_view import expected_ranges
+
+    d1, d2 = dt.date(2026, 12, 21), dt.date(2026, 12, 22)
+    rows = _min(d1, 375) + _min(d2, 60)
+    out = expected_ranges(rows, {d1: 25.0}, {}, dt.datetime.combine(d2, dt.time(10, 15), IST))
+    assert out["days"] == []  # 21 Dec has no earlier IV
+    t = out["today"]
+    assert t["day"] == "2026-12-22"
+    assert t["iv_prev"] == 25.0
+    assert t["source"] == "iv"
+    assert t["up"]["p50"] > t["open"] > t["down"]["p50"]
+    assert t["live"]["minute"] == 60
+
+
+def test_live_flow_classifies_against_the_quote(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    from engine.plumbing.watchlist import LiveFlow, WatchItem
+
+    lf = LiveFlow([WatchItem("X", "NSE:X26JANFUT", "NSE:X-EQ", 100, 0.05, dt.date(2027, 1, 28))],
+                  tmp_path / "flow.json", dt.time(9, 15), dt.time(15, 30))  # fmt: skip
+    t = int(dt.datetime.combine(dt.date(2026, 12, 21), dt.time(9, 20), IST).timestamp())
+    base = {"symbol": "NSE:X26JANFUT", "bid_price": 99.95, "ask_price": 100.0, "last_traded_time": t}
+    lf.update(base | {"ltp": 100.0, "vol_traded_today": 1000}, t * 10**9, now=0)  # the baseline
+    lf.update(base | {"ltp": 100.0, "vol_traded_today": 1300}, t * 10**9 + 1, now=1)  # 300 at the ask
+    lf.update(base | {"ltp": 99.95, "vol_traded_today": 1400}, t * 10**9 + 2, now=10)  # 100 at the bid → written
+    body = json.loads((tmp_path / "flow.json").read_text())
+    assert body["day"] == "2026-12-21"
+    m = body["stocks"]["X"]["m"]
+    assert m == [[t - t % 60, 400, 300, 100, 0]]

@@ -741,12 +741,36 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     return "plot";
   };
 
+  // two-finger pinch on phones and tablets (owner 2026-12-25): zooms time around the fingers' midpoint
+  const touches = useRef(new Map<number, number>());
+  const pinch = useRef<{ dist: number; at: number; v: View } | null>(null);
+  const zoomBy = (k: number): void => {
+    setView((v) => {
+      const c = (v.i0 + v.i1) / 2;
+      const s2 = Math.min(Math.max(8, (v.i1 - v.i0) * k), n + 40);
+      return { ...v, i0: c - s2 / 2, i1: c + s2 / 2 };
+    });
+  };
   const onDown = (e: React.PointerEvent<SVGSVGElement>): void => {
     setSigPicked(null);
     if (e.button !== 0) return;
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
+    if (e.pointerType === "touch") {
+      touches.current.set(e.pointerId, px);
+      if (touches.current.size === 2) {
+        const [p1, p2] = [...touches.current.values()];
+        drag.current = null;
+        setDraft(null);
+        pinch.current = {
+          dist: Math.max(10, Math.abs((p1 ?? 0) - (p2 ?? 0))),
+          at: iAt(((p1 ?? 0) + (p2 ?? 0)) / 2),
+          v: view,
+        };
+        return;
+      }
+    }
     const reg = region(px, py);
     e.currentTarget.setPointerCapture(e.pointerId);
     if (reg === "price") {
@@ -811,6 +835,18 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     const r = e.currentTarget.getBoundingClientRect();
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
+    if (e.pointerType === "touch" && touches.current.has(e.pointerId)) {
+      touches.current.set(e.pointerId, px);
+      const pz = pinch.current;
+      if (pz && touches.current.size === 2) {
+        const [p1, p2] = [...touches.current.values()];
+        const k = pz.dist / Math.max(10, Math.abs((p1 ?? 0) - (p2 ?? 0)));
+        const s2 = Math.min(Math.max(8, (pz.v.i1 - pz.v.i0) * k), n + 40);
+        const f = (pz.at - pz.v.i0) / (pz.v.i1 - pz.v.i0);
+        setView({ ...pz.v, i0: pz.at - f * s2, i1: pz.at + (1 - f) * s2 });
+        return;
+      }
+    }
     setMouse({ x: px, y: py });
     if (draft) setDraft({ ...draft, b: snap(px, py) });
     const d = drag.current;
@@ -861,8 +897,10 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
     }
   };
 
-  const onUp = (): void => {
+  const onUp = (e?: React.PointerEvent<SVGSVGElement>): void => {
     drag.current = null;
+    if (e) touches.current.delete(e.pointerId);
+    if (touches.current.size < 2) pinch.current = null;
   };
 
   const resetAll = (): void => {
@@ -1405,6 +1443,26 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
           ) : null}
         </div>
         <div ref={host} className="chart-host">
+          <div className="sc-zoom">
+            <button
+              type="button"
+              title="Zoom out"
+              onClick={() => {
+                zoomBy(1.25);
+              }}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              title="Zoom in (or pinch on a touch screen)"
+              onClick={() => {
+                zoomBy(0.8);
+              }}
+            >
+              +
+            </button>
+          </div>
           <svg
             ref={svgRef}
             className={`eod-chart tool-${tool}`}
@@ -1413,6 +1471,7 @@ export function EodChart({ eod }: { eod: Eod }): React.JSX.Element {
             onPointerDown={onDown}
             onPointerMove={onMove}
             onPointerUp={onUp}
+            onPointerCancel={onUp}
             onPointerLeave={() => {
               setMouse(null);
             }}

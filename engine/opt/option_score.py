@@ -1,0 +1,124 @@
+"""Choosing the call and the put to buy from the option chain and its greeks together (owner 2026-12-25 12:08: "select
+the best option based on option chain and greeks analysis and not select CE and PE randomly").
+
+Every contract of one side with a two-sided quote, |Δ| in ``DELTA_BAND``, a spread of at most ``MAX_SPREAD`` of the
+mid and open interest is valued for a favourable move of ``move`` points of the underlying over ``hold_days`` days,
+from its own greeks (second order, with time decay):
+
+    gain = |Δ|·M + ½·Γ·M² + Θ·h          (the premium change if the underlying moves M the right way)
+    loss = −|Δ|·M + ½·Γ·M² + Θ·h         (the same move the wrong way; negative)
+
+bought at the ask. The score is the gain per rupee of premium, ``gain / ask``, scaled down for
+
+* the spread (round trip cost): × (1 − 2 · spread / mid),
+* thin liquidity: × 0.85 below the side's median OI, × 0.9 below its median volume,
+* a rich IV: × 0.85 when the IV is more than ``RICH_IV`` × the at-the-money IV,
+
+so a contract wins by paying the most for the move per rupee after costs, not by a delta band and the tightest
+spread alone. Each result carries the numbers behind its rank (gain, loss, payoff ratio, the penalties) as its reason.
+Analysis for paper trading only.
+"""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+DELTA_BAND = (0.30, 0.70)
+MAX_SPREAD = 0.05
+RICH_IV = 1.2
+
+
+def _f(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _iv_pct(v: Any) -> float | None:
+    x = _f(v)
+    if x is None or x <= 0:
+        return None
+    return x * 100 if x <= 3 else x  # Fyers sends %, some feeds a fraction
+
+
+def atm_iv(rows: Sequence[Mapping[str, Any]], spot: float) -> float | None:
+    """The at-the-money IV (%): the mean IV of the strike nearest the spot (both sides when quoted)."""
+    with_iv = [r for r in rows if _iv_pct(r.get("iv")) is not None and _f(r.get("strike")) is not None]
+    if not with_iv:
+        return None
+    k = min({float(r["strike"]) for r in with_iv}, key=lambda s: abs(s - spot))
+    ivs = [v for r in with_iv if float(r["strike"]) == k and (v := _iv_pct(r.get("iv"))) is not None]
+    return statistics.fmean(ivs) if ivs else None
+
+
+def positioning(ltp_ch: Any, oi_ch: Any) -> str | None:
+    """Price × OI on the day: long build-up, short build-up, short covering or long unwinding."""
+    dp, doi = _f(ltp_ch), _f(oi_ch)
+    if not dp or not doi:
+        return None
+    return ("LONG BUILDUP" if dp > 0 and doi > 0 else "SHORT BUILDUP" if dp < 0 < doi
+            else "SHORT COVERING" if dp > 0 > doi else "LONG UNWINDING")  # fmt: skip
+
+
+def score_options(
+    rows: Sequence[Mapping[str, Any]], kind: str, spot: float, move: float, hold_days: float, *,
+    delta_band: tuple[float, float] = DELTA_BAND, max_spread: float = MAX_SPREAD, atm: float | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """The side's contracts ranked best first. ``rows``: chain legs with type (CE / PE), strike, bid, ask, ltp,
+    delta, gamma, theta (per day), vega, iv, oi, oi_change, volume and optionally ltp_ch, symbol."""
+    legs = [r for r in rows if str(r.get("type")) == kind]
+    if not legs or spot <= 0 or move <= 0:
+        return []
+    atm = atm if atm is not None else atm_iv(rows, spot)
+    ois = [x for r in legs if (x := _f(r.get("oi"))) is not None and x > 0]
+    vols = [x for r in legs if (x := _f(r.get("volume"))) is not None and x > 0]
+    oi_med = statistics.median(ois) if ois else 0.0
+    vol_med = statistics.median(vols) if vols else 0.0
+    out: list[dict[str, Any]] = []
+    for r in legs:
+        d, g, th = _f(r.get("delta")), _f(r.get("gamma")) or 0.0, _f(r.get("theta"))
+        b, a = _f(r.get("bid")), _f(r.get("ask"))
+        oi, vol = _f(r.get("oi")) or 0.0, _f(r.get("volume")) or 0.0
+        if d is None or b is None or a is None or b <= 0 or a <= b or oi <= 0:
+            continue
+        if not delta_band[0] <= abs(d) <= delta_band[1]:
+            continue
+        mid = (a + b) / 2
+        spread = (a - b) / mid
+        if spread > max_spread:
+            continue
+        decay = (th or 0.0) * hold_days
+        gain = abs(d) * move + 0.5 * g * move * move + decay
+        loss = -abs(d) * move + 0.5 * g * move * move + decay
+        iv = _iv_pct(r.get("iv"))
+        rich = atm is not None and iv is not None and iv > RICH_IV * atm
+        factors = {"spread": round(1 - 2 * spread, 3), "oi": 0.85 if oi < oi_med else 1.0,
+                   "volume": 0.9 if vol < vol_med else 1.0, "iv": 0.85 if rich else 1.0}  # fmt: skip
+        score = gain / a * math.prod(factors.values())
+        pos = positioning(r.get("ltp_ch"), r.get("oi_change"))
+        why = (
+            f"for a {move:.1f}-pt move in {hold_days:g} d: +{gain:.2f} vs {loss:.2f} on {a:.2f} paid "
+            f"({gain / a * 100:+.0f}% / {loss / a * 100:+.0f}%); Δ {d:.2f} Γ {g:.4f} "
+            f"Θ {th if th is not None else 0:.2f}/d; spread {spread * 100:.1f}%"
+            + (f"; IV {iv:.1f}% vs ATM {atm:.1f}%" if iv is not None and atm is not None else "")
+            + ("; rich IV" if rich else "")
+            + ("; OI below the median" if oi < oi_med else "")
+        )
+        out.append({
+            "type": kind, "symbol": r.get("symbol"), "strike": _f(r.get("strike")), "expiry": r.get("expiry"),
+            "ltp": _f(r.get("ltp")), "bid": b, "ask": a, "spread": round(a - b, 2),
+            "spread_pct": round(spread * 100, 2),
+            "delta": d, "gamma": _f(r.get("gamma")), "theta": th, "vega": _f(r.get("vega")), "iv": iv, "atm_iv": atm,
+            "oi": oi, "oi_change": _f(r.get("oi_change")), "volume": vol, "positioning_today": pos,
+            "liquidity": "GOOD" if spread <= 0.01 else "FAIR" if spread <= 0.02 else "THIN",
+            "gain": round(gain, 2), "loss": round(loss, 2),
+            "payoff": None if loss >= 0 else round(gain / -loss, 2), "return_pct": round(gain / a * 100, 1),
+            "score": round(score, 4), "factors": factors, "reason": why,
+        })  # fmt: skip
+    out.sort(key=lambda x: -x["score"])
+    return out

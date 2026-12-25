@@ -13,6 +13,7 @@ import { Watchlist } from "../swing/Watchlist";
 import { SwingChart } from "../swing/SwingChart";
 import { SwingOptions } from "../swing/SwingOptions";
 import { SwingOrderbook } from "../swing/SwingOrderbook";
+import { SwingFavourableCard } from "../swing/SwingFavourable";
 import { SwingPicks } from "../swing/SwingPicks";
 
 const SEL_KEY = "galadriel.swing.selected";
@@ -92,6 +93,11 @@ export function Dashboard({
       {/* owner 2026-12-19 23:13: the legend, session card, agent network, trading-system panel and S/R
           commentary were removed; the dashboard keeps the S/R touch and favourable-options cards, the chart,
           the options chain, the open position, the order book and the terminal */}
+      {!nifty ? (
+        <div className="lt-cards">
+          <SwingFavourableCard key={`sf-${sel}`} name={sel} />
+        </div>
+      ) : null}
       <div className="lt-cards" hidden={!nifty}>
         {eod?.battle ? (
           <>

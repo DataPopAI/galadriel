@@ -3429,3 +3429,205 @@ text.er-label { font-size: 9px; fill: var(--muted, #999); }
 .wl-chg { font-size: 11px; margin-left: auto; margin-right: 8px; font-variant-numeric: tabular-nums; }
 .wl-chg.up { color: #4cd18a; }
 .wl-chg.down { color: #ff7b80; }
+/* swing chart panes (owner 2026-12-25): volume coloured by bar delta, delta bars and CVD */
+.sc-vol.up { fill: rgba(34, 197, 94, 0.55); }
+.sc-vol.down { fill: rgba(239, 68, 68, 0.55); }
+.sc-vol.na { fill: rgba(148, 163, 184, 0.4); }
+.sc-delta.up { fill: #22c55e; }
+.sc-delta.down { fill: #ef4444; }
+.sc-cvd { fill: none; stroke: #38bdf8; stroke-width: 1.4; }
+.sc-cvd-lbl { fill: #38bdf8; }
+.sc-pane { stroke: rgba(148, 163, 184, 0.35); }
+.sc-zero { stroke: rgba(148, 163, 184, 0.3); stroke-dasharray: 2 3; }
+text.sc-pane-lbl { font-size: 10px; fill: var(--muted, #94a3b8); }
+
+/* --- tablets and phones (owner 2026-12-25: the app in a mobile browser) ------------------------------------------
+   ≤ 1100 px: one column — chart, options, watchlist, order book, terminal — each card a fixed share of the screen
+   and scrolling inside. ≤ 760 px: the navigation becomes a row across the top, the chart's drawing tools a row
+   above the chart, tables scroll sideways inside their cards, and buttons are large enough to tap. */
+@media (max-width: 1100px) {
+  .main-grid.swing {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+  }
+  .main-grid.swing > * {
+    grid-row: auto;
+    grid-column: 1;
+  }
+  .main-grid.swing .chart {
+    height: min(78vh, 640px);
+    min-height: 380px;
+  }
+  .main-grid.swing .opt-card {
+    height: min(80vh, 640px);
+    min-height: 360px;
+  }
+  .main-grid.swing .wl-card {
+    grid-row: auto;
+    grid-column: 1;
+    max-height: 70vh;
+  }
+  .main-grid.swing .ob-row {
+    grid-row: auto;
+    max-height: 70vh;
+  }
+  .main-grid.swing .bottom-left {
+    grid-row: auto;
+    height: 300px;
+  }
+  .lt-cards {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .lt-card {
+    max-height: 60vh;
+  }
+}
+@media (max-width: 760px) {
+  html,
+  body,
+  #root {
+    height: auto;
+    min-height: 100%;
+  }
+  .shell,
+  .shell.collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    height: auto;
+    min-height: 100vh;
+  }
+  .nav {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 4px max(6px, env(safe-area-inset-left, 0px)) 4px max(6px, env(safe-area-inset-right, 0px));
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    scrollbar-width: none;
+  }
+  .nav-toggle {
+    display: none;
+  }
+  .nav a {
+    flex: none;
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+  .shell.collapsed .label {
+    display: inline;
+  }
+  .topbar {
+    gap: 8px;
+    padding: 6px 8px;
+  }
+  .topbar .brand-name {
+    font-size: 22px;
+  }
+  .page {
+    overflow: visible;
+    padding: 6px max(6px, env(safe-area-inset-left, 0px)) 6px max(6px, env(safe-area-inset-right, 0px));
+  }
+  .main-grid,
+  .main-grid.swing {
+    gap: 6px;
+  }
+  .main-grid.swing .chart {
+    height: 82vh;
+    min-height: 420px;
+  }
+  /* the stock picker first on a phone, short, so the chart is one swipe below */
+  .main-grid.swing .wl-card {
+    order: -1;
+    max-height: 42vh;
+  }
+  .eod-chart-wrap {
+    flex-direction: column;
+  }
+  .chart-tools {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    scrollbar-width: none;
+  }
+  .chart-tools button {
+    flex: none;
+    width: 34px;
+    height: 34px;
+  }
+  .chart-tools .sep {
+    width: 1px;
+    height: auto;
+    margin: 2px 4px;
+  }
+  .chart-legend {
+    white-space: normal;
+  }
+  .tf-btns,
+  .swing-chart .tf-btns {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .tf-btns button,
+  .swing-chart .tf-btns button,
+  .sc-bar button,
+  .obl-ctl button,
+  .exp-tabs button {
+    min-height: 30px;
+    min-width: 32px;
+    font-size: 12px;
+  }
+  .lt-card,
+  .card {
+    -webkit-overflow-scrolling: touch;
+  }
+  .lt-card > .lt-scroll,
+  .opt-card,
+  .ob-row,
+  .wl-card {
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .lt-table,
+  .opt-card table,
+  .ob-row table {
+    font-size: 11px;
+  }
+  .ag-briefs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  ul.fav-why {
+    padding-left: 16px;
+  }
+}
+ul.fav-why {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+ul.fav-why li {
+  margin: 2px 0;
+}
+.sc-zoom {
+  position: absolute;
+  right: 72px;
+  top: 6px;
+  display: flex;
+  gap: 4px;
+  z-index: 2;
+}
+.sc-zoom button {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  font-size: 16px;
+}
