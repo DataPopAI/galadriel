@@ -98,6 +98,18 @@ export function Watchlist({
                     {s.sr?.flag ?? ""}
                   </span>
                   <span className="wl-name">{s.name}</span>
+                  {/* owner 2026-12-28: CE (green) / PE (red) — the side whose option premiums hold up today; the
+                      side decaying more is the weak one */}
+                  <span
+                    className={`wl-bias ${s.bias?.strong === "CE" ? "ce" : s.bias?.strong === "PE" ? "pe" : ""}`}
+                    title={
+                      s.bias
+                        ? `Premiums today vs yesterday's close, ${s.bias.expiry} expiry, 5 strikes either side of the money: calls ${s.bias.ce_pct > 0 ? "+" : ""}${fmt(s.bias.ce_pct, 1)} %, puts ${s.bias.pe_pct > 0 ? "+" : ""}${fmt(s.bias.pe_pct, 1)} % — ${s.bias.strong === "CE" ? "puts decaying more: call side strong" : s.bias.strong === "PE" ? "calls decaying more: put side strong" : "within 5 points: balanced"}${s.bias.ts ? ` (chain ${s.bias.ts.slice(11, 19)} IST)` : ""}`
+                        : "No live option chain yet"
+                    }
+                  >
+                    {s.bias?.strong ?? ""}
+                  </span>
                   {s.change_pct !== null ? (
                     <span
                       className={`wl-chg ${s.change_pct >= 0 ? "up" : "down"}`}

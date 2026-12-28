@@ -33,6 +33,15 @@ export interface WatchStock {
     readonly ts: number;
     readonly since: number;
   } | null;
+  /** the side whose option premiums hold up today (owner 2026-12-28): strong null = balanced */
+  readonly bias?: {
+    readonly strong: "CE" | "PE" | null;
+    readonly ce_pct: number;
+    readonly pe_pct: number;
+    readonly diff: number;
+    readonly expiry: string;
+    readonly ts?: string | null;
+  } | null;
 }
 
 export interface SwingBar {

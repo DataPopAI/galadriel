@@ -3718,3 +3718,18 @@ text.sc-time.day {
   flex: 1 1 auto;
   text-align: left;
 }
+
+/* the watchlist's CE / PE strength marks (owner 2026-12-28) */
+.wl-row .wl-bias {
+  flex: none;
+  width: 22px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+.wl-bias.ce {
+  color: #22c55e;
+}
+.wl-bias.pe {
+  color: #ef4444;
+}

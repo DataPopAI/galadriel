@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -375,6 +376,7 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
     from engine.ind.sr_touch import read_flags  # noqa: PLC0415
 
     flags = read_flags(state / "swing" / SR_FLAGS_FILE) if state is not None else {}
+    bias = read_bias(state) if state is not None else {}
     out = []
     for n in names:
         liq = conn.execute(
@@ -402,6 +404,8 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
             "change_pct": None if last is None or not prev else round((last / prev - 1) * 100, 2),
             # the side of its S/R the price last met (owner 2026-12-28): "S" / "R" until the opposite side is met
             "sr": flags.get(n),
+            # the side whose option premiums hold up (owner 2026-12-28): "CE" / "PE" / None (balanced)
+            "bias": bias.get(n),
         })  # fmt: skip
     return out
 
@@ -525,6 +529,58 @@ def orderbook(conn: Any, name: str) -> dict[str, Any]:
 
 
 SR_FLAGS_FILE = "sr_flags.json"
+BIAS_FILE = "premium_bias.json"
+BIAS_EVERY_SEC = 15.0
+
+
+def bias_all(state: Path, names: Sequence[str]) -> dict[str, Any]:
+    """Every watchlist stock's stronger premium side from its live chain (engine/opt/premium_bias.py), saved to
+    state/swing/premium_bias.json so the last session's reading shows after hours. Stocks without a live chain keep
+    their saved reading."""
+    from engine.opt.premium_bias import premium_bias  # noqa: PLC0415
+
+    path = state / "swing" / BIAS_FILE
+    try:
+        out: dict[str, Any] = dict(json.loads(path.read_text()).get("stocks") or {})
+    except (OSError, ValueError):
+        out = {}
+    today = dt.datetime.now(IST).date()
+    for n in names:
+        live = live_chain(state, n)
+        exps = live.get("expiries") if isinstance(live, dict) else None
+        if not isinstance(exps, dict):
+            continue
+        snaps = []
+        for e in exps.values():
+            if isinstance(e, Mapping) and isinstance(e.get("strikes"), list):
+                ns = int(e.get("ns") or 0)
+                ts = dt.datetime.fromtimestamp(ns / 1e9, tz=IST).isoformat() if ns else None
+                snaps.append({"expiry": _ddmm(e.get("expiry")), "spot": e.get("spot"), "strikes": e["strikes"],
+                              "ts": ts})  # fmt: skip
+        b = premium_bias(snaps, today)
+        if b is not None:
+            out[n] = b
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time(), "stocks": out}, separators=(",", ":")))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return out
+
+
+def _ddmm(v: Any) -> Any:
+    from engine.plumbing.swing_store import _ddmmyyyy  # noqa: PLC0415
+
+    return _ddmmyyyy(v)
+
+
+def read_bias(state: Path) -> dict[str, Any]:
+    try:
+        return dict(json.loads((state / "swing" / BIAS_FILE).read_text()).get("stocks") or {})
+    except (OSError, ValueError):
+        return {}
 
 
 def sr_loop(state: Path, names: Sequence[str], stop: Any, every: float = 3.0) -> None:
@@ -535,8 +591,21 @@ def sr_loop(state: Path, names: Sequence[str], stop: Any, every: float = 3.0) ->
 
     tracker = SRTouch(state / "swing" / SR_FLAGS_FILE)
     lg = logging.getLogger("galadriel.swing")
+    last_bias = 0.0
+    try:  # the CE / PE marks (owner 2026-12-28): once at start, then every BIAS_EVERY_SEC in the session
+        bias_all(state, names)
+        last_bias = time.time()
+    except Exception:
+        lg.warning("premium bias failed", exc_info=True)
     while not stop.is_set():
         now = dt.datetime.now(IST)
+        if now.weekday() < 5 and dt.time(9, 15) <= now.time() <= dt.time(15, 30) and \
+                time.time() - last_bias >= BIAS_EVERY_SEC:  # fmt: skip
+            try:
+                bias_all(state, names)
+            except Exception:
+                lg.warning("premium bias failed", exc_info=True)
+            last_bias = time.time()
         if now.weekday() < 5 and dt.time(9, 15) <= now.time() <= dt.time(15, 30):
             try:
                 q = json.loads((state / "swing" / "quotes.json").read_text())
