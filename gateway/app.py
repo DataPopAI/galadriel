@@ -757,10 +757,23 @@ def api_swing_watchlist(request: Request) -> Response:
     from engine.plumbing.paths import state_dir  # noqa: PLC0415
     from engine.plumbing.swing_view import watchlist  # noqa: PLC0415
 
-    names = _swing_names()
-    with psycopg.connect(_dsn(), autocommit=True) as conn:
-        rows = watchlist(conn, names, state_dir())
-    return _jr({"stocks": [{**r, "tier": _swing_tier(r["name"])} for r in rows]})
+    # one build every WATCHLIST_CACHE_SEC for every tab (owner 2026-12-28: ~100 queries a call, polled every 10 s by
+    # each open dashboard, was part of the pile-up that stopped every chart loading); concurrent callers wait for the
+    # build in progress instead of starting their own
+    with _wl_lock:
+        hit = _wl_cache.get("body")
+        if hit is None or time.monotonic() - hit[0] > WATCHLIST_CACHE_SEC:
+            names = _swing_names()
+            with psycopg.connect(_dsn(), autocommit=True) as conn:
+                rows = watchlist(conn, names, state_dir())
+            hit = (time.monotonic(), {"stocks": [{**r, "tier": _swing_tier(r["name"])} for r in rows]})
+            _wl_cache["body"] = hit
+    return _jr(hit[1])
+
+
+WATCHLIST_CACHE_SEC = 5.0
+_wl_lock = threading.Lock()
+_wl_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 @app.get("/api/swing/chart")

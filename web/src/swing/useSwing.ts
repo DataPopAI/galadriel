@@ -340,6 +340,13 @@ export interface SwingFav {
   readonly payoff?: number | null;
 }
 
+/** Polls ``url`` every ``everyMs`` (owner 2026-12-28: every chart and panel stopped loading — the old poll started a
+ *  new request each interval whether or not the last had answered, and never cancelled on a ticker switch, so once the
+ *  gateway slowed, unanswered requests piled up (279 open) and it never recovered). Now: one request in flight at a
+ *  time, cancelled on a ticker switch or unmount, abandoned after POLL_TIMEOUT_MS, the interval doubled after each
+ *  failure (up to 8×), and no polling while the tab is hidden. */
+const POLL_TIMEOUT_MS = 30_000;
+
 export function useSwingPoll<T>(
   url: string | null,
   everyMs = 60_000,
@@ -349,25 +356,58 @@ export function useSwingPoll<T>(
   useEffect(() => {
     if (!url) return;
     let alive = true;
+    let busy = false;
+    let fails = 0;
+    let timer = 0;
+    let ctl: AbortController | null = null;
+    const schedule = (): void => {
+      if (!alive) return;
+      timer = window.setTimeout(tick, everyMs * Math.min(8, 2 ** fails));
+    };
     const load = async (): Promise<void> => {
+      if (busy) return;
+      busy = true;
+      ctl = new AbortController();
+      const kill = window.setTimeout(() => ctl?.abort(), POLL_TIMEOUT_MS);
       try {
-        const r = await fetch(url, { credentials: "same-origin" });
+        const r = await fetch(url, {
+          credentials: "same-origin",
+          signal: ctl.signal,
+        });
         if (!r.ok) throw new Error(`${String(r.status)} ${r.statusText}`);
         const j = (await r.json()) as T;
+        fails = 0;
         if (alive) {
           setData(j);
           setErr(null);
         }
       } catch (e) {
-        if (alive) setErr(String(e));
+        fails += 1;
+        if (alive)
+          setErr(
+            e instanceof DOMException && e.name === "AbortError"
+              ? "no answer in 30 s (retrying)"
+              : String(e),
+          );
+      } finally {
+        window.clearTimeout(kill);
+        busy = false;
       }
     };
+    function tick(): void {
+      if (!alive) return;
+      if (document.hidden) {
+        schedule();
+        return;
+      }
+      void load().finally(schedule);
+    }
     setData(null);
-    void load();
-    const id = window.setInterval(() => void load(), everyMs);
+    void load().finally(schedule);
     return () => {
       alive = false;
-      window.clearInterval(id);
+      window.clearTimeout(timer);
+      ctl?.abort();
     };
   }, [url, everyMs]);
   return [data, err];
