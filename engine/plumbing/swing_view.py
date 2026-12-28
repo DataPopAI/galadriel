@@ -447,14 +447,13 @@ def oi_changes(hist: Sequence[Any], strikes: Sequence[Mapping[str, Any]], ns: in
     return out
 
 
-def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
-    """The stock's three monthly expiries (current, next, the month after; owner 2026-12-21 19:42): the recorder's
-    live chains (polled every WATCHLIST_CHAIN_SEC) with their intraday OI changes when fresh, else the latest stored
-    snapshot of each live expiry."""
+def live_snaps(state: Path, name: str, max_age_sec: float = 120.0) -> list[dict[str, Any]]:
+    """The recorder's live chains of the stock (state/swing/chain_<NAME>.json), one snapshot per expiry, with
+    their intraday OI changes; [] when there is no live chain file at most ``max_age_sec`` old."""
     from engine.plumbing.swing_store import _ddmmyyyy, chain_snapshot, chain_summary  # noqa: PLC0415
 
     out: list[dict[str, Any]] = []
-    live = live_chain(state, name)
+    live = live_chain(state, name, max_age_sec)
     exps = live.get("expiries") if isinstance(live, dict) else None
     if isinstance(exps, dict):
         for e in exps.values():
@@ -476,8 +475,16 @@ def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
             ts = dt.datetime.fromtimestamp(ns / 1e9, tz=IST).isoformat() if ns else None
             out.append({"expiry": exp, "spot": spot, "summary": summary, "strikes": strikes, "ts": ts,
                         "source": "LIVE"})  # fmt: skip
+    return sorted(out, key=lambda x: x["expiry"])
+
+
+def chain_set(conn: Any, state: Path, name: str) -> list[dict[str, Any]]:
+    """The stock's three monthly expiries (current, next, the month after; owner 2026-12-21 19:42): the recorder's
+    live chains (polled every WATCHLIST_CHAIN_SEC) with their intraday OI changes when fresh, else the latest stored
+    snapshot of each live expiry."""
+    out = live_snaps(state, name)
     if out:
-        return sorted(out, key=lambda x: x["expiry"])
+        return out
     today = dt.datetime.now(IST).date()
     rows = conn.execute(
         "SELECT DISTINCT ON (expiry) expiry, ts, spot, summary, strikes FROM galadriel.swing_chain "
@@ -531,6 +538,7 @@ def orderbook(conn: Any, name: str) -> dict[str, Any]:
 SR_FLAGS_FILE = "sr_flags.json"
 BIAS_FILE = "premium_bias.json"
 BIAS_EVERY_SEC = 15.0
+BIAS_MAX_AGE_SEC = 18 * 3600.0
 
 
 def bias_all(state: Path, names: Sequence[str]) -> dict[str, Any]:
@@ -546,17 +554,7 @@ def bias_all(state: Path, names: Sequence[str]) -> dict[str, Any]:
         out = {}
     today = dt.datetime.now(IST).date()
     for n in names:
-        live = live_chain(state, n)
-        exps = live.get("expiries") if isinstance(live, dict) else None
-        if not isinstance(exps, dict):
-            continue
-        snaps = []
-        for e in exps.values():
-            if isinstance(e, Mapping) and isinstance(e.get("strikes"), list):
-                ns = int(e.get("ns") or 0)
-                ts = dt.datetime.fromtimestamp(ns / 1e9, tz=IST).isoformat() if ns else None
-                snaps.append({"expiry": _ddmm(e.get("expiry")), "spot": e.get("spot"), "strikes": e["strikes"],
-                              "ts": ts})  # fmt: skip
+        snaps = live_snaps(state, n, BIAS_MAX_AGE_SEC)  # after the close: the session's last poll
         b = premium_bias(snaps, today)
         if b is not None:
             out[n] = b
@@ -568,12 +566,6 @@ def bias_all(state: Path, names: Sequence[str]) -> dict[str, Any]:
     except OSError:
         pass
     return out
-
-
-def _ddmm(v: Any) -> Any:
-    from engine.plumbing.swing_store import _ddmmyyyy  # noqa: PLC0415
-
-    return _ddmmyyyy(v)
 
 
 def read_bias(state: Path) -> dict[str, Any]:

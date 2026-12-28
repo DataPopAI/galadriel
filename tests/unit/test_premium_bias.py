@@ -49,3 +49,17 @@ def test_the_expiring_month_is_skipped_for_the_next() -> None:
     assert b is not None
     assert b["expiry"] == "2027-01-25"
     assert b["strong"] == "CE"
+
+
+def test_bias_all_reads_the_live_chain_files(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import json
+    import time
+
+    from engine.plumbing.swing_view import bias_all, read_bias
+
+    (tmp_path / "swing").mkdir()
+    exp = {"expiry": "25-01-2027", "spot": 1000.0, "strikes": _strikes(-30, 10), "ns": int(time.time() * 1e9)}
+    (tmp_path / "swing" / "chain_X.json").write_text(json.dumps({"expiries": {"25-01-2027": exp}, "ts": time.time()}))
+    out = bias_all(tmp_path, ["X", "MISSING"])
+    assert out["X"]["strong"] == "PE"
+    assert read_bias(tmp_path)["X"]["strong"] == "PE"
