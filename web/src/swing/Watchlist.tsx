@@ -104,7 +104,7 @@ export function Watchlist({
                     className={`wl-bias ${s.bias?.strong === "CE" ? "ce" : s.bias?.strong === "PE" ? "pe" : ""}`}
                     title={
                       s.bias
-                        ? `Premiums today vs yesterday's close, ${s.bias.expiry} expiry, 5 strikes either side of the money: calls ${s.bias.ce_pct > 0 ? "+" : ""}${fmt(s.bias.ce_pct, 1)} %, puts ${s.bias.pe_pct > 0 ? "+" : ""}${fmt(s.bias.pe_pct, 1)} % — ${s.bias.strong === "CE" ? "puts decaying more: call side strong" : s.bias.strong === "PE" ? "calls decaying more: put side strong" : "within 5 points: balanced"}${s.bias.ts ? ` (chain ${s.bias.ts.slice(11, 19)} IST)` : ""}`
+                        ? `Premiums today vs yesterday's close, ${s.bias.expiry} expiry, 5 strikes either side of the money: calls ${s.bias.ce_pct > 0 ? "+" : ""}${fmt(s.bias.ce_pct, 1)} %, puts ${s.bias.pe_pct > 0 ? "+" : ""}${fmt(s.bias.pe_pct, 1)} % — ${s.bias.strong === "CE" ? "puts decaying more: call side strong" : s.bias.strong === "PE" ? "calls decaying more: put side strong" : "within 5 points: balanced"}${s.bias.ts ? ` (chain ${s.bias.ts.slice(11, 19)} IST)` : ""}. For a buyer: ${s.bias.strong === "CE" ? "consider buying a call" : s.bias.strong === "PE" ? "consider buying a put" : "no side"} (Galadriel only buys options)`
                         : "No live option chain yet"
                     }
                   >

@@ -299,7 +299,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const [showSr, setShowSr] = useState(true);
   const [showVol, setShowVol] = useState(true);
   const [showFlow, setShowFlow] = useState(true);
-  const [showEr, setShowEr] = useState(true);
+  const [showEr, setShowEr] = useState(false); // off by default, as on the Nifty chart (owner 2026-12-28)
   const [showTable, setShowTable] = useState(true);
   const [tool, setTool] = useState<Tool>("cursor");
   const [magnet, setMagnet] = useState(true);
