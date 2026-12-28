@@ -16,9 +16,25 @@ export function Watchlist({
     10_000, // the S / R letters follow the price (owner 2026-12-28)
   );
   const [q, setQ] = useState("");
+  // owner 2026-12-28: the liquidity header sorts — High → Low, then Low → High, then the list's own order
+  const [sort, setSort] = useState<"none" | "desc" | "asc">("none");
   const all = body?.stocks ?? [];
   const f = q.trim().toUpperCase();
-  const shown = f ? all.filter((s) => s.name.includes(f)) : all;
+  const found = f ? all.filter((s) => s.name.includes(f)) : all;
+  const rank = (s: WatchStock): number =>
+    s.liquidity === "HIGH"
+      ? 3
+      : s.liquidity === "MEDIUM"
+        ? 2
+        : s.liquidity === "LOW"
+          ? 1
+          : 0;
+  const shown =
+    sort === "none"
+      ? found
+      : [...found].sort((a, b) =>
+          sort === "desc" ? rank(b) - rank(a) : rank(a) - rank(b),
+        );
   // owner 2026-12-23: Tier A streams the 50-level TBT order book (Prime's 15 slots); Tier B has everything else
   const groups: readonly [string, string, readonly WatchStock[]][] = [
     [
@@ -36,7 +52,27 @@ export function Watchlist({
     <div className="watchlist">
       <div className="wl-head">
         <span>Watchlist</span>
-        <span className="muted">liquidity</span>
+        <button
+          type="button"
+          className={`wl-sort${sort !== "none" ? " on" : ""}`}
+          title={
+            sort === "desc"
+              ? "Sorted High → Low liquidity (click: Low → High)"
+              : sort === "asc"
+                ? "Sorted Low → High liquidity (click: the list's own order)"
+                : "Sort by liquidity, High → Low"
+          }
+          onClick={() => {
+            setSort((v) =>
+              v === "none" ? "desc" : v === "desc" ? "asc" : "none",
+            );
+          }}
+        >
+          liquidity{" "}
+          <span aria-hidden="true">
+            {sort === "desc" ? "▼" : sort === "asc" ? "▲" : "⇅"}
+          </span>
+        </button>
       </div>
       <button
         type="button"

@@ -3738,3 +3738,17 @@ text.sc-time.day {
   font-size: 11px;
   padding: 2px 4px 4px;
 }
+
+/* the watchlist's liquidity sort (owner 2026-12-28) */
+.wl-sort {
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--muted, #94a3b8);
+  font: inherit;
+  cursor: pointer;
+}
+.wl-sort:hover,
+.wl-sort.on {
+  color: #e2e8f0;
+}
