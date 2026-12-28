@@ -3752,3 +3752,14 @@ text.sc-time.day {
 .wl-sort.on {
   color: #e2e8f0;
 }
+
+/* the stock charts' continuous VWAP (owner 2026-12-28) */
+.sc-vwap {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-width: 1.5;
+}
+.sc-vwap-lbl {
+  color: #f59e0b;
+  font-style: normal;
+}

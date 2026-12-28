@@ -51,6 +51,8 @@ export interface SwingBar {
   readonly l: number;
   readonly c: number;
   readonly v: number | null;
+  /** the fund's continuous VWAP at the bar's last minute (owner 2026-12-28): never resets at the open */
+  readonly vwap?: number | null;
   /** the future's classified order flow in the bar (owner 2026-12-25); delta null: no minute recorded */
   readonly delta?: number | null;
   readonly fv?: number;

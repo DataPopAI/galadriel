@@ -300,6 +300,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
   const [showSr, setShowSr] = useState(true);
   const [showVol, setShowVol] = useState(true);
   const [showFlow, setShowFlow] = useState(true);
+  const [showVwap, setShowVwap] = useState(true);
   const [showEr, setShowEr] = useState(false); // off by default, as on the Nifty chart (owner 2026-12-28)
   const [showTable, setShowTable] = useState(true);
   const [tool, setTool] = useState<Tool>("cursor");
@@ -890,6 +891,12 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       "bar delta (bought at the ask − sold at the bid, the future) and the cumulative delta",
     ],
     [
+      "VWAP",
+      showVwap,
+      setShowVwap,
+      "the continuous VWAP: the last 375 traded minutes (one session), so it carries on from the previous close and never breaks at the open; by the close it is the day's own session VWAP (1D / 1W: each session's VWAP)",
+    ],
+    [
       "Exp. range",
       showEr,
       setShowEr,
@@ -1004,6 +1011,12 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                   {fmt(hb.h)} L {fmt(hb.l)} C{" "}
                   <i className={hb.c >= hb.o ? "up" : "down"}>{fmt(hb.c)}</i>{" "}
                   Vol {(hb.v ?? 0).toLocaleString("en-IN")}
+                  {hb.vwap !== undefined && hb.vwap !== null ? (
+                    <>
+                      {" "}
+                      VWAP <i className="sc-vwap-lbl">{fmt(hb.vwap)}</i>
+                    </>
+                  ) : null}
                   {hb.delta !== undefined && hb.delta !== null ? (
                     <>
                       {" "}
@@ -1228,6 +1241,25 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                       );
                     })
                   : null}
+                {showVwap ? (
+                  // one line through every session (owner 2026-12-28): broken only where no minute was recorded
+                  <path
+                    className="sc-vwap"
+                    d={bars
+                      .map((b, i) => {
+                        if (i < a0 - 1 || i > a1) return "";
+                        const v = b.vwap;
+                        if (v === null || v === undefined) return "";
+                        const pv = i > 0 ? bars[i - 1]?.vwap : null;
+                        const cmd =
+                          pv === null || pv === undefined || i === a0 - 1
+                            ? "M"
+                            : "L";
+                        return `${cmd}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+                      })
+                      .join(" ")}
+                  />
+                ) : null}
                 {drawings.map((d) => renderDrawing(d, false))}
                 {draft ? renderDrawing(draft, true) : null}
               </g>

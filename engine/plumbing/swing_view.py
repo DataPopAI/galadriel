@@ -114,7 +114,62 @@ def chart(
                        min(b[3] for b in live), live[-1][4], sum(b[5] for b in live))  # fmt: skip
             rows = [r for r in rows if r[0].astimezone(IST).date() != d0] + [day_bar]
     bars = aggregate(rows, tf)
+    try:  # the fund's continuous VWAP on every bar (owner 2026-12-28)
+        add_vwap(conn, name, tf, bars, kind=kind, rows=rows, since=since, live=live)
+    except Exception as exc:  # the chart draws without VWAP
+        logging.getLogger("galadriel.swing").warning("swing vwap %s: %r", name, exc)
     return {"underlying": name, "tf": tf, "kind": kind, "bars": bars, "live_minutes": len(live)}
+
+
+VWAP_WINDOW_MIN = 375  # one session of traded minutes: engine/ind/vwap.WindowVwap, as on the Nifty chart
+
+
+def add_vwap(
+    conn: Any, name: str, tf: str, bars: list[dict[str, Any]], *, kind: str, rows: Sequence[Bar],
+    since: dt.datetime, live: Sequence[Bar],
+) -> None:  # fmt: skip
+    """Each bar's ``vwap`` (owner 2026-12-28: "accurately calculate VWAP and display it continuously without break
+    between days"): the fund's continuous VWAP (engine/ind/vwap.continuous_vwap_series — the last VWAP_WINDOW_MIN
+    traded minutes, typical price; it never resets at the open: at 09:15 it carries on from yesterday's close and
+    by the close it is the day's own session VWAP), read at each bar's last minute. Intraday charts: over the chart's
+    1-minute candles, warmed with the session before the first bar. Daily / weekly charts: each session's VWAP (the
+    continuous VWAP at that day's close) from its stored minutes; a week takes its last session's. None where no
+    minute was recorded."""
+    from engine.ind.vwap import continuous_vwap_series  # noqa: PLC0415
+
+    if tf in TF_MIN:
+        warm = conn.execute(
+            "SELECT ts, open, high, low, close, volume FROM galadriel.swing_candles WHERE underlying = %s AND "
+            "kind = %s AND tf = '1m' AND ts < %s AND volume > 0 ORDER BY ts DESC LIMIT %s",
+            (name, kind, since, VWAP_WINDOW_MIN),
+        ).fetchall()
+        mins = [(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)) for r in reversed(warm)]
+        mins += list(rows)
+        series = continuous_vwap_series([{"h": h, "l": lo, "c": c, "v": v} for _, _o, h, lo, c, v in mins],
+                                        VWAP_WINDOW_MIN)  # fmt: skip
+        at: dict[str, float | None] = {}
+        for (ts, *_), val in zip(mins, series, strict=True):
+            at[_bucket(ts, tf)] = val  # the bar's last minute wins
+        for b in bars:
+            b["vwap"] = at.get(b["t"])
+        return
+    days = conn.execute(
+        "SELECT (ts AT TIME ZONE 'Asia/Kolkata')::date AS d, sum((high + low + close) / 3 * volume) / "
+        "nullif(sum(volume), 0) FROM galadriel.swing_candles WHERE underlying = %s AND kind = %s AND tf = '1m' "
+        "AND ts >= %s AND volume > 0 GROUP BY d ORDER BY d",
+        (name, kind, since),
+    ).fetchall()
+    by_day: dict[dt.date, float] = {r[0]: round(float(r[1]), 2) for r in days if r[1] is not None}
+    if live:  # today, before the post-session store has its minutes
+        pv = sum((h + lo + c) / 3 * v for _, _o, h, lo, c, v in live)
+        vol = sum(v for *_, v in live)
+        if vol > 0:
+            by_day[live[0][0].astimezone(IST).date()] = round(pv / vol, 2)
+    at2: dict[str, float] = {}
+    for d in sorted(by_day):
+        at2[_bucket(dt.datetime.combine(d, dt.time(12, 0), IST), tf)] = by_day[d]  # a week: its last session's
+    for b in bars:
+        b["vwap"] = at2.get(b["t"])
 
 
 def _bucket(t: dt.datetime, tf: str) -> str:
