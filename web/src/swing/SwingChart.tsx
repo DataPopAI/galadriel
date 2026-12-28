@@ -272,6 +272,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     () => withLive(body?.bars ?? [], quote, tf),
     [body, quote, tf],
   );
+  const liveLtp: number | null = quote?.EQ?.ltp ?? null;
   const levels: readonly SwingLevel[] = useMemo(
     () => body?.levels ?? [],
     [body],
@@ -1426,6 +1427,19 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
           ) : null}
           {showTable && levels.length > 0 ? (
             <div className="sc-levels">
+              {/* owner 2026-12-28: the levels are recomputed every minute in the session (live chains, flow,
+                  candles); the distance column follows the live price every 2 s */}
+              <div className="sc-levels-cap muted">
+                levels computed{" "}
+                {body?.levels_at ? `${body.levels_at.slice(11, 19)} IST` : "—"}
+                {body?.levels_chain === "LIVE"
+                  ? " from the live option chains"
+                  : body?.levels_chain === "STORED"
+                    ? " from the last stored chains"
+                    : ""}{" "}
+                · recomputed every minute in the session · distance from the
+                live price {fmt(liveLtp)}
+              </div>
               <table>
                 <thead>
                   <tr>
@@ -1453,7 +1467,18 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                           {fmt(z.low)}–{fmt(z.high)}
                         </td>
                         <td>
-                          {fmt(z.dist)} ({fmt(z.dist_atr, 1)} ATR)
+                          {(() => {
+                            // from the live price when there is one; ATR recovered from the server's own pair
+                            const sd = z.dist ?? 0;
+                            const atr = z.dist_atr
+                              ? Math.abs(sd / z.dist_atr)
+                              : null;
+                            const d =
+                              liveLtp !== null
+                                ? Math.abs(z.price - liveLtp)
+                                : Math.abs(sd);
+                            return `${fmt(d)} (${atr ? fmt(d / atr, 1) : "—"} ATR)`;
+                          })()}
                         </td>
                         <td>
                           {z.strength ?? "—"} · {z.score.toFixed(2)}

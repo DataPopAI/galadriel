@@ -3733,3 +3733,8 @@ text.sc-time.day {
 .wl-bias.pe {
   color: #ef4444;
 }
+
+.sc-levels-cap {
+  font-size: 11px;
+  padding: 2px 4px 4px;
+}

@@ -92,6 +92,8 @@ export interface SwingChartBody {
   readonly levels?: readonly SwingLevel[];
   readonly levels_note?: string | null;
   readonly atr_daily?: number | null;
+  readonly levels_at?: string | null;
+  readonly levels_chain?: "LIVE" | "STORED" | null;
   readonly flow?: {
     readonly bars: number;
     readonly today: "stored" | "live" | "none";

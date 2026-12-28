@@ -264,6 +264,8 @@ def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> 
     except Exception as exc:  # the chart draws without levels
         lv = {"levels": [], "note": f"swing levels failed: {exc!r}"[:200]}
     body["levels"] = lv.get("levels") or []
+    body["levels_at"] = lv.get("computed_at")
+    body["levels_chain"] = lv.get("chain_source")
     body["levels_note"] = lv.get("note")
     body["atr_daily"] = lv.get("atr")
     return body
@@ -319,6 +321,8 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     out = swing_levels(ctx)
     # which order-book evidence the confirmation had: TBT (50-level depth) or L1 (Tier B: data socket only)
     out["data_tier"] = "TBT" if any((r[1] or {}).get("data_tier") != "L1" for r in obs if r[1]) else "L1"
+    out["computed_at"] = now.isoformat(timespec="seconds")  # when these levels were computed (the table shows it)
+    out["chain_source"] = opt.get("source")  # LIVE: from the live chains; STORED: the last stored snapshot
     _levels_cache[name] = (time.time(), out)
     return out
 
