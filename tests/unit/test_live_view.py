@@ -291,3 +291,23 @@ def test_atrs_carry_on_from_the_previous_sessions(tmp_path: Path) -> None:
         assert sr_battle.ATR_SEED is None
     finally:
         sr_battle.set_atr_seed(None)
+
+
+def test_watchlist_stock_quotes_are_dropped_as_read(tmp_path: Path) -> None:
+    """2026-12-28: the data stream carries every watchlist stock's quotes; the (Nifty) live view keeps only Nifty
+    and India VIX records, so a catch-up never holds the stocks' quotes in memory (OOM-killed at every restart)."""
+    rec = Recorder(tmp_path, DAY)
+    rec.meta("data", at(9, 0), META)
+    quotes(rec, at(9, 15), 60, 0)
+    for i in range(300):  # stock quotes interleaved with the future's
+        t = at(9, 15) + i * 400_000_000
+        rec.json("data", t, t, {"symbol": "NSE:HDFCBANK-EQ", "ltp": 980.0, "bid_price": 979.9, "ask_price": 980.1})
+    rec.json("data", at(9, 16), at(9, 16), {"symbol": "NSE:INDIAVIX-INDEX", "ltp": 11.2})
+    rec.flush()
+    lv = LiveView(startup(), tmp_path / DAY, META, {"session_type": "NORMAL"})
+    lv.poll()
+    lv.drain()
+    assert lv.records == 62  # the META, the future's 60 quotes and VIX — none of the stock's 300
+    assert "NSE:HDFCBANK-EQ" not in lv.quotes
+    assert lv.quotes["NSE:INDIAVIX-INDEX"]["ltp"] == 11.2
+    rec.close()

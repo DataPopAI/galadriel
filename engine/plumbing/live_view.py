@@ -84,7 +84,12 @@ MAX_AGE_SEC = 30.0
 MAX_FRAMES = 40  # per stream per poll: about 40 s of live data, so catch-up never holds the day in memory
 POLL_BUDGET_SEC = 2.0  # one poll processes at most this long, then the run loop writes the status
 PENDING_MAX = 20000  # queued records beyond which only the lagging stream is read
-CATCHUP_FRAMES = 2000  # while catching up after a restart (no view is built then): read faster
+CATCHUP_FRAMES = 200  # while catching up after a restart (no view is built then): read faster
+# 2026-12-28: was 2000. A frame is ~1 s of a stream; since the watchlist went to 49 stocks (24 Dec) the data and tbt
+# streams carry every stock's quotes and the 15 stocks' 50-level books, and 2000 frames of them in one poll grew the
+# view to 4.8 GB: OOM-killed at every restart (7 kills 15:10–15:24, the IT desk's "market data stalled")
+# the live view is the Nifty desk's: data-stream quotes of other symbols (the watchlist stocks) are dropped as read
+DATA_KEEP = (b"NIFTY", b"INDIAVIX")
 STATE_HOLD_SEC = 30  # a data-state change is printed once it has held this long (no flicker)
 STRAT_KEEP = 60  # newest strategy candidates kept in the view (the Strategies desk agent reads them)
 # data freshness (owner 2026-12-04): after any restart, and all session, each desk checks its own input and
@@ -533,6 +538,9 @@ class LiveView:
         for s in streams:
             for r in self.tails[s].poll(self.max_frames):
                 if r.local_ns > cut:
+                    continue
+                if s == "data" and r.kind is Kind.JSON and not any(k in r.payload for k in DATA_KEEP):
+                    self.seen_ns[s] = max(self.seen_ns[s], r.local_ns)  # read (the merge watermark moves on)
                     continue
                 self.seq += 1
                 self.pending.append((r.local_ns, s, self.seq, r))
