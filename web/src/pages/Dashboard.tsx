@@ -112,24 +112,27 @@ export function Dashboard({
           )}
         </div>
         {/* owner 2026-12-25 13:20: the chart on top, the S/R setup cards directly below it */}
+        {/* owner 2026-12-28: one block or the other, never both — `hidden` lost to .lt-cards' display: grid, so the
+            Nifty cards were drawn over the stock's card in the same grid cell */}
         {!nifty ? (
-          <div className="lt-cards grid-cards">
+          <div className="lt-cards grid-cards single">
             <SwingFavourableCard key={`sf-${sel}`} name={sel} />
           </div>
-        ) : null}
-        <div className="lt-cards grid-cards" hidden={!nifty}>
-          {eod?.battle ? (
-            <>
-              <BattleLevelsCard b={eod.battle} tc={eod.touches} />
-              <BattleFavourableCard b={eod.battle} />
-            </>
-          ) : (
-            <>
-              <LevelsCard tc={eod?.touches} />
-              <FavourableCard tc={eod?.touches} />
-            </>
-          )}
-        </div>
+        ) : (
+          <div className="lt-cards grid-cards">
+            {eod?.battle ? (
+              <>
+                <BattleLevelsCard b={eod.battle} tc={eod.touches} />
+                <BattleFavourableCard b={eod.battle} />
+              </>
+            ) : (
+              <>
+                <LevelsCard tc={eod?.touches} />
+                <FavourableCard tc={eod?.touches} />
+              </>
+            )}
+          </div>
+        )}
         <div className="card opt-card">
           {!nifty ? (
             <>

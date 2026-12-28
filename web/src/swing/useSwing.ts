@@ -23,6 +23,16 @@ export interface WatchStock {
   readonly change_pct: number | null;
   /** A: 50-level TBT order book (Prime's 15 slots); B: data socket only (owner 2026-12-23) */
   readonly tier?: "A" | "B";
+  /** the side of its S/R the price last met (owner 2026-12-28): held until the opposite side is met */
+  readonly sr?: {
+    readonly flag: "S" | "R";
+    readonly level: number;
+    readonly label?: string | null;
+    readonly how: "touch" | "near" | "cross";
+    readonly price: number;
+    readonly ts: number;
+    readonly since: number;
+  } | null;
 }
 
 export interface SwingBar {

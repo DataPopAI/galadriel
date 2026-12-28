@@ -13,7 +13,7 @@ export function Watchlist({
 }): React.JSX.Element {
   const [body, err] = useSwingPoll<{ stocks: WatchStock[] }>(
     "/api/swing/watchlist",
-    30_000,
+    10_000, // the S / R letters follow the price (owner 2026-12-28)
   );
   const [q, setQ] = useState("");
   const all = body?.stocks ?? [];
@@ -85,6 +85,18 @@ export function Watchlist({
                       : "Liquidity not graded yet: the first grade is written after the session's store"
                   }
                 >
+                  {/* owner 2026-12-28: S (green) / R (bold) — the side of its S/R the price last touched, crossed
+                      or came near; it changes only when the opposite side is met */}
+                  <span
+                    className={`wl-sr ${s.sr ? (s.sr.flag === "S" ? "s" : "r") : ""}`}
+                    title={
+                      s.sr
+                        ? `${s.sr.flag === "S" ? "Support" : "Resistance"} ${fmt(s.sr.level)} met (${s.sr.how}) at ${fmt(s.sr.price)}, ${new Date(s.sr.ts * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} IST; held since ${new Date(s.sr.since * 1000).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} IST`
+                        : "No support or resistance met yet"
+                    }
+                  >
+                    {s.sr?.flag ?? ""}
+                  </span>
                   <span className="wl-name">{s.name}</span>
                   {s.change_pct !== null ? (
                     <span

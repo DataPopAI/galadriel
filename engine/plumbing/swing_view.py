@@ -372,6 +372,9 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
                 live = q.get("stocks") or {}
         except (OSError, ValueError):
             live = {}
+    from engine.ind.sr_touch import read_flags  # noqa: PLC0415
+
+    flags = read_flags(state / "swing" / SR_FLAGS_FILE) if state is not None else {}
     out = []
     for n in names:
         liq = conn.execute(
@@ -397,6 +400,8 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
             "liquidity_date": None if liq is None else liq[2].isoformat(),
             "last": last,
             "change_pct": None if last is None or not prev else round((last / prev - 1) * 100, 2),
+            # the side of its S/R the price last met (owner 2026-12-28): "S" / "R" until the opposite side is met
+            "sr": flags.get(n),
         })  # fmt: skip
     return out
 
@@ -517,6 +522,38 @@ def orderbook(conn: Any, name: str) -> dict[str, Any]:
                 "delta": int(f[4] or 0)}  # fmt: skip
     return {"underlying": name, "session_date": r[0].isoformat(), "symbol": r[1], "summary": r[2], "quality": r[3],
             "flow": flow}  # fmt: skip
+
+
+SR_FLAGS_FILE = "sr_flags.json"
+
+
+def sr_loop(state: Path, names: Sequence[str], stop: Any, every: float = 3.0) -> None:
+    """The watchlist's S / R letters (owner 2026-12-28; engine/ind/sr_touch.py): every ``every`` seconds in the
+    session (09:15–15:30 IST, weekdays) each stock's live price (state/swing/quotes.json) against its current
+    levels (the minute refresh's cache) — gateway background thread."""
+    from engine.ind.sr_touch import SRTouch  # noqa: PLC0415
+
+    tracker = SRTouch(state / "swing" / SR_FLAGS_FILE)
+    lg = logging.getLogger("galadriel.swing")
+    while not stop.is_set():
+        now = dt.datetime.now(IST)
+        if now.weekday() < 5 and dt.time(9, 15) <= now.time() <= dt.time(15, 30):
+            try:
+                q = json.loads((state / "swing" / "quotes.json").read_text())
+                fresh = time.time() - float(q.get("ts") or 0) <= QUOTE_MAX_AGE_SEC
+                stocks = (q.get("stocks") or {}) if fresh else {}
+                for n in names:
+                    hit = _levels_cache.get(n)
+                    eq = (stocks.get(n) or {}).get("EQ") or {}
+                    if hit is None or not eq.get("ltp"):
+                        continue
+                    lv = hit[1]
+                    tracker.update(n, float(eq["ltp"]), lv.get("levels") or [], lv.get("atr"))
+            except (OSError, ValueError):
+                pass  # the recorder is not streaming: nothing to compare
+            except Exception:
+                lg.warning("swing S/R letters failed", exc_info=True)
+        stop.wait(every)
 
 
 def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], stop: Any, every: float = 60.0) -> None:

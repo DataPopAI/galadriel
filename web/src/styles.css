@@ -3685,3 +3685,36 @@ text.sc-time.day {
     grid-column: 1;
   }
 }
+
+.lt-cards.single {
+  grid-template-columns: minmax(0, 1fr);
+  height: auto;
+  min-height: 200px;
+  max-height: 360px;
+}
+.lt-cards.single > .lt-card {
+  max-height: 360px;
+}
+
+/* the watchlist's S / R letters (owner 2026-12-28) */
+.wl-sr {
+  display: inline-block;
+  width: 12px;
+  margin-right: 4px;
+  text-align: center;
+  font-weight: 800;
+}
+.wl-sr.s {
+  color: #22c55e;
+}
+.wl-sr.r {
+  color: #ef4444;
+}
+.wl-row .wl-sr {
+  flex: none;
+  margin-right: -4px;
+}
+.wl-row .wl-name {
+  flex: 1 1 auto;
+  text-align: left;
+}

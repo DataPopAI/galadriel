@@ -114,6 +114,30 @@ function distToSeg(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
+const TF_KEY = "galadriel.swing.tf";
+let chosenTf: SwingTf | null = null;
+/** The last timeframe chosen on any stock chart: this page's choice, else the browser's remembered one, else 1D. */
+function readTf(): SwingTf {
+  if (chosenTf) return chosenTf;
+  try {
+    const v = localStorage.getItem(TF_KEY);
+    const hit = SWING_TFS.find((t) => t.tf === v);
+    if (hit) chosenTf = hit.tf;
+  } catch {
+    /* no storage */
+  }
+  return chosenTf ?? "1d";
+}
+
+function rememberTf(t: SwingTf): void {
+  chosenTf = t;
+  try {
+    localStorage.setItem(TF_KEY, t);
+  } catch {
+    /* storage refused: the choice lasts for this page */
+  }
+}
+
 const MON = [
   "Jan",
   "Feb",
@@ -229,7 +253,12 @@ function withLive(
 }
 
 export function SwingChart({ name }: { name: string }): React.JSX.Element {
-  const [tf, setTf] = useState<SwingTf>("1d");
+  // owner 2026-12-28: the timeframe stays as chosen whichever ticker is picked (the chart remounts per ticker)
+  const [tf, setTfState] = useState<SwingTf>(readTf);
+  const setTf = (t: SwingTf): void => {
+    rememberTf(t);
+    setTfState(t);
+  };
   const [body, err] = useSwingPoll<SwingChartBody>(
     `/api/swing/chart?u=${encodeURIComponent(name)}&tf=${tf}`,
     60_000,
