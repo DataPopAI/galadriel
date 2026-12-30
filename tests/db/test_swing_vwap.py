@@ -9,9 +9,8 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
-from engine.ind.vwap import continuous_vwap_series
 from engine.plumbing.clock import IST
-from engine.plumbing.swing_view import VWAP_WINDOW_MIN, chart
+from engine.plumbing.swing_view import chart
 from tests.db.test_migrations import _wipe
 from tools import migrate
 
@@ -41,21 +40,22 @@ def db() -> Iterator[psycopg.Connection]:
         yield conn
 
 
-def test_intraday_vwap_is_continuous_across_days(db: psycopg.Connection) -> None:
+def test_intraday_vwap_is_the_session_vwap_reset_at_each_open(db: psycopg.Connection) -> None:
+    """2026-12-30: matches Fyers — accumulated from 09:15, reset every day (not the rolling 375-minute VWAP)."""
     now = dt.datetime(2026, 12, 28, 18, 0, tzinfo=IST)
     body = chart(db, "X", "15m", None, now=now)
     bars = body["bars"]
-    assert bars
-    assert all(b["vwap"] is not None for b in bars)  # no break at any open
-    # the first bar of 28 Dec carries on from 24 Dec's close, not from a fresh start
-    first = next(i for i, b in enumerate(bars) if b["t"].startswith("2026-12-28"))
-    assert abs(bars[first]["vwap"] - bars[first - 1]["vwap"]) < 5
-    # each value is the fund's continuous VWAP at the bar's last minute
-    mins = db.execute("SELECT high, low, close, volume FROM galadriel.swing_candles WHERE underlying = 'X' "
-                      "ORDER BY ts").fetchall()  # fmt: skip
-    ref = continuous_vwap_series([{"h": float(h), "l": float(lo), "c": float(c), "v": float(v)}
-                                  for h, lo, c, v in mins], VWAP_WINDOW_MIN)  # fmt: skip
-    assert bars[-1]["vwap"] == ref[-1]
+    assert all(b["vwap"] is not None for b in bars)
+    first = next(b for b in bars if b["t"].startswith("2026-12-28"))
+    # the first bar of the day: only that bar's own minutes, nothing from 24 Dec
+    m = db.execute("SELECT sum((high + low + close) / 3 * volume) / sum(volume) FROM galadriel.swing_candles "
+                   "WHERE underlying = 'X' AND tf = '1m' AND ts >= %s AND ts < %s",
+                   (dt.datetime(2026, 12, 28, 9, 15, tzinfo=IST), dt.datetime(2026, 12, 28, 9, 30, tzinfo=IST))
+                   ).fetchone()  # fmt: skip
+    assert first["vwap"] == round(float(m[0]), 2)
+    day = db.execute("SELECT sum((high + low + close) / 3 * volume) / sum(volume) FROM galadriel.swing_candles "
+                     "WHERE underlying = 'X' AND tf = '1m' AND ts::date = '2026-12-28'").fetchone()  # fmt: skip
+    assert bars[-1]["vwap"] == round(float(day[0]), 2)
 
 
 def test_daily_vwap_is_each_sessions_vwap(db: psycopg.Connection) -> None:

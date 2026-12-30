@@ -65,8 +65,8 @@ export function Watchlist({
           className={`wl-sort${sort === "sel" ? " on" : ""}`}
           title={
             sort === "sel"
-              ? "Shortlisted (✓) first, best score first (click: the list's own order)"
-              : "Sort the day-trade shortlist (✓) to the top"
+              ? "Green ✓ (ready) first, then amber ✓ (shortlisted, wait), best score first (click: the list's own order)"
+              : "Sort the day-trade shortlist to the top: green ✓ ready, amber ✓ shortlisted but wait"
           }
           onClick={() => {
             setSort((v) => (v === "sel" ? "none" : "sel"));
@@ -157,14 +157,14 @@ export function Watchlist({
                   </span>
                   {/* owner 2026-12-30: ✓ = on today's day-trade shortlist (engine/opt/shortlist.py) */}
                   <span
-                    className={`wl-pick${s.pick?.selected ? " on" : s.pick?.extended ? " ext" : ""}`}
+                    className={`wl-pick${s.pick?.ready ? " on" : s.pick?.selected ? " ext" : ""}`}
                     title={
                       s.pick
                         ? s.pick.why
                         : "No shortlist reading yet (live quotes and levels needed)"
                     }
                   >
-                    {s.pick?.selected ? "✓" : s.pick?.extended ? "E" : ""}
+                    {s.pick?.selected ? "✓" : ""}
                   </span>
                   <span className="wl-name">{s.name}</span>
                   {/* owner 2026-12-28: CE (green) / PE (red) — the side whose option premiums hold up today; the

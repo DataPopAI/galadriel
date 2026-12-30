@@ -36,6 +36,7 @@ export interface WatchStock {
   /** the day-trade shortlist (owner 2026-12-30): selected = every check passed */
   readonly pick?: {
     readonly selected: boolean;
+    readonly ready?: boolean;
     readonly extended?: boolean;
     readonly entry?: string | null;
     readonly side: "CE" | "PE";

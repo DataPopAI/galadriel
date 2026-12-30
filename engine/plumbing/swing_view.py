@@ -170,28 +170,26 @@ def add_vwap(
     conn: Any, name: str, tf: str, bars: list[dict[str, Any]], *, kind: str, rows: Sequence[Bar],
     since: dt.datetime, live: Sequence[Bar],
 ) -> None:  # fmt: skip
-    """Each bar's ``vwap`` (owner 2026-12-28: "accurately calculate VWAP and display it continuously without break
-    between days"): the fund's continuous VWAP (engine/ind/vwap.continuous_vwap_series — the last VWAP_WINDOW_MIN
-    traded minutes, typical price; it never resets at the open: at 09:15 it carries on from yesterday's close and
-    by the close it is the day's own session VWAP), read at each bar's last minute. Intraday charts: over the chart's
-    1-minute candles, warmed with the session before the first bar. Daily / weekly charts: each session's VWAP (the
-    continuous VWAP at that day's close) from its stored minutes; a week takes its last session's. None where no
-    minute was recorded."""
-    from engine.ind.vwap import continuous_vwap_series  # noqa: PLC0415
-
+    """Each bar's ``vwap``: the standard session VWAP, as Fyers and NSE charts draw it (owner 2026-12-30, replacing
+    the rolling 375-minute VWAP of 2026-12-28, which did not match): typical price (H+L+C)/3 × volume accumulated
+    from 09:15 and reset at each open, read at each bar's last minute; the chart draws one connected line, stepping
+    to the new session's value at the open. Intraday charts: from the chart's 1-minute candles (today's live
+    minutes included). Daily / weekly charts: each session's VWAP from its stored minutes; a week takes its last
+    session's. None where no minute was recorded."""
     if tf in TF_MIN:
-        warm = conn.execute(
-            "SELECT ts, open, high, low, close, volume FROM galadriel.swing_candles WHERE underlying = %s AND "
-            "kind = %s AND tf = '1m' AND ts < %s AND volume > 0 ORDER BY ts DESC LIMIT %s",
-            (name, kind, since, VWAP_WINDOW_MIN),
-        ).fetchall()
-        mins = [(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)) for r in reversed(warm)]
-        mins += list(rows)
-        series = continuous_vwap_series([{"h": h, "l": lo, "c": c, "v": v} for _, _o, h, lo, c, v in mins],
-                                        VWAP_WINDOW_MIN)  # fmt: skip
+        # the standard session VWAP, as Fyers draws it (owner 2026-12-30: the rolling 375-minute VWAP did not
+        # match): typical price × volume, accumulated from 09:15 each day and reset at every open
         at: dict[str, float | None] = {}
-        for (ts, *_), val in zip(mins, series, strict=True):
-            at[_bucket(ts, tf)] = val  # the bar's last minute wins
+        day: dt.date | None = None
+        pv = vol = 0.0
+        for ts, _o, h, lo, c, v in sorted(rows, key=lambda r: r[0]):
+            d = ts.astimezone(IST).date()
+            if d != day:
+                day, pv, vol = d, 0.0, 0.0
+            if v and v > 0:
+                pv += (h + lo + c) / 3 * v
+                vol += v
+            at[_bucket(ts, tf)] = round(pv / vol, 2) if vol > 0 else None  # the bar's last minute wins
         for b in bars:
             b["vwap"] = at.get(b["t"])
         return

@@ -1,6 +1,8 @@
 """The watchlist's day-trade shortlist — the green ✓ in its "Selected" column (owner 2026-12-30 09:48).
 
-A stock is selected when every check passes (the method given to the owner at 09:38 that morning):
+A stock is *shortlisted* (✓) when it is in play — checks 1–5 and 8 pass — and *ready* (green ✓) when checks 6 and 7
+and holding near its extreme pass too; a shortlisted stock that is not ready shows an amber ✓ with what to wait for
+(owner 2026-12-30 10:12). The checks (the method given to the owner at 09:38 that morning):
 
   1. *Not the first candle*: from 09:30 IST, once the first 15-minute candle has closed (opening spikes often reverse).
   2. *Liquid*: liquidity grade HIGH or MEDIUM (LOW-grade options are too wide to trade).
@@ -45,6 +47,11 @@ RANGE_MIN_ATR = 0.5
 EXTREME_FRAC = 0.25
 ROOM_MIN_ATR = 0.5
 EXT_MAX_ATR = 1.3
+WAIT_WHY = {
+    "at_extreme": "pulled back from the day's extreme — wait for it to hold and turn again",
+    "room": "right under the next S/R level — wait for a break and hold beyond it",
+    "fresh": "extended (has used most of its usual day) — wait for a pullback, don't chase",
+}
 RS_MIN_PP = 0.5
 
 
@@ -86,9 +93,12 @@ def pick(
         "relative_strength": None if rs is None else (rs >= RS_MIN_PP if side == "CE" else rs <= -RS_MIN_PP),
         "fresh": rng <= EXT_MAX_ATR,
     }
-    others = all(v is not False for k, v in checks.items() if k != "fresh")
-    selected = others and checks["fresh"] is True
-    extended = others and checks["fresh"] is False
+    # owner 2026-12-30 10:12: ✓ every shortlisted (in-play) stock; green when ready, amber while it should wait
+    readiness = ("at_extreme", "room", "fresh")
+    selected = all(v is not False for k, v in checks.items() if k not in readiness)
+    ready = selected and all(checks[k] is not False for k in readiness)
+    extended = selected and checks["fresh"] is False
+    waits = [k for k in readiness if checks[k] is False]
     entry = _entry(side, ltp, or_hi, or_lo, atp)
     score = (min(rng, 1.5) * 2 + min(rvol, 3) + toward * 2 + (1 if bias == side else 0)
              + (min(room, 1.5) if room is not None else 1.5) + (0.5 if grade == "HIGH" else 0))  # fmt: skip
@@ -99,11 +109,12 @@ def pick(
            + ("open air" if room is None else f"{room:.2f} ATR")
            + (f", liquidity {grade}" if grade else "")
            + ("" if rs is None else f", {rs:+.2f} pts vs the market")
-           + (" — EXTENDED: already used most of its day; wait for a pullback, don't chase" if extended
-              else "" if selected else f" — not selected: {', '.join(failed).replace('_', ' ')}")
-           + (f". Entry: {entry}" if entry and (selected or extended) else "")
+           + (" — READY" if ready
+              else (" — SHORTLISTED, WAIT: " + "; ".join(WAIT_WHY[k] for k in waits)) if selected
+              else f" — not shortlisted: {', '.join(failed).replace('_', ' ')}")
+           + (f". Entry: {entry}" if entry and selected else "")
            + (" (VWAP not in the live quote yet: check skipped)" if atp is None else ""))  # fmt: skip
-    return {"selected": selected, "extended": extended, "entry": entry,
+    return {"selected": selected, "ready": ready, "extended": extended, "waits": waits, "entry": entry,
             "rs_pp": None if rs is None else round(rs, 2),
             "side": side, "score": round(score, 2), "rvol": round(rvol, 2),
             "range_atr": round(rng, 2), "pos": round(pos, 3), "room_atr": None if room is None else round(room, 2),

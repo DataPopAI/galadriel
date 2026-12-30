@@ -27,18 +27,26 @@ def _pick(**kw: object) -> dict:  # type: ignore[type-arg]
 def test_a_strong_liquid_aligned_mover_with_room_is_selected() -> None:
     p = _pick()
     assert p["selected"] is True
+    assert p["ready"] is True
     assert p["side"] == "CE"
     assert p["checks"]["vwap"] is None  # no VWAP in the quote yet: skipped, not failed
     assert "check skipped" in p["why"]
 
 
-def test_each_failed_check_unselects() -> None:
+def test_each_failed_in_play_check_unselects() -> None:
     assert _pick(grade="LOW")["selected"] is False
     assert _pick(bias="PE")["selected"] is False
-    assert _pick(levels=[{"price": 3360.0}])["selected"] is False  # 0.09 ATR to resistance
     assert _pick(avg_vol=30_000_000.0)["selected"] is False  # quiet volume
     assert _pick(now=dt.datetime(2026, 12, 30, 9, 25, tzinfo=IST))["selected"] is False  # the first candle
-    assert "not selected" in _pick(grade="LOW")["why"]
+    assert "not shortlisted" in _pick(grade="LOW")["why"]
+
+
+def test_under_resistance_is_shortlisted_but_waits() -> None:
+    p = _pick(levels=[{"price": 3360.0}])  # 0.09 ATR to resistance
+    assert p["selected"] is True
+    assert p["ready"] is False
+    assert p["waits"] == ["room"]
+    assert "WAIT" in p["why"]
 
 
 def test_vwap_side_counts_when_the_quote_has_it() -> None:
@@ -47,21 +55,22 @@ def test_vwap_side_counts_when_the_quote_has_it() -> None:
     assert above is not None
     assert above["selected"] is True
     assert below is not None
-    assert below["selected"] is False
+    assert below["selected"] is False  # the wrong side of VWAP: not in play
 
 
 def test_open_air_counts_as_room() -> None:
     assert _pick(levels=[{"price": 3200.0}])["room_atr"] is None
-    assert _pick(levels=[{"price": 3200.0}])["selected"] is True
+    assert _pick(levels=[{"price": 3200.0}])["ready"] is True
 
 
 def test_an_extended_mover_is_marked_extended_not_selected() -> None:
     p = pick(_eq(high=3380.0, low=3240.0, ltp=3375.0), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE",
              levels=[{"price": 3460.0}], now=NOW)  # fmt: skip  # 140 pts = 1.65 ATR, room 1 ATR
     assert p is not None
-    assert p["selected"] is False
+    assert p["selected"] is True
+    assert p["ready"] is False
     assert p["extended"] is True
-    assert "EXTENDED" in p["why"]
+    assert "extended" in p["why"]
 
 
 def test_relative_strength_against_the_market() -> None:
