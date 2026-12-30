@@ -921,6 +921,7 @@ def shortlist_all(
 
 
 TRAP_MARKS_FILE = "trap_marks.json"
+TRAP_MARKS_VERSION = 2  # v1 (30 Dec 11:14–11:30) judged today's bars alone: its marks are dropped and rebuilt
 TRAP_LEVEL_NEAR_ATR = 0.15  # a trap "at" a level: its extreme within this many daily ATRs of the level's zone
 _trap_marks: dict[str, Any] = {"day": None, "stocks": {}, "done": None}
 
@@ -939,7 +940,7 @@ def trap_marks_scan(conn: Any, state: Path, names: Sequence[str], fetch: Callabl
             saved = json.loads(path.read_text())
         except (OSError, ValueError):
             saved = {}
-        same = saved.get("day") == today.isoformat()
+        same = saved.get("day") == today.isoformat() and saved.get("v") == TRAP_MARKS_VERSION
         _trap_marks.update(day=today.isoformat(), stocks=saved.get("stocks") or {} if same else {}, done=None)
     mins_in = now.hour * 60 + now.minute - (9 * 60 + 15)
     if fetch is None or mins_in < 16 or now.time() > dt.time(15, 50):
@@ -949,41 +950,35 @@ def trap_marks_scan(conn: Any, state: Path, names: Sequence[str], fetch: Callabl
         return
     for n in names:
         try:
-            resp = fetch(f"NSE:{n}-EQ", today)
-            mins: list[Bar] = []
-            for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
-                mins.append((dt.datetime.fromtimestamp(int(c[0]), tz=IST), float(c[1]), float(c[2]), float(c[3]),
-                             float(c[4]), float(c[5] or 0)))  # fmt: skip
-            bars = aggregate(mins, TRAP_TF)
-            if bars:
-                add_traps(conn, state, n, bars, now)
-                hit = _levels_cache.get(n)
-                lv = hit[1] if hit else {}
-                atr = float(lv.get("atr") or 0)
-                tol = TRAP_LEVEL_NEAR_ATR * atr if atr else 0.0
-                marks = _trap_marks["stocks"].setdefault(n, [])
-                seen = {m["t"] for m in marks}
-                for b in bars:
-                    t = b.get("trap")
-                    if not t or not t.get("confirmed") or b["t"] in seen:
-                        continue
-                    ext = b["h"] if t["kind"] == "BUYER" else b["l"]
-                    for z in lv.get("levels") or []:
-                        lo, hi = float(z.get("low") or z["price"]), float(z.get("high") or z["price"])
-                        if lo - tol <= ext <= hi + tol:
-                            role = str(z.get("role") or "").upper()
-                            letter = "S" if role == "SUPPORT" else "R"
-                            marks.append({"t": b["t"], "kind": t["kind"], "pattern": t.get("pattern"),
-                                          "level": round(float(z["price"]), 2), "label": z.get("label"),
-                                          "letter": letter, "why": t.get("why")})  # fmt: skip
-                            break
+            # the chart's own 15-minute view (owner 2026-12-30 11:30: boxes appeared where the chart showed no T —
+            # the scan judged today's bars alone, the chart against 15 days, so the size / volume filters differed)
+            body = chart_with_levels(conn, state, n, TRAP_TF, fetch=fetch, now=now)
+            atr = float(body.get("atr_daily") or 0)
+            tol = TRAP_LEVEL_NEAR_ATR * atr if atr else 0.0
+            marks = _trap_marks["stocks"].setdefault(n, [])
+            seen = {m["t"] for m in marks}
+            for b in body.get("bars") or []:
+                t = b.get("trap")
+                if not b["t"].startswith(today.isoformat()) or not t or not t.get("confirmed") or b["t"] in seen:
+                    continue
+                ext = b["h"] if t["kind"] == "BUYER" else b["l"]
+                for z in body.get("levels") or []:
+                    lo, hi = float(z.get("low") or z["price"]), float(z.get("high") or z["price"])
+                    if lo - tol <= ext <= hi + tol:
+                        role = str(z.get("role") or "").upper()
+                        letter = "S" if role == "SUPPORT" else "R"
+                        marks.append({"t": b["t"], "kind": t["kind"], "pattern": t.get("pattern"),
+                                      "level": round(float(z["price"]), 2), "label": z.get("label"),
+                                      "letter": letter, "why": t.get("why")})  # fmt: skip
+                        break
         except Exception:
             logging.getLogger("galadriel.swing").warning("trap marks %s failed", n, exc_info=True)
         time.sleep(1.0)
     _trap_marks["done"] = last_bar
     try:
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"day": _trap_marks["day"], "stocks": _trap_marks["stocks"]}, separators=(",", ":")))
+        tmp.write_text(json.dumps({"day": _trap_marks["day"], "v": TRAP_MARKS_VERSION, "stocks": _trap_marks["stocks"]},
+                                  separators=(",", ":")))  # fmt: skip
         os.replace(tmp, path)
     except OSError:
         pass
@@ -994,7 +989,7 @@ def read_trap_marks(state: Path) -> dict[str, Any]:
         obj = json.loads((state / "swing" / TRAP_MARKS_FILE).read_text())
     except (OSError, ValueError):
         return {}
-    if obj.get("day") != dt.datetime.now(IST).date().isoformat():
+    if obj.get("day") != dt.datetime.now(IST).date().isoformat() or obj.get("v") != TRAP_MARKS_VERSION:
         return {}
     return {k: v for k, v in (obj.get("stocks") or {}).items() if v}
 

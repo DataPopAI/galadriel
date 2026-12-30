@@ -90,11 +90,12 @@ def test_trap_at_a_level_boxes_the_letter_for_the_day(db: psycopg.Connection, tm
             [(t, DAY, json.dumps(_cells(t, p))) for t, p, *_ in mins],
         )
     candles = [[int(t.timestamp()), o, h, lo, c, v] for t, o, h, lo, c, v in mins]
-    sv._levels_cache["X"] = (0.0, {"atr": 1.0, "levels": [
+    sv._levels_cache["X"] = (sv.time.time() + 3600, {"atr": 1.0, "levels": [
         {"price": 102.0, "low": 101.9, "high": 102.2, "role": "RESISTANCE", "label": "R1"},
         {"price": 98.0, "low": 97.9, "high": 98.1, "role": "SUPPORT", "label": "S1"}]})  # fmt: skip
     (tmp_path / "swing").mkdir()
     sv._trap_marks.update(day=None, stocks={}, done=None)
+    sv._cache.pop("NSE:X-EQ", None)
     calls: list[str] = []
 
     def fetch(sym: str, _d: dt.date) -> dict[str, object]:
@@ -109,11 +110,12 @@ def test_trap_at_a_level_boxes_the_letter_for_the_day(db: psycopg.Connection, tm
         sv.trap_marks_scan(db, tmp_path, ["X"], fetch, now)  # the same bar: not scanned twice
     finally:
         sv.time.sleep = real_sleep  # type: ignore[assignment]
-    assert calls == ["NSE:X-EQ"]
+    assert calls == ["NSE:X-EQ"]  # one history request: the chart's own today minutes
     saved = json.loads((tmp_path / "swing" / "trap_marks.json").read_text())
     m = saved["stocks"]["X"]
     assert len(m) == 1
     assert m[0]["kind"] == "BUYER"
     assert m[0]["letter"] == "R"
     assert m[0]["level"] == 102.0
+    assert saved["v"] == sv.TRAP_MARKS_VERSION
     sv._levels_cache.pop("X", None)
