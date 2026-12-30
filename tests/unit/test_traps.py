@@ -82,3 +82,17 @@ def test_no_failed_breakout_when_price_makes_a_new_high_first() -> None:
     bars = [_bar(100, 101, 99.5, 100.9), _bar(100.9, 101.5, 100.2, 100.3), _bar(100.3, 100.5, 99.0, 99.2)]
     mark_traps(bars, [top_buying, plain, plain], forming=-1)
     assert "trap" not in bars[0]  # the next bar traded above its high: they got out
+
+
+def test_a_small_candle_gets_its_t_too() -> None:
+    # owner 2026-12-30: a trap on a narrow 15-minute candle (here a third of the others' range) is still marked
+    plain = _fp([(100.0, 60, 60), (103.0, 60, 60), (106.0, 60, 60)])
+    bars = [
+        _bar(103, 106, 100, 103),
+        _bar(103, 106, 100, 104),
+        _bar(101, 102, 100, 100.6),
+        _bar(100.6, 101.5, 99.5, 100),
+    ]
+    mark_traps(bars, [plain, plain, BUYER_FP, plain], forming=-1)
+    assert bars[2]["trap"]["kind"] == "BUYER"
+    assert bars[2]["trap"]["confirmed"] is True

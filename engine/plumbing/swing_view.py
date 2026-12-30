@@ -921,7 +921,7 @@ def shortlist_all(
 
 
 TRAP_MARKS_FILE = "trap_marks.json"
-TRAP_MARKS_VERSION = 2  # v1 (30 Dec 11:14–11:30) judged today's bars alone: its marks are dropped and rebuilt
+TRAP_MARKS_VERSION = 3  # v1 today-only bars, v2 range-filtered: older marks are dropped and rebuilt
 TRAP_LEVEL_NEAR_ATR = 0.15  # a trap "at" a level: its extreme within this many daily ATRs of the level's zone
 _trap_marks: dict[str, Any] = {"day": None, "stocks": {}, "done": None}
 
