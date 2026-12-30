@@ -52,7 +52,7 @@ class WatchItem:
 QUOTE_WRITE_SEC = 1.0
 QUOTE_FIELDS = (("ltp", "ltp"), ("open", "open_price"), ("high", "high_price"), ("low", "low_price"),
                 ("prev_close", "prev_close_price"), ("ch", "ch"), ("chp", "chp"), ("vol", "vol_traded_today"),
-                ("ltt", "last_traded_time"))  # fmt: skip
+                ("ltt", "last_traded_time"), ("atp", "avg_trade_price"))  # fmt: skip  # atp: the day's VWAP
 
 
 class QuoteBoard:

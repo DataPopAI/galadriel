@@ -33,6 +33,13 @@ export interface WatchStock {
     readonly ts: number;
     readonly since: number;
   } | null;
+  /** the day-trade shortlist (owner 2026-12-30): selected = every check passed */
+  readonly pick?: {
+    readonly selected: boolean;
+    readonly side: "CE" | "PE";
+    readonly score: number;
+    readonly why: string;
+  } | null;
   /** the side whose option premiums hold up today (owner 2026-12-28): strong null = balanced */
   readonly bias?: {
     readonly strong: "CE" | "PE" | null;

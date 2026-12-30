@@ -483,6 +483,7 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
 
     flags = read_flags(state / "swing" / SR_FLAGS_FILE) if state is not None else {}
     bias = read_bias(state) if state is not None else {}
+    picks_ = read_shortlist(state) if state is not None else {}
     out = []
     for n in names:
         liq = conn.execute(
@@ -512,6 +513,8 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
             "sr": flags.get(n),
             # the side whose option premiums hold up (owner 2026-12-28): "CE" / "PE" / None (balanced)
             "bias": bias.get(n),
+            # the day-trade shortlist (owner 2026-12-30): selected ✓, its score and the checks behind it
+            "pick": picks_.get(n),
         })  # fmt: skip
     return out
 
@@ -723,6 +726,65 @@ def sr_loop(state: Path, names: Sequence[str], stop: Any, every: float = 3.0) ->
         stop.wait(every)
 
 
+SHORTLIST_FILE = "shortlist.json"
+_day_stats: dict[str, tuple[dt.date, float, float, str | None]] = {}  # name → (day, ATR14, avg vol 20, grade)
+
+
+def shortlist_all(conn: Any, state: Path, names: Sequence[str], now: dt.datetime | None = None) -> dict[str, Any]:
+    """Every stock's day-trade shortlist reading (engine/opt/shortlist.py) from the live quotes, the levels just
+    refreshed, the CE / PE marks and its daily history (read once a day); saved to state/swing/shortlist.json."""
+    from engine.opt.shortlist import pick  # noqa: PLC0415
+
+    now = now or dt.datetime.now(IST)
+    today = now.date()
+    try:
+        q = json.loads((state / "swing" / "quotes.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    if time.time() - float(q.get("ts") or 0) > QUOTE_MAX_AGE_SEC:
+        return {}
+    bias = read_bias(state)
+    out: dict[str, Any] = {}
+    for n in names:
+        eq = ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {}
+        st = _day_stats.get(n)
+        if st is None or st[0] != today:
+            d = conn.execute(
+                "SELECT high, low, volume FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'EQ' AND "
+                "tf = '1d' AND ts < %s ORDER BY ts DESC LIMIT 20",
+                (n, dt.datetime.combine(today, dt.time(0, 0), IST)),
+            ).fetchall()
+            g = conn.execute(
+                "SELECT grade FROM galadriel.swing_liquidity WHERE underlying = %s ORDER BY session_date DESC LIMIT 1",
+                (n,),
+            ).fetchone()
+            if len(d) < 10:
+                continue
+            atr = sum(float(a) - float(b) for a, b, _v in d[:14]) / min(14, len(d))
+            st = (today, atr, sum(float(r[2] or 0) for r in d) / len(d), g[0] if g else None)
+            _day_stats[n] = st
+        hit = _levels_cache.get(n)
+        p = pick(eq, atr=st[1], avg_vol=st[2], grade=st[3], bias=(bias.get(n) or {}).get("strong"),
+                 levels=(hit[1].get("levels") or []) if hit else [], now=now)  # fmt: skip
+        if p is not None:
+            out[n] = p
+    try:
+        path = state / "swing" / SHORTLIST_FILE
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"ts": time.time(), "stocks": out}, separators=(",", ":"), default=str))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return out
+
+
+def read_shortlist(state: Path) -> dict[str, Any]:
+    try:
+        return dict(json.loads((state / "swing" / SHORTLIST_FILE).read_text()).get("stocks") or {})
+    except (OSError, ValueError):
+        return {}
+
+
 def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], stop: Any, every: float = 60.0) -> None:
     """Keep every watchlist stock's levels current during the session (09:10–15:50 IST, weekdays) so the options
     map's hold / replace history builds whether or not the stock is on screen (gateway background thread)."""
@@ -737,6 +799,10 @@ def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], 
                             levels(conn, state, n)
                         except Exception:  # one stock's failure never stops the others
                             logging.getLogger("galadriel.swing").warning("swing levels %s failed", n, exc_info=True)
+                    try:  # the watchlist's ✓ (owner 2026-12-30), on the levels just refreshed
+                        shortlist_all(conn, state, names)
+                    except Exception:
+                        logging.getLogger("galadriel.swing").warning("swing shortlist failed", exc_info=True)
             except Exception:  # the database is briefly unreachable: try again next minute
                 logging.getLogger("galadriel.swing").warning("swing levels refresh failed", exc_info=True)
         stop.wait(every)

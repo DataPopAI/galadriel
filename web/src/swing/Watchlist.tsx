@@ -17,7 +17,8 @@ export function Watchlist({
   );
   const [q, setQ] = useState("");
   // owner 2026-12-28: the liquidity header sorts — High → Low, then Low → High, then the list's own order
-  const [sort, setSort] = useState<"none" | "desc" | "asc">("none");
+  // owner 2026-12-30: the Selected header sorts the shortlisted (✓) stocks first, best score first
+  const [sort, setSort] = useState<"none" | "desc" | "asc" | "sel">("none");
   const all = body?.stocks ?? [];
   const f = q.trim().toUpperCase();
   const found = f ? all.filter((s) => s.name.includes(f)) : all;
@@ -32,9 +33,16 @@ export function Watchlist({
   const shown =
     sort === "none"
       ? found
-      : [...found].sort((a, b) =>
-          sort === "desc" ? rank(b) - rank(a) : rank(a) - rank(b),
-        );
+      : sort === "sel"
+        ? [...found].sort(
+            (a, b) =>
+              Number(b.pick?.selected ?? false) -
+                Number(a.pick?.selected ?? false) ||
+              (b.pick?.score ?? -1) - (a.pick?.score ?? -1),
+          )
+        : [...found].sort((a, b) =>
+            sort === "desc" ? rank(b) - rank(a) : rank(a) - rank(b),
+          );
   // owner 2026-12-23: Tier A streams the 50-level TBT order book (Prime's 15 slots); Tier B has everything else
   const groups: readonly [string, string, readonly WatchStock[]][] = [
     [
@@ -54,7 +62,21 @@ export function Watchlist({
         <span>Watchlist</span>
         <button
           type="button"
-          className={`wl-sort${sort !== "none" ? " on" : ""}`}
+          className={`wl-sort${sort === "sel" ? " on" : ""}`}
+          title={
+            sort === "sel"
+              ? "Shortlisted (✓) first, best score first (click: the list's own order)"
+              : "Sort the day-trade shortlist (✓) to the top"
+          }
+          onClick={() => {
+            setSort((v) => (v === "sel" ? "none" : "sel"));
+          }}
+        >
+          selected <span aria-hidden="true">{sort === "sel" ? "▼" : "⇅"}</span>
+        </button>
+        <button
+          type="button"
+          className={`wl-sort${sort === "desc" || sort === "asc" ? " on" : ""}`}
           title={
             sort === "desc"
               ? "Sorted High → Low liquidity (click: Low → High)"
@@ -64,7 +86,7 @@ export function Watchlist({
           }
           onClick={() => {
             setSort((v) =>
-              v === "none" ? "desc" : v === "desc" ? "asc" : "none",
+              v === "desc" ? "asc" : v === "asc" ? "none" : "desc",
             );
           }}
         >
@@ -132,6 +154,17 @@ export function Watchlist({
                     }
                   >
                     {s.sr?.flag ?? ""}
+                  </span>
+                  {/* owner 2026-12-30: ✓ = on today's day-trade shortlist (engine/opt/shortlist.py) */}
+                  <span
+                    className={`wl-pick${s.pick?.selected ? " on" : ""}`}
+                    title={
+                      s.pick
+                        ? s.pick.why
+                        : "No shortlist reading yet (live quotes and levels needed)"
+                    }
+                  >
+                    {s.pick?.selected ? "✓" : ""}
                   </span>
                   <span className="wl-name">{s.name}</span>
                   {/* owner 2026-12-28: CE (green) / PE (red) — the side whose option premiums hold up today; the

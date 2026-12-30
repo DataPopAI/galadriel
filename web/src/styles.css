@@ -3779,3 +3779,15 @@ text.sc-trap.seller {
 text.sc-trap.prov {
   opacity: 0.55;
 }
+
+/* the watchlist's day-trade shortlist ✓ (owner 2026-12-30) */
+.wl-row .wl-pick {
+  flex: none;
+  width: 14px;
+  margin-right: -4px;
+  text-align: center;
+  font-weight: 800;
+}
+.wl-pick.on {
+  color: #22c55e;
+}
