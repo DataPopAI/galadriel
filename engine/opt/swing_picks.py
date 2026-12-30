@@ -176,9 +176,10 @@ RELAXED_MAX_SPREAD = 0.15
 
 def favourable(snaps: Sequence[Mapping[str, Any]], spot: float, at: dt.datetime) -> dict[str, Any]:
     """The best call and the best put for the active S/R setup (owner 2026-12-25 12:52: liquid contracts that move
-    quickly either way — the LT 29-Dec 4300 PE of 24 Dec, not a cheap January strike): the nearest expiry with at
-    least FAST_MIN_DTE days left, ranked by the fast rank of engine/opt/option_score.py (effective delta over a
-    one-day 1σ move, volume, time decay, spread) on |Δ| 0.45–0.85."""
+        quickly either way — the LT 29-Dec 4300 PE of 24 Dec, not a cheap January strike): the nearest expiry with at
+        least FAST_MIN_DTE days left, ranked by the fast rank of engine/opt/option_score.py (effective delta over a
+        one-day 1σ move with gamma, the premium's % move, heavy volume, time decay, spread, IV) on |Δ| 0.45–0.85 with
+    at least 10 % of the side's top volume (owner 2026-12-30 20:37)."""
     from engine.opt.option_score import atm_iv, score_options  # noqa: PLC0415
 
     today = at.astimezone(IST).date()
@@ -197,10 +198,11 @@ def favourable(snaps: Sequence[Mapping[str, Any]], spot: float, at: dt.datetime)
         relaxed = False
         if not ranked:  # e.g. after the close the stock-option quotes widen: a looser pass, said in the reason
             ranked = score_options(rows, side, spot, move, FAST_HOLD_DAYS, atm=atm, rank="fast",
-                                   delta_band=RELAXED_DELTA_BAND, max_spread=RELAXED_MAX_SPREAD)  # fmt: skip
+                                   delta_band=RELAXED_DELTA_BAND, max_spread=RELAXED_MAX_SPREAD,
+                                   min_vol_frac=0.0)  # fmt: skip
             relaxed = bool(ranked)
         if relaxed:
-            ranked[0]["reason"] = (f"relaxed filters (no {side} with |Δ| 0.45–0.85 and spread ≤ 8 %): "
+            ranked[0]["reason"] = (f"relaxed filters (no {side} with |Δ| 0.45–0.85, spread ≤ 8 % and heavy volume): "
                                    + ranked[0]["reason"])  # fmt: skip
         if ranked:
             out[side] = {

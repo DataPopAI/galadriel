@@ -19,16 +19,21 @@ spread alone. Each result carries the numbers behind its rank (gain, loss, payof
 
 ``rank="fast"`` (owner 2026-12-25 12:52, after LT: the 29-Dec 4300 PE that went +78 % on 24 Dec was right, the
 cheap January 4200 that barely moved was wrong — "we need the option with more liquidity that moves quickly in any
-direction"): gain per rupee favours cheap contracts, so the fast rank scores how much of the underlying's move the
-premium follows and how liquid the contract is, with time decay as the cost:
+direction"; owner 2026-12-30 20:37: strikes that move quickly from gamma, IV and the greeks, with heavy volume):
 
-    speed    = (|Δ|·M + ½·Γ·M²) / M                      (the effective delta over the move)
-    liquid   = 0.4 + 0.6 · √(volume / the side's top volume), × 0.85 below the side's median OI
+    speed    = (|Δ|·M + ½·Γ·M²) / M                      (the effective delta over the move, gamma included)
+    pace     = 0.6 + 0.4 · pct / the best pct of the side  (pct = (|Δ|·M + ½·Γ·M²) / ask: how far the premium moves
+                                                            in % — gamma-rich at-the-money strikes lead)
+    activity = 0.3 + 0.7 · √(volume / the side's top volume), × 0.85 below the side's median OI
     decay    = max(0.2, 1 − |Θ|·h / ask)                  (the share of the premium time costs over the hold)
-    score    = speed × liquid × decay × (1 − 2 · spread / mid) × (0.85 if rich IV)
+    score    = speed × pace × activity × decay × (1 − 2 · spread / mid) × (0.85 if rich IV)
 
-inside |Δ| ``FAST_DELTA_BAND`` and a spread of at most ``FAST_MAX_SPREAD``: at-the-money to in-the-money, traded
-contracts, not cheap out-of-the-money ones. Analysis for paper trading only.
+inside |Δ| ``FAST_DELTA_BAND``, a spread of at most ``FAST_MAX_SPREAD`` and a day's volume of at least
+``FAST_MIN_VOL_FRAC`` of the side's most traded contract: at-the-money to in-the-money, heavily traded contracts,
+not cheap out-of-the-money or idle ones. Each result also reports the strike's gamma exposure (Γ × OI, as a share
+of the side's) and how much of the move gamma adds (convexity). Gamma exposure is shown, not scored: who is short
+that gamma (dealers or buyers) is not in the data, and dealer-long gamma pins price rather than speeding it up.
+Analysis for paper trading only.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ DELTA_BAND = (0.30, 0.70)
 MAX_SPREAD = 0.05
 FAST_DELTA_BAND = (0.45, 0.85)
 FAST_MAX_SPREAD = 0.08  # stock options close 5–7 % wide (LT 24 Dec); the spread still scales the score
+FAST_MIN_VOL_FRAC = 0.10  # of the side's most traded contract today (owner 2026-12-30: heavy volume)
 RICH_IV = 1.2
 
 
@@ -82,7 +88,7 @@ def positioning(ltp_ch: Any, oi_ch: Any) -> str | None:
 def score_options(
     rows: Sequence[Mapping[str, Any]], kind: str, spot: float, move: float, hold_days: float, *,
     delta_band: tuple[float, float] | None = None, max_spread: float | None = None, atm: float | None = None,
-    rank: str = "value",
+    rank: str = "value", min_vol_frac: float | None = None,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """The side's contracts ranked best first. ``rows``: chain legs with type (CE / PE), strike, bid, ask, ltp,
     delta, gamma, theta (per day), vega, iv, oi, oi_change, volume and optionally ltp_ch, symbol."""
@@ -98,6 +104,16 @@ def score_options(
     oi_med = statistics.median(ois) if ois else 0.0
     vol_med = statistics.median(vols) if vols else 0.0
     vol_top = max(vols) if vols else 0.0
+    min_vol = (FAST_MIN_VOL_FRAC if min_vol_frac is None else min_vol_frac) * vol_top if fast else 0.0
+    gex = {id(r): (_f(r.get("gamma")) or 0.0) * (_f(r.get("oi")) or 0.0) for r in legs}
+    gex_tot = sum(gex.values())
+    pcts: dict[int, float] = {}  # the premium's % move per candidate, for the pace factor
+    for r in legs:
+        d0, a0, b0 = _f(r.get("delta")), _f(r.get("ask")), _f(r.get("bid"))
+        if d0 is None or a0 is None or b0 is None or a0 <= b0 or b0 <= 0 or not band[0] <= abs(d0) <= band[1]:
+            continue
+        pcts[id(r)] = (abs(d0) * move + 0.5 * (_f(r.get("gamma")) or 0.0) * move * move) / a0
+    pct_top = max(pcts.values()) if pcts else 0.0
     out: list[dict[str, Any]] = []
     for r in legs:
         d, g, th = _f(r.get("delta")), _f(r.get("gamma")) or 0.0, _f(r.get("theta"))
@@ -109,7 +125,7 @@ def score_options(
             continue
         mid = (a + b) / 2
         spread = (a - b) / mid
-        if spread > max_sp:
+        if spread > max_sp or (fast and vol < min_vol):
             continue
         decay = (th or 0.0) * hold_days
         gain = abs(d) * move + 0.5 * g * move * move + decay
@@ -118,9 +134,11 @@ def score_options(
         rich = atm is not None and iv is not None and iv > RICH_IV * atm
         if fast:
             speed = (abs(d) * move + 0.5 * g * move * move) / move
-            liquid = 0.4 + 0.6 * math.sqrt(vol / vol_top) if vol_top > 0 else 0.4
+            pace = 0.6 + 0.4 * pcts[id(r)] / pct_top if pct_top > 0 else 0.6
+            activity = 0.3 + 0.7 * math.sqrt(vol / vol_top) if vol_top > 0 else 0.3
             dec = max(0.2, 1 - abs(th or 0.0) * hold_days / a)
-            factors = {"speed": round(speed, 3), "liquidity": round(liquid, 3), "decay": round(dec, 3),
+            factors = {"speed": round(speed, 3), "pace": round(pace, 3), "activity": round(activity, 3),
+                       "decay": round(dec, 3),
                        "spread": round(1 - 2 * spread, 3), "oi": 0.85 if oi < oi_med else 1.0,
                        "iv": 0.85 if rich else 1.0}  # fmt: skip
             score = math.prod(factors.values())
@@ -131,7 +149,9 @@ def score_options(
         pos = positioning(r.get("ltp_ch"), r.get("oi_change"))
         why = (
             (
-                f"follows {factors['speed'] * 100:.0f}% of the move, volume {vol:,.0f} "
+                f"follows {factors['speed'] * 100:.0f}% of the move (gamma adds "
+                f"{0.5 * g * move * move / max(abs(d) * move, 1e-9) * 100:.0f}%), premium "
+                f"{(abs(d) * move + 0.5 * g * move * move) / a * 100:+.0f}% for it, volume {vol:,.0f} "
                 f"({vol / vol_top * 100 if vol_top else 0:.0f}% of the most traded {kind}), time costs "
                 f"{(1 - factors['decay']) * 100:.0f}% of the premium over {hold_days:g} d; "
                 if fast
@@ -143,6 +163,11 @@ def score_options(
             + (f"; IV {iv:.1f}% vs ATM {atm:.1f}%" if iv is not None and atm is not None else "")
             + ("; rich IV" if rich else "")
             + ("; OI below the median" if oi < oi_med else "")
+            + (
+                f"; gamma exposure (Γ×OI) {gex[id(r)] / gex_tot * 100:.0f}% of the side's"
+                if fast and gex_tot > 0
+                else ""
+            )
         )
         out.append({
             "type": kind, "symbol": r.get("symbol"), "strike": _f(r.get("strike")), "expiry": r.get("expiry"),
@@ -154,6 +179,8 @@ def score_options(
             "gain": round(gain, 2), "loss": round(loss, 2),
             "payoff": None if loss >= 0 else round(gain / -loss, 2), "return_pct": round(gain / a * 100, 1),
             "score": round(score, 4), "factors": factors, "reason": why,
+            "gex_share": round(gex[id(r)] / gex_tot, 3) if gex_tot > 0 else None,
+            "convexity": round(0.5 * g * move * move / (abs(d) * move), 3),
         })  # fmt: skip
     out.sort(key=lambda x: -x["score"])
     return out

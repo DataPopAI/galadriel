@@ -87,3 +87,20 @@ def test_fast_rank_keeps_stock_option_spreads_of_a_few_percent() -> None:
     out = score_options([row], "CE", 4220.0, 27.0, 1.0, rank="fast", atm=10.08)
     assert len(out) == 1
     assert out[0]["factors"]["spread"] < 0.9
+
+
+def test_fast_rank_drops_idle_strikes_and_rewards_gamma_pace() -> None:
+    """Owner 2026-12-30: strikes that move quickly (gamma, % move) with heavy volume — an in-band strike traded
+    under 10 % of the side's top volume is not offered; each pick reports its gamma share and convexity."""
+    base = {"type": "PE", "iv": 19.0, "oi": 2e5, "theta": -2.0}
+    rows = [
+        {**base, "strike": 4250.0, "bid": 35.4, "ask": 35.6, "delta": -0.48, "gamma": 0.0042, "volume": 556850},
+        {**base, "strike": 4350.0, "bid": 103.5, "ask": 103.8, "delta": -0.84, "gamma": 0.0026, "volume": 24675},
+        {**base, "strike": 4200.0, "bid": 16.3, "ask": 16.4, "delta": -0.28, "gamma": 0.0035, "volume": 1492575},
+    ]
+    out = score_options(rows, "PE", 4254.8, 51.0, 1.0, rank="fast")
+    assert [x["strike"] for x in out] == [4250.0]  # 4350: idle; 4200: outside the delta band
+    assert out[0]["factors"]["pace"] == 1.0
+    assert out[0]["gex_share"] is not None
+    assert "gamma adds" in out[0]["reason"]
+    assert score_options(rows, "PE", 4254.8, 51.0, 1.0, rank="fast", min_vol_frac=0.0)[1]["strike"] == 4350.0
