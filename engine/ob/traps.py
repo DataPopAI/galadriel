@@ -16,6 +16,13 @@ bid / ask of the data socket for the rest and for today's live minutes; swing_fl
 **Seller trap** — the mirror: aggressive selling hitting bids in the bottom zone, a close in the upper half, and the
 next bar not trading below the low.
 
+**Failed breakout** (owner 2026-12-30 10:47, JIOFIN: a peak at 09:15–09:30 with buyers lifting offers at the top,
+then a slide below those bars from 09:45 — a trap built across bars, which the single-bar rule cannot see): a bar
+whose aggressive buying sat in its top quarter (share ≥ ``ZONE_SHARE``, zone delta ≥ ``FB_DELTA_FRAC`` of its
+volume), followed within ``FB_BARS`` completed bars by a close below that bar's midpoint with no trade above its
+high in between — the T goes on the bar whose buyers are caught. Sellers: the mirror. Only the volume filter applies
+to it (the move is spread over bars).
+
 Bars too small to mean anything are skipped: a range under ``MIN_RANGE_MED`` × the median range of the loaded bars,
 or classified volume under ``MIN_VOL_MED`` × the median. The bar that is still forming is never marked. Analysis
 only: nothing here trades.
@@ -33,6 +40,8 @@ ZONE_DELTA_FRAC = 0.10  # the zone's delta, as a share of the bar's classified v
 CLOSE_FRAC = 0.5  # the close in the bar's lower (upper) half
 MIN_RANGE_MED = 0.8  # × the median bar range
 MIN_VOL_MED = 0.5  # × the median classified volume
+FB_DELTA_FRAC = 0.05  # failed breakout: the zone's delta as a share of the bar's classified volume
+FB_BARS = 2  # failed breakout: completed bars allowed for the slide
 
 
 def footprint(cells_lists: Iterable[Sequence[Sequence[float]]]) -> dict[float, list[float]]:
@@ -83,6 +92,50 @@ def bar_trap(fp: Mapping[float, Sequence[float]], o: float, h: float, lo: float,
     return None
 
 
+def zone_aggression(fp: Mapping[float, Sequence[float]]) -> tuple[float, float, float, float]:
+    """(top-quarter share of the buys, its delta / volume, bottom-quarter share of the sells, its delta / volume)."""
+    prices = sorted(fp)
+    span = prices[-1] - prices[0] if prices else 0.0
+    sold = sum(v[0] for v in fp.values())
+    bought = sum(v[1] for v in fp.values())
+    vol = sold + bought
+    if span <= 0 or vol <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    hi_cut, lo_cut = prices[-1] - ZONE_FRAC * span, prices[0] + ZONE_FRAC * span
+    up_b = sum(v[1] for p, v in fp.items() if p >= hi_cut)
+    up_s = sum(v[0] for p, v in fp.items() if p >= hi_cut)
+    dn_b = sum(v[1] for p, v in fp.items() if p <= lo_cut)
+    dn_s = sum(v[0] for p, v in fp.items() if p <= lo_cut)
+    return (up_b / bought if bought else 0.0, (up_b - up_s) / vol, dn_s / sold if sold else 0.0, (dn_s - dn_b) / vol)
+
+
+def failed_breakout(bars: Sequence[Mapping[str, Any]], i: int, fp: Mapping[float, Sequence[float]],
+                    last_done: int) -> dict[str, Any] | None:  # fmt: skip
+    """The failed-breakout trap on bar ``i`` (see the module text), judged on completed bars up to ``last_done``."""
+    b = bars[i]
+    mid = (b["h"] + b["l"]) / 2
+    up_share, up_delta, dn_share, dn_delta = zone_aggression(fp)
+    for kind, ok in (("BUYER", up_share >= ZONE_SHARE and up_delta >= FB_DELTA_FRAC),
+                     ("SELLER", dn_share >= ZONE_SHARE and dn_delta >= FB_DELTA_FRAC)):  # fmt: skip
+        if not ok:
+            continue
+        for j in range(i + 1, min(i + 1 + FB_BARS, last_done + 1)):
+            n = bars[j]
+            if (kind == "BUYER" and n["h"] > b["h"]) or (kind == "SELLER" and n["l"] < b["l"]):
+                break  # they got out
+            if (kind == "BUYER" and n["c"] < mid) or (kind == "SELLER" and n["c"] > mid):
+                share, delta = (up_share, up_delta) if kind == "BUYER" else (dn_share, dn_delta)
+                buyer = kind == "BUYER"
+                side, hit, act = ("top", "offers", "buying") if buyer else ("bottom", "bids", "selling")
+                past, ext, who = ("below", "high", "buyers") if buyer else ("above", "low", "sellers")
+                return {"kind": kind, "pattern": "failed breakout", "confirmed": True,
+                        "zone_share": round(share, 3), "zone_delta_frac": round(delta, 3),
+                        "why": (f"{share * 100:.0f}% of this bar's aggressive {act} hit {hit} in its {side} quarter, "
+                                f"then {n['t'][11:16]} closed {past} its midpoint {mid:,.2f} without a new {ext}: "
+                                f"those {who} are trapped (failed breakout)")}  # fmt: skip
+    return None
+
+
 def mark_traps(bars: list[dict[str, Any]], fps: Sequence[Mapping[float, Sequence[float]] | None], forming: int) -> int:
     """Sets ``trap`` on each completed bar with one (``bars`` oldest first, ``fps`` aligned, ``forming`` the index of
     the bar still forming or −1); returns how many were marked."""
@@ -96,11 +149,17 @@ def mark_traps(bars: list[dict[str, Any]], fps: Sequence[Mapping[float, Sequence
         b.pop("trap", None)
         if fp is None or i == forming or (forming < 0 and i == len(bars) - 1 and b.get("live")):
             continue
-        if b["h"] - b["l"] < MIN_RANGE_MED * r_med or sum(v[0] + v[1] for v in fp.values()) < MIN_VOL_MED * v_med:
+        if sum(v[0] + v[1] for v in fp.values()) < MIN_VOL_MED * v_med:
             continue
-        t = bar_trap(fp, b["o"], b["h"], b["l"], b["c"])
+        last_done = (forming - 1) if forming >= 0 else len(bars) - 1
+        t = bar_trap(fp, b["o"], b["h"], b["l"], b["c"]) if b["h"] - b["l"] >= MIN_RANGE_MED * r_med else None
         if t is None:
+            fb = failed_breakout(bars, i, fp, last_done)
+            if fb is not None:
+                b["trap"] = fb
+                n += 1
             continue
+        t["pattern"] = "rejection"
         nxt = bars[i + 1] if i + 1 < len(bars) else None
         if nxt is not None and (i + 1 != forming):
             if (t["kind"] == "BUYER" and nxt["h"] > b["h"]) or (t["kind"] == "SELLER" and nxt["l"] < b["l"]):

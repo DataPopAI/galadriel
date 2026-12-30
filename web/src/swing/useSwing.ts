@@ -37,6 +37,8 @@ export interface WatchStock {
   readonly pick?: {
     readonly selected: boolean;
     readonly ready?: boolean;
+    /** the ✓ colour: green ready, amber wait, red momentum faded, gray opening move given up; null: not listed */
+    readonly tick?: "green" | "amber" | "red" | "gray" | null;
     readonly extended?: boolean;
     readonly entry?: string | null;
     readonly side: "CE" | "PE";

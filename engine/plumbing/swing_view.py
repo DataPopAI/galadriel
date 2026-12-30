@@ -729,6 +729,95 @@ _day_stats: dict[str, tuple[dt.date, float, float, str | None]] = {}  # name →
 
 
 _or: dict[str, tuple[dt.date, float, float]] = {}  # name → (day, first-15-minute high, low)
+_sticky: dict[str, dict[str, Any]] = {}  # name → {"day", "side", "since"}: shortlisted at some point today
+_fvw: dict[str, list[float]] = {}  # name → [Σ price × qty, Σ qty] of today's futures prints
+_fvw_state: dict[str, Any] = {"day": None, "offset": 0}
+
+
+def futures_vwap(state: Path, today: dt.date) -> dict[str, float]:
+    """Each stock future's VWAP today from the recorder's completed-minute footprints (flow_cells_<day>.jsonl),
+    read incrementally from where the last call stopped."""
+    if _fvw_state["day"] != today:
+        _fvw.clear()
+        _fvw_state.update(day=today, offset=0)
+    path = state / "swing" / f"flow_cells_{today.isoformat()}.jsonl"
+    try:
+        with path.open() as fh:
+            fh.seek(int(_fvw_state["offset"]))
+            for line in fh:
+                if not line.endswith("\n"):
+                    break  # a line still being written
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                a = _fvw.setdefault(str(rec.get("n")), [0.0, 0.0])
+                for c in rec.get("c") or []:
+                    q = float(c[1]) + float(c[2]) + float(c[3])
+                    a[0] += float(c[0]) * q
+                    a[1] += q
+                _fvw_state["offset"] = int(_fvw_state["offset"]) + len(line.encode())
+    except OSError:
+        pass
+    return {n: a[0] / a[1] for n, a in _fvw.items() if a[1] > 0}
+
+
+def _tick(p: dict[str, Any], st: dict[str, Any] | None, eq: Mapping[str, Any], orr: Any) -> None:
+    """The ✓ colour (owner 2026-12-30 10:47): a stock shortlisted at any point today stays listed. Green: ready;
+    amber: in play but wait; red: its momentum has faded (no longer in play for the side it was shortlisted on);
+    gray: it has given up its opening move (back past the first-15-minute range or the wrong side of VWAP).
+    Momentum returning turns it back."""
+    if st is None:
+        p["tick"] = ("green" if p.get("ready") else "amber") if p["selected"] else None
+        return
+    side, ltp, atp = st["side"], float(eq.get("ltp") or 0), eq.get("atp")
+    gone = []
+    if orr is not None:
+        if side == "CE" and ltp < orr[2]:
+            gone.append(f"back below the first-15-min low {orr[2]:,.2f}")
+        if side == "PE" and ltp > orr[1]:
+            gone.append(f"back above the first-15-min high {orr[1]:,.2f}")
+    if atp is not None:
+        if side == "CE" and ltp < float(atp):
+            gone.append(f"below VWAP {float(atp):,.2f}")
+        if side == "PE" and ltp > float(atp):
+            gone.append(f"above VWAP {float(atp):,.2f}")
+    since = dt.datetime.fromisoformat(st["since"]).strftime("%H:%M")
+    if gone:
+        p["tick"], note = "gray", f"OPENING MOVE GIVEN UP ({'; '.join(gone)})"
+    elif p["selected"] and p["side"] == side:
+        p["tick"], note = ("green", "READY") if p.get("ready") else ("amber", "in play, wait")
+    else:
+        p["tick"], note = "red", f"MOMENTUM FADED (no longer in play for {side})"
+    p["sticky"] = {"side": side, "since": st["since"]}
+    p["why"] = f"Shortlisted at {since} for {side} — now {note}. " + p["why"]
+
+
+def _load_sticky(state: Path, today: dt.date) -> None:
+    """Today's sticky shortlist from the saved file (survives restarts), plus any names added by hand in
+    state/swing/shortlist_add_<day>.json ({name: {"side": "CE" | "PE", "since": iso}})."""
+    try:
+        added = json.loads((state / "swing" / f"shortlist_add_{today.isoformat()}.json").read_text())
+    except (OSError, ValueError):
+        added = {}
+    for k, v in added.items() if isinstance(added, dict) else []:
+        if k not in _sticky and isinstance(v, dict) and v.get("side") in ("CE", "PE"):
+            since = str(v.get("since") or dt.datetime.now(IST).isoformat(timespec="seconds"))
+            _sticky[k] = {"day": today.isoformat(), "side": v["side"], "since": since}
+    if _sticky and all(v["day"] == today.isoformat() for v in _sticky.values()) and "_loaded" in _fvw_state:
+        return
+    _fvw_state["_loaded"] = True
+    for k in [k for k, v in _sticky.items() if v["day"] != today.isoformat()]:
+        del _sticky[k]
+    try:
+        saved = json.loads((state / "swing" / SHORTLIST_FILE).read_text()).get("sticky") or {}
+    except (OSError, ValueError):
+        saved = {}
+    for k, v in saved.items():
+        if k not in _sticky and isinstance(v, dict) and v.get("day") == today.isoformat():
+            _sticky[k] = v
+
+
 OR_PER_RUN = 12  # history calls a minute for the opening ranges, paced 1 a second (market-hours rule)
 
 
@@ -778,6 +867,8 @@ def shortlist_all(
         return {}
     bias = read_bias(state)
     _opening_ranges(names, fetch, now)
+    _load_sticky(state, today)
+    fvw = futures_vwap(state, today)
     eqs = {n: ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {} for n in names}
     chgs = sorted(float(e["chp"]) for e in eqs.values() if e.get("chp") is not None)
     market = chgs[len(chgs) // 2] if chgs else None
@@ -803,15 +894,23 @@ def shortlist_all(
         hit = _levels_cache.get(n)
         orr = _or.get(n)
         orr = orr if orr and orr[0] == today else None
+        fut = ((q.get("stocks") or {}).get(n) or {}).get("FUT") or {}
+        if eq.get("atp") is None and n in fvw and fut.get("ltp") and eq.get("ltp"):
+            # the day's VWAP for the cash line: the future's VWAP from its prints, less the futures premium
+            eq = {**eq, "atp": round(fvw[n] - (float(fut["ltp"]) - float(eq["ltp"])), 2)}
         p = pick(eq, atr=st[1], avg_vol=st[2], grade=st[3], bias=(bias.get(n) or {}).get("strong"),
                  levels=(hit[1].get("levels") or []) if hit else [], now=now, market_chg=market,
                  or_hi=orr[1] if orr else None, or_lo=orr[2] if orr else None)  # fmt: skip
         if p is not None:
+            if p["selected"] and n not in _sticky and now.time() >= dt.time(9, 30):
+                _sticky[n] = {"day": today.isoformat(), "side": p["side"], "since": now.isoformat(timespec="seconds")}
+            _tick(p, _sticky.get(n), eq, orr)
             out[n] = p
     try:
         path = state / "swing" / SHORTLIST_FILE
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"ts": time.time(), "stocks": out}, separators=(",", ":"), default=str))
+        tmp.write_text(json.dumps({"ts": time.time(), "stocks": out, "sticky": _sticky}, separators=(",", ":"),
+                                  default=str))  # fmt: skip
         os.replace(tmp, path)
     except OSError:
         pass

@@ -93,3 +93,23 @@ def test_entry_hint_from_the_opening_range() -> None:
     assert past is not None
     assert "pullback" in past["entry"]
     assert "Entry:" in past["why"]
+
+
+def test_sticky_tick_colours() -> None:
+    from engine.plumbing.swing_view import _tick
+
+    st = {"day": "2026-12-30", "side": "CE", "since": "2026-12-30T09:39:00+05:30"}
+    ready = _pick()
+    _tick(ready, st, {"ltp": 3352.7, "atp": 3320.0}, (NOW.date(), 3340.0, 3262.0))
+    assert ready["tick"] == "green"
+    faded = _pick(bias="PE")  # no longer in play for CE
+    _tick(faded, st, {"ltp": 3352.7, "atp": 3320.0}, (NOW.date(), 3340.0, 3262.0))
+    assert faded["tick"] == "red"
+    assert "MOMENTUM FADED" in faded["why"]
+    gone = _pick()
+    _tick(gone, st, {"ltp": 3300.0, "atp": 3320.0}, (NOW.date(), 3340.0, 3262.0))  # below VWAP
+    assert gone["tick"] == "gray"
+    assert "below VWAP" in gone["why"]
+    fresh = _pick()
+    _tick(fresh, None, {"ltp": 3352.7}, None)  # not sticky: plain green / amber
+    assert fresh["tick"] == "green"

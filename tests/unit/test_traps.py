@@ -57,3 +57,28 @@ def test_the_forming_bar_is_never_marked_and_its_predecessor_is_provisional() ->
     mark_traps(bars, fps, forming=2)
     assert bars[1]["trap"]["confirmed"] is False
     assert "trap" not in bars[2]
+
+
+def test_failed_breakout_across_bars_like_jiofin() -> None:
+    """JIOFIN 30 Dec: buyers lifting offers at the top of the 09:15 bar (it closed in its upper half: no single-bar
+    trap); 09:30 held, 09:45 closed below 09:15's midpoint with no new high — those buyers are trapped."""
+    top_buying = _fp([(203.1, 300, 250), (203.6, 250, 250), (204.2, 150, 250), (205.6, 60, 420)])
+    plain = _fp([(203.2, 200, 200), (203.6, 200, 200), (204.0, 200, 200)])
+    bars = [{"t": "2026-12-30T09:15:00+05:30", "o": 202.5, "h": 204.85, "l": 202.14, "c": 203.93, "v": 1},
+            {"t": "2026-12-30T09:30:00+05:30", "o": 203.8, "h": 203.95, "l": 203.37, "c": 203.79, "v": 1},
+            {"t": "2026-12-30T09:45:00+05:30", "o": 203.76, "h": 204.1, "l": 203.2, "c": 203.21, "v": 1},
+            {"t": "2026-12-30T10:00:00+05:30", "o": 203.21, "h": 203.33, "l": 202.68, "c": 202.78, "v": 1}]  # fmt: skip
+    mark_traps(bars, [top_buying, plain, plain, plain], forming=-1)
+    t = bars[0].get("trap")  # the 09:15 peak's buyers: 09:30 stayed above its midpoint, 09:45 closed below it
+    assert t is not None
+    assert t["kind"] == "BUYER"
+    assert t["pattern"] == "failed breakout"
+    assert "09:45" in t["why"]
+
+
+def test_no_failed_breakout_when_price_makes_a_new_high_first() -> None:
+    top_buying = _fp([(100.0, 300, 250), (100.5, 200, 200), (101.0, 60, 420)])
+    plain = _fp([(100.0, 200, 200), (101.0, 200, 200)])
+    bars = [_bar(100, 101, 99.5, 100.9), _bar(100.9, 101.5, 100.2, 100.3), _bar(100.3, 100.5, 99.0, 99.2)]
+    mark_traps(bars, [top_buying, plain, plain], forming=-1)
+    assert "trap" not in bars[0]  # the next bar traded above its high: they got out

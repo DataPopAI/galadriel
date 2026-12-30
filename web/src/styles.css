@@ -3794,3 +3794,17 @@ text.sc-trap.prov {
 .wl-pick.ext {
   color: #f59e0b;
 }
+
+/* the sticky shortlist's ✓ colours (owner 2026-12-30) */
+.wl-pick.green {
+  color: #22c55e;
+}
+.wl-pick.amber {
+  color: #f59e0b;
+}
+.wl-pick.red {
+  color: #ef4444;
+}
+.wl-pick.gray {
+  color: #6b7280;
+}

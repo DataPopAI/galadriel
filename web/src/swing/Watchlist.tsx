@@ -4,6 +4,19 @@ import { fmt, useSwingPoll, type WatchStock } from "./useSwing";
 /** The swing watchlist (owner 2026-12-21 13:55): one row per stock with only its liquidity meter (High / Medium /
  *  Low, graded daily after the session from futures turnover, spread and top-5 depth); hover for the reason.
  *  "NIFTY (intraday)" opens the previous intraday view. Clicking a row loads its chart, options and order book. */
+/** Today's shortlist order (owner 2026-12-30): ready, wait, faded, given up, not listed. */
+function tickRank(t: string | null | undefined): number {
+  return t === "green"
+    ? 4
+    : t === "amber"
+      ? 3
+      : t === "red"
+        ? 2
+        : t === "gray"
+          ? 1
+          : 0;
+}
+
 export function Watchlist({
   selected,
   onSelect,
@@ -36,8 +49,7 @@ export function Watchlist({
       : sort === "sel"
         ? [...found].sort(
             (a, b) =>
-              Number(b.pick?.selected ?? false) -
-                Number(a.pick?.selected ?? false) ||
+              tickRank(b.pick?.tick) - tickRank(a.pick?.tick) ||
               (b.pick?.score ?? -1) - (a.pick?.score ?? -1),
           )
         : [...found].sort((a, b) =>
@@ -65,8 +77,8 @@ export function Watchlist({
           className={`wl-sort${sort === "sel" ? " on" : ""}`}
           title={
             sort === "sel"
-              ? "Green ✓ (ready) first, then amber ✓ (shortlisted, wait), best score first (click: the list's own order)"
-              : "Sort the day-trade shortlist to the top: green ✓ ready, amber ✓ shortlisted but wait"
+              ? "Green ✓ ready, amber ✓ wait, red ✓ momentum faded, gray ✓ opening move given up (click: the list's own order)"
+              : "Sort today's shortlist to the top: green ✓ ready, amber ✓ wait, red ✓ momentum faded, gray ✓ opening move given up"
           }
           onClick={() => {
             setSort((v) => (v === "sel" ? "none" : "sel"));
@@ -157,14 +169,14 @@ export function Watchlist({
                   </span>
                   {/* owner 2026-12-30: ✓ = on today's day-trade shortlist (engine/opt/shortlist.py) */}
                   <span
-                    className={`wl-pick${s.pick?.ready ? " on" : s.pick?.selected ? " ext" : ""}`}
+                    className={`wl-pick ${s.pick?.tick ?? ""}`}
                     title={
                       s.pick
                         ? s.pick.why
                         : "No shortlist reading yet (live quotes and levels needed)"
                     }
                   >
-                    {s.pick?.selected ? "✓" : ""}
+                    {s.pick?.tick ? "✓" : ""}
                   </span>
                   <span className="wl-name">{s.name}</span>
                   {/* owner 2026-12-28: CE (green) / PE (red) — the side whose option premiums hold up today; the
