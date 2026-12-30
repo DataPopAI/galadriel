@@ -3763,3 +3763,19 @@ text.sc-time.day {
   color: #f59e0b;
   font-style: normal;
 }
+
+/* trap marks on the 15-minute stock chart (owner 2026-12-30) */
+text.sc-trap {
+  font-size: 13px;
+  font-weight: 800;
+  cursor: help;
+}
+text.sc-trap.buyer {
+  fill: #22c55e;
+}
+text.sc-trap.seller {
+  fill: #ef4444;
+}
+text.sc-trap.prov {
+  opacity: 0.55;
+}

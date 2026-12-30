@@ -51,6 +51,12 @@ export interface SwingBar {
   readonly l: number;
   readonly c: number;
   readonly v: number | null;
+  /** a buyer / seller trap read from the bar's footprint (owner 2026-12-30; 15-minute chart only) */
+  readonly trap?: {
+    readonly kind: "BUYER" | "SELLER";
+    readonly why: string;
+    readonly confirmed: boolean;
+  };
   /** the fund's continuous VWAP at the bar's last minute (owner 2026-12-28): never resets at the open */
   readonly vwap?: number | null;
   /** the future's classified order flow in the bar (owner 2026-12-25); delta null: no minute recorded */

@@ -121,6 +121,48 @@ def chart(
     return {"underlying": name, "tf": tf, "kind": kind, "bars": bars, "live_minutes": len(live)}
 
 
+TRAP_TF = "15m"
+
+
+def add_traps(conn: Any, state: Path, name: str, bars: list[dict[str, Any]], now: dt.datetime) -> int:
+    """Marks each 15-minute bar's buyer / seller trap (engine/ob/traps.py) from the stock future's footprint: the
+    stored minutes (swing_flow_1m.cells: TBT-classified for Tier A, data-socket for Tier B) and, for today before
+    the post-session store, the recorder's completed live minutes (state/swing/flow_cells_<day>.jsonl). The bar
+    still forming is never marked. Returns how many bars carry a trap."""
+    from engine.ob.traps import footprint, mark_traps  # noqa: PLC0415
+
+    if not bars:
+        return 0
+    since = dt.datetime.fromisoformat(bars[0]["t"])
+    by_bar: dict[str, list[Any]] = {}
+    rows = conn.execute(
+        "SELECT ts, cells FROM galadriel.swing_flow_1m WHERE underlying = %s AND ts >= %s ORDER BY ts", (name, since)
+    ).fetchall()
+    today = now.astimezone(IST).date()
+    have_today = False
+    for ts, cells in rows:
+        by_bar.setdefault(_bucket(ts, TRAP_TF), []).append(cells or [])
+        have_today = have_today or ts.astimezone(IST).date() == today
+    if not have_today:
+        try:
+            with (state / "swing" / f"flow_cells_{today.isoformat()}.jsonl").open() as fh:
+                key = f'"{name}"'
+                for line in fh:
+                    if key not in line:  # a cheap filter before parsing
+                        continue
+                    rec = json.loads(line)
+                    if rec.get("n") != name:
+                        continue
+                    t = dt.datetime.fromtimestamp(int(rec["m"]), tz=IST)
+                    by_bar.setdefault(_bucket(t, TRAP_TF), []).append(rec.get("c") or [])
+        except (OSError, ValueError):
+            pass
+    fps = [footprint(by_bar[b["t"]]) if b["t"] in by_bar else None for b in bars]
+    last = dt.datetime.fromisoformat(bars[-1]["t"])
+    forming = len(bars) - 1 if now < last + dt.timedelta(minutes=TF_MIN[TRAP_TF]) else -1
+    return mark_traps(bars, fps, forming)
+
+
 VWAP_WINDOW_MIN = 375  # one session of traded minutes: engine/ind/vwap.WindowVwap, as on the Nifty chart
 
 
@@ -302,6 +344,11 @@ def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> 
     except Exception as exc:  # the chart draws without flow
         log.warning("swing flow %s: %r", name, exc)
         body["flow"] = {"bars": 0, "today": "none", "note": f"order flow failed: {exc!r}"[:200]}
+    if tf == TRAP_TF:
+        try:  # buyer / seller traps from the footprint (owner 2026-12-30): the 15-minute chart only
+            body["traps"] = add_traps(conn, state, name, bars, now)
+        except Exception as exc:
+            log.warning("swing traps %s: %r", name, exc)
     if tf in TF_MIN:
         try:  # the expected range of each session, as on the Nifty chart
             from engine.ind.expected_range import load_calib  # noqa: PLC0415

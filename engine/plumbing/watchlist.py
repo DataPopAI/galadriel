@@ -148,7 +148,7 @@ class LiveFlow:
         if x is None:
             tk = float(item.tick or 0.05)
             x = self.st[sym] = {"der": self._deriver(tk), "cls": self._classifier(), "bid": None, "ask": None,
-                                "tick": tk, "m": {}}  # fmt: skip
+                                "tick": tk, "m": {}, "cells": {}}  # fmt: skip
         tick = x["tick"]
         bid, ask = msg.get("bid_price"), msg.get("ask_price")
         if bid and ask and float(ask) >= float(bid) > 0:
@@ -163,6 +163,9 @@ class LiveFlow:
             b = x["m"].setdefault(m, [m, 0, 0, 0, 0])
             b[1] += rp.qty
             b[2 if pr.side is Side.BUY else 3 if pr.side is Side.SELL else 4] += rp.qty
+            # the minute's footprint (owner 2026-12-30, traps): price ticks → [sold at bid, bought at ask, unclassified]
+            cell = x["cells"].setdefault(m, {}).setdefault(rp.price_ticks, [0, 0, 0])
+            cell[1 if pr.side is Side.BUY else 0 if pr.side is Side.SELL else 2] += rp.qty
         now = time.time() if now is None else now
         if now - self._last >= FLOW_WRITE_SEC:
             self.write(now)
@@ -174,9 +177,32 @@ class LiveFlow:
                        for s, x in self.st.items() if x["m"]},
         }  # fmt: skip
 
+    def flush_cells(self, now: float) -> None:
+        """Appends each completed minute's footprint, one line per stock and minute, to ``flow_cells_<day>.jsonl``
+        beside the live file: [price, sold at bid, bought at ask, unclassified] cells, as swing_flow_1m.cells."""
+        if self.day is None:
+            return
+        cur = int(now) // 60 * 60
+        lines = []
+        for sym, x in self.st.items():
+            for m in sorted(k for k in x["cells"] if k < cur):
+                cells = x["cells"].pop(m)
+                tick = x["tick"]
+                lines.append(json.dumps({"n": self.items[sym].name, "m": m,
+                                         "c": [[round(k * tick, 4), *v] for k, v in sorted(cells.items())]},
+                                        separators=(",", ":")))  # fmt: skip
+        if not lines:
+            return
+        try:
+            with (self.path.parent / f"flow_cells_{self.day.isoformat()}.jsonl").open("a") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            log.warning("live footprint not written: %s", exc)
+
     def write(self, now: float) -> None:
         with self._lock:
             self._last = now
+            self.flush_cells(now)
             try:
                 body = self.snapshot() | {"ts": now}
                 self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -1241,6 +1241,23 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                       );
                     })
                   : null}
+                {tf === "15m"
+                  ? vis.map((b, k) =>
+                      b.trap ? (
+                        // owner 2026-12-30: T above the candle — green buyer trap, red seller trap
+                        <text
+                          key={`trap${b.t}`}
+                          className={`sc-trap ${b.trap.kind === "BUYER" ? "buyer" : "seller"}${b.trap.confirmed ? "" : " prov"}`}
+                          x={x(a0 + k)}
+                          y={y(b.h) - 6}
+                          textAnchor="middle"
+                        >
+                          <title>{`${b.trap.kind === "BUYER" ? "Buyer" : "Seller"} trap${b.trap.confirmed ? "" : " (provisional: the next bar has not closed)"} — ${b.trap.why}`}</title>
+                          T
+                        </text>
+                      ) : null,
+                    )
+                  : null}
                 {showVwap ? (
                   // one line through every session (owner 2026-12-28): broken only where no minute was recorded
                   <path

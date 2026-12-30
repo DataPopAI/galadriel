@@ -112,3 +112,25 @@ def test_live_flow_classifies_against_the_quote(tmp_path) -> None:  # type: igno
     assert body["day"] == "2026-12-21"
     m = body["stocks"]["X"]["m"]
     assert m == [[t - t % 60, 400, 300, 100, 0]]
+
+
+def test_live_flow_appends_completed_minute_footprints(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    from engine.plumbing.watchlist import LiveFlow, WatchItem
+
+    lf = LiveFlow([WatchItem("X", "NSE:X26JANFUT", "NSE:X-EQ", 100, 0.05, dt.date(2027, 1, 28))],
+                  tmp_path / "flow.json", dt.time(9, 15), dt.time(15, 30))  # fmt: skip
+    t = int(dt.datetime.combine(dt.date(2026, 12, 30), dt.time(9, 20), IST).timestamp())
+    base = {"symbol": "NSE:X26JANFUT", "bid_price": 99.95, "ask_price": 100.0, "last_traded_time": t}
+    lf.update(base | {"ltp": 100.0, "vol_traded_today": 1000}, t * 10**9, now=t)
+    lf.update(base | {"ltp": 100.0, "vol_traded_today": 1300}, t * 10**9 + 1, now=t + 1)  # 300 bought at the ask
+    lf.update(base | {"ltp": 99.95, "vol_traded_today": 1400}, t * 10**9 + 2, now=t + 2)  # 100 sold at the bid
+    lf.write(t + 30)  # the minute is still open: nothing appended
+    path = tmp_path / "flow_cells_2026-12-30.jsonl"
+    assert not path.exists()
+    lf.write(t + 90)  # it has closed
+    rec = json.loads(path.read_text().splitlines()[0])
+    assert rec["n"] == "X"
+    assert rec["m"] == t - t % 60
+    assert sorted(rec["c"]) == [[99.95, 100, 0, 0], [100.0, 0, 300, 0]]
