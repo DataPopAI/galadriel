@@ -4,6 +4,11 @@ import { fmt, useSwingPoll, type WatchStock } from "./useSwing";
 /** The swing watchlist (owner 2026-12-21 13:55): one row per stock with only its liquidity meter (High / Medium /
  *  Low, graded daily after the session from futures turnover, spread and top-5 depth); hover for the reason.
  *  "NIFTY (intraday)" opens the previous intraday view. Clicking a row loads its chart, options and order book. */
+/** The S / R letter: the stock's own, else (boxed, a trap at a level today) the letter of that level. */
+function letterOf(s: WatchStock): string {
+  return s.sr?.flag ?? s.trap_marks?.at(-1)?.letter ?? "";
+}
+
 /** Today's shortlist order (owner 2026-12-30): ready, wait, faded, given up, not listed. */
 function tickRank(t: string | null | undefined): number {
   return t === "green"
@@ -158,14 +163,22 @@ export function Watchlist({
                   {/* owner 2026-12-28: S (green) / R (bold) — the side of its S/R the price last touched, crossed
                       or came near; it changes only when the opposite side is met */}
                   <span
-                    className={`wl-sr ${s.sr ? (s.sr.flag === "S" ? "s" : "r") : ""}`}
+                    className={`wl-sr ${letterOf(s) === "S" ? "s" : letterOf(s) === "R" ? "r" : ""}${s.trap_marks?.length ? " boxed" : ""}`}
                     title={
-                      s.sr
+                      (s.sr
                         ? `${s.sr.flag === "S" ? "Support" : "Resistance"} ${fmt(s.sr.level)} met (${s.sr.how}) at ${fmt(s.sr.price)}, ${new Date(s.sr.ts * 1000).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} IST; held since ${new Date(s.sr.since * 1000).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} IST`
-                        : "No support or resistance met yet"
+                        : "No support or resistance met yet") +
+                      (s.trap_marks?.length
+                        ? ` — BOXED: trap at a level today: ${s.trap_marks
+                            .map(
+                              (m) =>
+                                `${m.kind === "BUYER" ? "buyer" : "seller"} trap at ${m.letter === "S" ? "support" : "resistance"} ${fmt(m.level)} (${m.t.slice(11, 16)}${m.pattern ? `, ${m.pattern}` : ""})`,
+                            )
+                            .join("; ")}`
+                        : "")
                     }
                   >
-                    {s.sr?.flag ?? ""}
+                    {letterOf(s)}
                   </span>
                   {/* owner 2026-12-30: ✓ = on today's day-trade shortlist (engine/opt/shortlist.py) */}
                   <span

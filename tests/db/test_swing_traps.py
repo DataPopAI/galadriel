@@ -76,3 +76,44 @@ def test_live_footprint_file_is_used_for_today(db: psycopg.Connection, tmp_path:
     n = add_traps(db, tmp_path, "X", bars, dt.datetime(2026, 12, 29, 10, 46, tzinfo=IST))  # bar 6 still forming
     assert n == 1
     assert bars[2]["trap"]["kind"] == "BUYER"
+
+
+def test_trap_at_a_level_boxes_the_letter_for_the_day(db: psycopg.Connection, tmp_path: Path) -> None:
+    from engine.plumbing import swing_view as sv
+
+    mins = _minutes()
+    db.execute("DELETE FROM galadriel.swing_flow_1m WHERE underlying = 'X'")
+    with db.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO galadriel.swing_flow_1m (underlying, ts, session_date, symbol, volume, buy_vol, sell_vol, "
+            "uncl_vol, delta, cvd, cells) VALUES ('X', %s, %s, 'NSE:X26JANFUT', 0, 0, 0, 0, 0, 0, %s)",
+            [(t, DAY, json.dumps(_cells(t, p))) for t, p, *_ in mins],
+        )
+    candles = [[int(t.timestamp()), o, h, lo, c, v] for t, o, h, lo, c, v in mins]
+    sv._levels_cache["X"] = (0.0, {"atr": 1.0, "levels": [
+        {"price": 102.0, "low": 101.9, "high": 102.2, "role": "RESISTANCE", "label": "R1"},
+        {"price": 98.0, "low": 97.9, "high": 98.1, "role": "SUPPORT", "label": "S1"}]})  # fmt: skip
+    (tmp_path / "swing").mkdir()
+    sv._trap_marks.update(day=None, stocks={}, done=None)
+    calls: list[str] = []
+
+    def fetch(sym: str, _d: dt.date) -> dict[str, object]:
+        calls.append(sym)
+        return {"candles": candles}
+
+    now = dt.datetime(2026, 12, 29, 10, 47, tzinfo=IST)
+    real_sleep = sv.time.sleep
+    sv.time.sleep = lambda _s: None  # type: ignore[assignment]
+    try:
+        sv.trap_marks_scan(db, tmp_path, ["X"], fetch, now)
+        sv.trap_marks_scan(db, tmp_path, ["X"], fetch, now)  # the same bar: not scanned twice
+    finally:
+        sv.time.sleep = real_sleep  # type: ignore[assignment]
+    assert calls == ["NSE:X-EQ"]
+    saved = json.loads((tmp_path / "swing" / "trap_marks.json").read_text())
+    m = saved["stocks"]["X"]
+    assert len(m) == 1
+    assert m[0]["kind"] == "BUYER"
+    assert m[0]["letter"] == "R"
+    assert m[0]["level"] == 102.0
+    sv._levels_cache.pop("X", None)

@@ -482,6 +482,7 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
     flags = read_flags(state / "swing" / SR_FLAGS_FILE) if state is not None else {}
     bias = read_bias(state) if state is not None else {}
     picks_ = read_shortlist(state) if state is not None else {}
+    tmarks = read_trap_marks(state) if state is not None else {}
     out = []
     for n in names:
         liq = conn.execute(
@@ -513,6 +514,8 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
             "bias": bias.get(n),
             # the day-trade shortlist (owner 2026-12-30): selected ✓, its score and the checks behind it
             "pick": picks_.get(n),
+            # traps at a support / resistance zone today (owner 2026-12-30): the S / R letter is boxed, for the day
+            "trap_marks": tmarks.get(n) or [],
         })  # fmt: skip
     return out
 
@@ -917,6 +920,85 @@ def shortlist_all(
     return out
 
 
+TRAP_MARKS_FILE = "trap_marks.json"
+TRAP_LEVEL_NEAR_ATR = 0.15  # a trap "at" a level: its extreme within this many daily ATRs of the level's zone
+_trap_marks: dict[str, Any] = {"day": None, "stocks": {}, "done": None}
+
+
+def trap_marks_scan(conn: Any, state: Path, names: Sequence[str], fetch: Callable[[str, dt.date], Any] | None,
+                    now: dt.datetime) -> None:  # fmt: skip
+    """The watchlist's boxed S / R (owner 2026-12-30 10:59): once each 15-minute bar has completed, every stock's
+    15-minute traps today (engine/ob/traps.py, confirmed ones only), kept for the day when the trap bar's extreme —
+    the high of a buyer trap, the low of a seller trap — reached a support or resistance zone (± TRAP_LEVEL_NEAR_ATR
+    daily ATRs). Permanent for the day: saved to state/swing/trap_marks.json. One history request per stock per bar,
+    paced 1 a second."""
+    today = now.date()
+    path = state / "swing" / TRAP_MARKS_FILE
+    if _trap_marks["day"] != today.isoformat():
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        same = saved.get("day") == today.isoformat()
+        _trap_marks.update(day=today.isoformat(), stocks=saved.get("stocks") or {} if same else {}, done=None)
+    mins_in = now.hour * 60 + now.minute - (9 * 60 + 15)
+    if fetch is None or mins_in < 16 or now.time() > dt.time(15, 50):
+        return
+    last_bar = min(mins_in - 1, 375) // 15  # the bar that completed most recently (a minute's grace for the cells)
+    if _trap_marks["done"] == last_bar:
+        return
+    for n in names:
+        try:
+            resp = fetch(f"NSE:{n}-EQ", today)
+            mins: list[Bar] = []
+            for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
+                mins.append((dt.datetime.fromtimestamp(int(c[0]), tz=IST), float(c[1]), float(c[2]), float(c[3]),
+                             float(c[4]), float(c[5] or 0)))  # fmt: skip
+            bars = aggregate(mins, TRAP_TF)
+            if bars:
+                add_traps(conn, state, n, bars, now)
+                hit = _levels_cache.get(n)
+                lv = hit[1] if hit else {}
+                atr = float(lv.get("atr") or 0)
+                tol = TRAP_LEVEL_NEAR_ATR * atr if atr else 0.0
+                marks = _trap_marks["stocks"].setdefault(n, [])
+                seen = {m["t"] for m in marks}
+                for b in bars:
+                    t = b.get("trap")
+                    if not t or not t.get("confirmed") or b["t"] in seen:
+                        continue
+                    ext = b["h"] if t["kind"] == "BUYER" else b["l"]
+                    for z in lv.get("levels") or []:
+                        lo, hi = float(z.get("low") or z["price"]), float(z.get("high") or z["price"])
+                        if lo - tol <= ext <= hi + tol:
+                            role = str(z.get("role") or "").upper()
+                            letter = "S" if role == "SUPPORT" else "R"
+                            marks.append({"t": b["t"], "kind": t["kind"], "pattern": t.get("pattern"),
+                                          "level": round(float(z["price"]), 2), "label": z.get("label"),
+                                          "letter": letter, "why": t.get("why")})  # fmt: skip
+                            break
+        except Exception:
+            logging.getLogger("galadriel.swing").warning("trap marks %s failed", n, exc_info=True)
+        time.sleep(1.0)
+    _trap_marks["done"] = last_bar
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"day": _trap_marks["day"], "stocks": _trap_marks["stocks"]}, separators=(",", ":")))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def read_trap_marks(state: Path) -> dict[str, Any]:
+    try:
+        obj = json.loads((state / "swing" / TRAP_MARKS_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    if obj.get("day") != dt.datetime.now(IST).date().isoformat():
+        return {}
+    return {k: v for k, v in (obj.get("stocks") or {}).items() if v}
+
+
 def read_shortlist(state: Path) -> dict[str, Any]:
     try:
         return dict(json.loads((state / "swing" / SHORTLIST_FILE).read_text()).get("stocks") or {})
@@ -941,10 +1023,15 @@ def refresh_loop(
                             levels(conn, state, n)
                         except Exception:  # one stock's failure never stops the others
                             logging.getLogger("galadriel.swing").warning("swing levels %s failed", n, exc_info=True)
+                    fetch = fetch_factory(now) if fetch_factory else None
                     try:  # the watchlist's ✓ (owner 2026-12-30), on the levels just refreshed
-                        shortlist_all(conn, state, names, fetch=fetch_factory(now) if fetch_factory else None)
+                        shortlist_all(conn, state, names, fetch=fetch)
                     except Exception:
                         logging.getLogger("galadriel.swing").warning("swing shortlist failed", exc_info=True)
+                    try:  # the boxed S / R: traps at levels, once each 15-minute bar completes
+                        trap_marks_scan(conn, state, names, fetch, now)
+                    except Exception:
+                        logging.getLogger("galadriel.swing").warning("swing trap marks failed", exc_info=True)
             except Exception:  # the database is briefly unreachable: try again next minute
                 logging.getLogger("galadriel.swing").warning("swing levels refresh failed", exc_info=True)
         stop.wait(every)

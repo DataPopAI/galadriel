@@ -33,6 +33,15 @@ export interface WatchStock {
     readonly ts: number;
     readonly since: number;
   } | null;
+  /** traps at a support / resistance zone today (owner 2026-12-30): the S / R letter is boxed for the day */
+  readonly trap_marks?: readonly {
+    readonly t: string;
+    readonly kind: "BUYER" | "SELLER";
+    readonly pattern?: string | null;
+    readonly level: number;
+    readonly label?: string | null;
+    readonly letter: "S" | "R";
+  }[];
   /** the day-trade shortlist (owner 2026-12-30): selected = every check passed */
   readonly pick?: {
     readonly selected: boolean;

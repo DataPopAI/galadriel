@@ -3808,3 +3808,13 @@ text.sc-trap.prov {
 .wl-pick.gray {
   color: #6b7280;
 }
+
+/* the boxed S / R: a trap at that level today (owner 2026-12-30) */
+.wl-sr.boxed {
+  width: 14px;
+  height: 14px;
+  line-height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  font-size: 10px;
+}
