@@ -16,6 +16,15 @@ A stock is selected when every check passes (the method given to the owner at 09
   5. *Options agree*: the CE / PE strength mark (engine/opt/premium_bias.py) matches the direction.
   6. *Room to run*: the nearest S/R level in the direction is at least ``ROOM_MIN_ATR`` daily ranges away, or there
      is none (open air above / below).
+  7. *Fresh, not extended* (owner 2026-12-30 09:56: "hasn't the move already happened?"): today's range at most
+     ``EXT_MAX_ATR`` daily ranges. A stock passing every other check but already extended is marked ``extended`` —
+     wait for a pullback (to VWAP or the first-15-minute high / low), never chase.
+  8. *Relative strength*: ahead of the market in its direction by at least ``RS_MIN_PP`` percentage points (the
+     market: the median change of the watchlist's stocks — mostly the Nifty heavyweights — until the quote board
+     carries Nifty itself).
+
+Each reading carries an entry hint: a break of the first-15-minute high (CE) / low (PE) with the stop beyond the
+other side of that range, or a pullback to the opening-range edge / VWAP once price is already past it.
 
 ``score`` orders the list (the 09:38 scan's score): range used, relative volume, position in the range, options
 agreement, room and liquidity. Analysis for a paper-trading system — never an order.
@@ -35,11 +44,14 @@ RVOL_FLOOR_FRAC = 0.12
 RANGE_MIN_ATR = 0.5
 EXTREME_FRAC = 0.25
 ROOM_MIN_ATR = 0.5
+EXT_MAX_ATR = 1.3
+RS_MIN_PP = 0.5
 
 
 def pick(
     eq: Mapping[str, Any], *, atr: float, avg_vol: float, grade: str | None, bias: str | None,
-    levels: Sequence[Mapping[str, Any]], now: dt.datetime,
+    levels: Sequence[Mapping[str, Any]], now: dt.datetime, market_chg: float | None = None,
+    or_hi: float | None = None, or_lo: float | None = None,
 ) -> dict[str, Any] | None:  # fmt: skip
     """The stock's shortlist reading from its live cash quote (``ltp``, ``open``, ``high``, ``low``, ``vol`` and,
     when present, ``atp``), or None without a usable quote / history."""
@@ -59,6 +71,9 @@ def pick(
         float(z["price"]) for z in levels if (float(z["price"]) > ltp if side == "CE" else float(z["price"]) < ltp)
     ]
     room = min(abs(p - ltp) for p in ahead) / atr if ahead else None
+    pc = _f(eq.get("prev_close"))
+    chg = (ltp / pc - 1) * 100 if pc else None
+    rs = None if chg is None or market_chg is None else chg - market_chg
     checks: dict[str, bool | None] = {
         "after_first_candle": t >= START,
         "liquid": grade in ("HIGH", "MEDIUM"),
@@ -68,8 +83,13 @@ def pick(
         "vwap": None if atp is None else (ltp >= atp if side == "CE" else ltp <= atp),
         "options_agree": bias == side,
         "room": room is None or room >= ROOM_MIN_ATR,
+        "relative_strength": None if rs is None else (rs >= RS_MIN_PP if side == "CE" else rs <= -RS_MIN_PP),
+        "fresh": rng <= EXT_MAX_ATR,
     }
-    selected = all(v is not False for v in checks.values())
+    others = all(v is not False for k, v in checks.items() if k != "fresh")
+    selected = others and checks["fresh"] is True
+    extended = others and checks["fresh"] is False
+    entry = _entry(side, ltp, or_hi, or_lo, atp)
     score = (min(rng, 1.5) * 2 + min(rvol, 3) + toward * 2 + (1 if bias == side else 0)
              + (min(room, 1.5) if room is not None else 1.5) + (0.5 if grade == "HIGH" else 0))  # fmt: skip
     failed = [k for k, v in checks.items() if v is False]
@@ -78,11 +98,36 @@ def pick(
            + f", options {bias or 'balanced'}, room "
            + ("open air" if room is None else f"{room:.2f} ATR")
            + (f", liquidity {grade}" if grade else "")
-           + ("" if selected else f" — not selected: {', '.join(failed).replace('_', ' ')}")
+           + ("" if rs is None else f", {rs:+.2f} pts vs the market")
+           + (" — EXTENDED: already used most of its day; wait for a pullback, don't chase" if extended
+              else "" if selected else f" — not selected: {', '.join(failed).replace('_', ' ')}")
+           + (f". Entry: {entry}" if entry and (selected or extended) else "")
            + (" (VWAP not in the live quote yet: check skipped)" if atp is None else ""))  # fmt: skip
-    return {"selected": selected, "side": side, "score": round(score, 2), "rvol": round(rvol, 2),
+    return {"selected": selected, "extended": extended, "entry": entry,
+            "rs_pp": None if rs is None else round(rs, 2),
+            "side": side, "score": round(score, 2), "rvol": round(rvol, 2),
             "range_atr": round(rng, 2), "pos": round(pos, 3), "room_atr": None if room is None else round(room, 2),
             "checks": checks, "why": why, "ts": now.isoformat(timespec="seconds")}  # fmt: skip
+
+
+def _entry(side: str, ltp: float, or_hi: float | None, or_lo: float | None, atp: float | None) -> str | None:
+    """Where a trade would make sense, from the first 15 minutes' range (and VWAP when the quote has it)."""
+    if or_hi is None or or_lo is None:
+        return None
+    vw = "" if atp is None else f" or a pullback to VWAP {atp:,.2f}"
+    if side == "CE":
+        if ltp > or_hi:
+            return (
+                f"past the first-15-min high {or_hi:,.2f}: buy a pullback that holds above it{vw}; "
+                f"stop below {or_hi:,.2f}"
+            )
+        return f"buy a break above the first-15-min high {or_hi:,.2f}; stop below its low {or_lo:,.2f}"
+    if ltp < or_lo:
+        return (
+            f"past the first-15-min low {or_lo:,.2f}: buy puts on a bounce that fails below it{vw}; "
+            f"stop above {or_lo:,.2f}"
+        )
+    return f"buy puts on a break below the first-15-min low {or_lo:,.2f}; stop above its high {or_hi:,.2f}"
 
 
 def _f(x: Any) -> float | None:

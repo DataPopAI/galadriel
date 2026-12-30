@@ -702,8 +702,8 @@ def _swing_refresher() -> None:
     def connect() -> Any:
         return psycopg.connect(_dsn(), autocommit=True)
 
-    threading.Thread(target=refresh_loop, args=(connect, state_dir(), names, _swing_stop), name="swing-levels",
-                     daemon=True).start()  # fmt: skip
+    threading.Thread(target=refresh_loop, args=(connect, state_dir(), names, _swing_stop),
+                     kwargs={"fetch_factory": _swing_fetch}, name="swing-levels", daemon=True).start()  # fmt: skip
     from engine.plumbing.swing_view import sr_loop  # noqa: PLC0415
 
     threading.Thread(target=sr_loop, args=(state_dir(), names, _swing_stop), name="swing-sr-letters",

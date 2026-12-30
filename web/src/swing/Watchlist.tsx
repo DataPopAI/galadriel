@@ -157,14 +157,14 @@ export function Watchlist({
                   </span>
                   {/* owner 2026-12-30: ✓ = on today's day-trade shortlist (engine/opt/shortlist.py) */}
                   <span
-                    className={`wl-pick${s.pick?.selected ? " on" : ""}`}
+                    className={`wl-pick${s.pick?.selected ? " on" : s.pick?.extended ? " ext" : ""}`}
                     title={
                       s.pick
                         ? s.pick.why
                         : "No shortlist reading yet (live quotes and levels needed)"
                     }
                   >
-                    {s.pick?.selected ? "✓" : ""}
+                    {s.pick?.selected ? "✓" : s.pick?.extended ? "E" : ""}
                   </span>
                   <span className="wl-name">{s.name}</span>
                   {/* owner 2026-12-28: CE (green) / PE (red) — the side whose option premiums hold up today; the

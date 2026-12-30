@@ -53,3 +53,34 @@ def test_vwap_side_counts_when_the_quote_has_it() -> None:
 def test_open_air_counts_as_room() -> None:
     assert _pick(levels=[{"price": 3200.0}])["room_atr"] is None
     assert _pick(levels=[{"price": 3200.0}])["selected"] is True
+
+
+def test_an_extended_mover_is_marked_extended_not_selected() -> None:
+    p = pick(_eq(high=3380.0, low=3240.0, ltp=3375.0), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE",
+             levels=[{"price": 3460.0}], now=NOW)  # fmt: skip  # 140 pts = 1.65 ATR, room 1 ATR
+    assert p is not None
+    assert p["selected"] is False
+    assert p["extended"] is True
+    assert "EXTENDED" in p["why"]
+
+
+def test_relative_strength_against_the_market() -> None:
+    ahead = pick(_eq(prev_close=3264.0), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE", levels=LV, now=NOW,
+                 market_chg=0.4)  # fmt: skip  # +2.72 % vs +0.4 %
+    lagging = pick(_eq(prev_close=3264.0), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE", levels=LV, now=NOW,
+                   market_chg=2.6)  # fmt: skip
+    assert ahead is not None
+    assert ahead["selected"] is True
+    assert ahead["rs_pp"] > 2
+    assert lagging is not None
+    assert lagging["selected"] is False
+
+
+def test_entry_hint_from_the_opening_range() -> None:
+    inside = pick(_eq(), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE", levels=LV, now=NOW, or_hi=3360.0, or_lo=3262.0)
+    past = pick(_eq(), atr=85.0, avg_vol=3e6, grade="HIGH", bias="CE", levels=LV, now=NOW, or_hi=3330.0, or_lo=3262.0)
+    assert inside is not None
+    assert "break above the first-15-min high 3,360.00" in inside["entry"]
+    assert past is not None
+    assert "pullback" in past["entry"]
+    assert "Entry:" in past["why"]

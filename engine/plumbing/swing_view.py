@@ -730,7 +730,42 @@ SHORTLIST_FILE = "shortlist.json"
 _day_stats: dict[str, tuple[dt.date, float, float, str | None]] = {}  # name → (day, ATR14, avg vol 20, grade)
 
 
-def shortlist_all(conn: Any, state: Path, names: Sequence[str], now: dt.datetime | None = None) -> dict[str, Any]:
+_or: dict[str, tuple[dt.date, float, float]] = {}  # name → (day, first-15-minute high, low)
+OR_PER_RUN = 12  # history calls a minute for the opening ranges, paced 1 a second (market-hours rule)
+
+
+def _opening_ranges(names: Sequence[str], fetch: Callable[[str, dt.date], Any] | None, now: dt.datetime) -> None:
+    """Each stock's first-15-minute high / low (09:15–09:29 candles from the history API), once a day after 09:30,
+    a few stocks a minute at 1 request a second."""
+    if fetch is None or now.time() < dt.time(9, 31):
+        return
+    today = now.date()
+    done = 0
+    for n in names:
+        if done >= OR_PER_RUN:
+            break
+        if (_or.get(n) or (None,))[0] == today:
+            continue
+        done += 1
+        try:
+            resp = fetch(f"NSE:{n}-EQ", today)
+            hi = lo = None
+            for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
+                t = dt.datetime.fromtimestamp(int(c[0]), tz=IST).time()
+                if dt.time(9, 15) <= t < dt.time(9, 30):
+                    hi = float(c[2]) if hi is None else max(hi, float(c[2]))
+                    lo = float(c[3]) if lo is None else min(lo, float(c[3]))
+            if hi is not None and lo is not None:
+                _or[n] = (today, hi, lo)
+        except Exception:  # retried next minute
+            logging.getLogger("galadriel.swing").warning("opening range %s failed", n, exc_info=True)
+        time.sleep(1.0)
+
+
+def shortlist_all(
+    conn: Any, state: Path, names: Sequence[str], now: dt.datetime | None = None,
+    fetch: Callable[[str, dt.date], Any] | None = None,
+) -> dict[str, Any]:  # fmt: skip
     """Every stock's day-trade shortlist reading (engine/opt/shortlist.py) from the live quotes, the levels just
     refreshed, the CE / PE marks and its daily history (read once a day); saved to state/swing/shortlist.json."""
     from engine.opt.shortlist import pick  # noqa: PLC0415
@@ -744,6 +779,10 @@ def shortlist_all(conn: Any, state: Path, names: Sequence[str], now: dt.datetime
     if time.time() - float(q.get("ts") or 0) > QUOTE_MAX_AGE_SEC:
         return {}
     bias = read_bias(state)
+    _opening_ranges(names, fetch, now)
+    eqs = {n: ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {} for n in names}
+    chgs = sorted(float(e["chp"]) for e in eqs.values() if e.get("chp") is not None)
+    market = chgs[len(chgs) // 2] if chgs else None
     out: dict[str, Any] = {}
     for n in names:
         eq = ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {}
@@ -764,8 +803,11 @@ def shortlist_all(conn: Any, state: Path, names: Sequence[str], now: dt.datetime
             st = (today, atr, sum(float(r[2] or 0) for r in d) / len(d), g[0] if g else None)
             _day_stats[n] = st
         hit = _levels_cache.get(n)
+        orr = _or.get(n)
+        orr = orr if orr and orr[0] == today else None
         p = pick(eq, atr=st[1], avg_vol=st[2], grade=st[3], bias=(bias.get(n) or {}).get("strong"),
-                 levels=(hit[1].get("levels") or []) if hit else [], now=now)  # fmt: skip
+                 levels=(hit[1].get("levels") or []) if hit else [], now=now, market_chg=market,
+                 or_hi=orr[1] if orr else None, or_lo=orr[2] if orr else None)  # fmt: skip
         if p is not None:
             out[n] = p
     try:
@@ -785,7 +827,10 @@ def read_shortlist(state: Path) -> dict[str, Any]:
         return {}
 
 
-def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], stop: Any, every: float = 60.0) -> None:
+def refresh_loop(
+    connect: Callable[[], Any], state: Path, names: Sequence[str], stop: Any, *, every: float = 60.0,
+    fetch_factory: Callable[[dt.datetime], Any] | None = None,
+) -> None:  # fmt: skip
     """Keep every watchlist stock's levels current during the session (09:10–15:50 IST, weekdays) so the options
     map's hold / replace history builds whether or not the stock is on screen (gateway background thread)."""
     while not stop.is_set():
@@ -800,7 +845,7 @@ def refresh_loop(connect: Callable[[], Any], state: Path, names: Sequence[str], 
                         except Exception:  # one stock's failure never stops the others
                             logging.getLogger("galadriel.swing").warning("swing levels %s failed", n, exc_info=True)
                     try:  # the watchlist's ✓ (owner 2026-12-30), on the levels just refreshed
-                        shortlist_all(conn, state, names)
+                        shortlist_all(conn, state, names, fetch=fetch_factory(now) if fetch_factory else None)
                     except Exception:
                         logging.getLogger("galadriel.swing").warning("swing shortlist failed", exc_info=True)
             except Exception:  # the database is briefly unreachable: try again next minute
