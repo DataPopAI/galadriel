@@ -433,6 +433,12 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
         "day_delta": {r[0].isoformat(): {"volume": float(r[1] or 0), "delta": float(r[2] or 0)} for r in dd},
     }
     out = swing_levels(ctx)
+    exps = opt.get("expiries") or []
+    try:  # each level's GEX from the nearest expiry (owner 2027-01-01)
+        level_gex(out.get("levels") or [], exps[0].get("gex") if exps else None)
+        out["gex_expiry"] = str(exps[0].get("expiry"))[:10] if exps else None
+    except Exception as exc:  # the levels show without it
+        logging.getLogger("galadriel.swing").warning("level gex %s: %r", name, exc)
     # which order-book evidence the confirmation had: TBT (50-level depth) or L1 (Tier B: data socket only)
     out["data_tier"] = "TBT" if any((r[1] or {}).get("data_tier") != "L1" for r in obs if r[1]) else "L1"
     out["computed_at"] = now.isoformat(timespec="seconds")  # when these levels were computed (the table shows it)
@@ -689,7 +695,29 @@ def chain_gex(
         "flip": None if r.flip.get(conv) is None else round(float(r.flip[conv]), 2),  # type: ignore[arg-type]
         "call_wall": r.call_wall, "put_wall": r.put_wall, "convention": conv, "flags": list(r.flags),
         "top": [{"strike": k, "gex_cr": round(v / 1e7, 2)} for k, v in top],
+        "step": step, "per": [[k, round(v / 1e7, 3)] for k, v in sorted(per.items())],
     }  # fmt: skip
+
+
+def level_gex(zones: Sequence[dict[str, Any]], gex: Mapping[str, Any] | None) -> None:
+    """Each level's gamma exposure (owner 2027-01-01): the nearest expiry's GEX of the strikes inside the level's
+    zone (± half a strike step; the nearest strike within one step when none falls inside), ₹ crore per 1 % move,
+    set as ``gex_cr`` (None without a chain). Positive: dealers' hedging tends to damp moves at the level (price
+    tends to stall or pin there); negative: it tends to amplify them (price tends to move fast through it)."""
+    per = [(float(k), float(v)) for k, v in (gex or {}).get("per") or []]
+    step = float((gex or {}).get("step") or 0)
+    for z in zones:
+        z["gex_cr"] = None
+        if not per or step <= 0:
+            continue
+        lo = float(z.get("low") or z["price"]) - step / 2
+        hi = float(z.get("high") or z["price"]) + step / 2
+        inside = [v for k, v in per if lo <= k <= hi]
+        if not inside:
+            near = min(per, key=lambda kv: abs(kv[0] - float(z["price"])))
+            inside = [near[1]] if abs(near[0] - float(z["price"])) <= step else []
+        if inside:
+            z["gex_cr"] = round(sum(inside), 2)
 
 
 def orderbook(conn: Any, name: str) -> dict[str, Any]:

@@ -252,6 +252,26 @@ function withLive(
   return bars;
 }
 
+/** GEX at a level (owner 2027-01-01): positive → red ▼ (moves damped, volatility down), negative → green ▲
+ *  (moves amplified, volatility up). The arrow shows the speed of moves, not their direction. */
+const GEX_HELP =
+  "GEX (gamma exposure): how much option dealers must buy or sell to stay hedged as price moves, from the nearest expiry's open interest at this level (₹ crore per 1 % move). Positive (red ▼): hedging works against the move, so price tends to stall or pin here (volatility down). Negative (green ▲): hedging adds to the move, so price tends to move fast through here (volatility up). The arrow is about speed, not direction; it assumes dealers are long calls and short puts.";
+
+function gexArrow(v: number | null | undefined): string {
+  return v === null || v === undefined || v === 0 ? "" : v > 0 ? "▼" : "▲";
+}
+
+function gexClass(v: number | null | undefined): string {
+  return v !== null && v !== undefined && v < 0 ? "neg" : "pos";
+}
+
+function gexText(v: number | null | undefined): string {
+  if (v === null || v === undefined) return "";
+  return v > 0
+    ? `\nGEX +${v.toFixed(1)} Cr per 1% — positive: moves tend to be damped here (stall / pin)`
+    : `\nGEX ${v.toFixed(1)} Cr per 1% — negative: moves tend to speed up through here`;
+}
+
 export function SwingChart({ name }: { name: string }): React.JSX.Element {
   // owner 2026-12-28: the timeframe stays as chosen whichever ticker is picked (the chart remounts per ticker)
   const [tf, setTfState] = useState<SwingTf>(readTf);
@@ -1143,10 +1163,15 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                             y2={y(z.price)}
                           />
                           <text x={6} y={res ? y(z.high) - 3 : y(z.low) + 11}>
+                            {gexArrow(z.gex_cr) ? (
+                              <tspan className={`sc-gex ${gexClass(z.gex_cr)}`}>
+                                {gexArrow(z.gex_cr)}{" "}
+                              </tspan>
+                            ) : null}
                             {z.label} {fmt(z.price)} · {z.strength ?? ""} ·{" "}
                             {z.sources.slice(0, 3).join(" + ")}
                           </text>
-                          <title>{`${z.label} ${fmt(z.price)} (${fmt(z.low)}–${fmt(z.high)}), score ${z.score.toFixed(2)}\n${z.sources.join("\n")}`}</title>
+                          <title>{`${z.label} ${fmt(z.price)} (${fmt(z.low)}–${fmt(z.high)}), score ${z.score.toFixed(2)}\n${z.sources.join("\n")}${gexText(z.gex_cr)}`}</title>
                         </g>
                       );
                     })
@@ -1489,6 +1514,19 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                 · recomputed every minute in the session · distance from the
                 live price {fmt(liveLtp)}
               </div>
+              <div className="sc-levels-cap sc-gex-help">
+                <b>GEX (gamma exposure)</b>: how much option dealers must buy or
+                sell to stay hedged as price moves, from the nearest
+                expiry&apos;s open interest at the level, in ₹ crore per 1 %
+                move. <span className="sc-gex pos">▼ positive</span>: their
+                hedging works against the move, so price tends to slow down,
+                stall or pin at the level (volatility down).{" "}
+                <span className="sc-gex neg">▲ negative</span>: their hedging
+                adds to the move, so price tends to move fast through the level
+                (volatility up). The arrow is about the speed of moves, not
+                their direction; it assumes dealers are long calls and short
+                puts, a common model the data cannot confirm.
+              </div>
               <table>
                 <thead>
                   <tr>
@@ -1497,6 +1535,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                     <th>zone</th>
                     <th>distance</th>
                     <th>strength</th>
+                    <th title={GEX_HELP}>GEX ⓘ</th>
                     <th>order flow</th>
                     <th>last touch</th>
                     <th>built from</th>
@@ -1531,6 +1570,16 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                         </td>
                         <td>
                           {z.strength ?? "—"} · {z.score.toFixed(2)}
+                        </td>
+                        <td title={`${GEX_HELP}${gexText(z.gex_cr)}`}>
+                          {z.gex_cr === null || z.gex_cr === undefined ? (
+                            "—"
+                          ) : (
+                            <span className={`sc-gex ${gexClass(z.gex_cr)}`}>
+                              {gexArrow(z.gex_cr)} {z.gex_cr > 0 ? "+" : ""}
+                              {z.gex_cr.toFixed(1)} Cr
+                            </span>
+                          )}
                         </td>
                         <td title={z.confirmation?.events.join(", ") ?? ""}>
                           {z.confirmation?.state ?? "—"}

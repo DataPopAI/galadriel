@@ -98,6 +98,8 @@ export interface SwingLevel {
   readonly label: string;
   readonly sources: readonly string[];
   readonly strength?: string;
+  /** the nearest expiry's gamma exposure at this level, ₹ crore per 1 % move (owner 2027-01-01) */
+  readonly gex_cr?: number | null;
   readonly dist?: number;
   readonly dist_atr?: number;
   readonly confirmation?: {

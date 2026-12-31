@@ -3825,8 +3825,24 @@ text.sc-trap.prov {
   font-size: 0.85em;
 }
 .so-gex.pos {
-  color: var(--good, #2e9e5b);
+  color: #d9534f; /* positive GEX: red ▼ (owner 2027-01-01) */
 }
 .so-gex.neg {
-  color: var(--bad, #d9534f);
+  color: #2e9e5b; /* negative GEX: green ▲ */
+}
+
+/* GEX arrows on levels (owner 2027-01-01): positive red ▼ (moves damped), negative green ▲ (moves amplified) */
+.sc-gex.pos {
+  color: #d9534f;
+  fill: #d9534f;
+  font-weight: 700;
+}
+.sc-gex.neg {
+  color: #2e9e5b;
+  fill: #2e9e5b;
+  font-weight: 700;
+}
+.sc-gex-help {
+  font-size: 0.82em;
+  line-height: 1.4;
 }

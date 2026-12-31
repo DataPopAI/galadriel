@@ -330,9 +330,9 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
         {gex ? (
           <span
             className={`so-gex ${gex.regime === "NEGATIVE" ? "neg" : "pos"}`}
-            title={`Gamma exposure of the ${gexExp} expiry: ₹ crore of delta per 1 % move, calls + and puts − (dealers long calls, short puts — a modelling convention, not an observed position). Positive: hedging tends to damp moves (range); negative: hedging tends to amplify them (trend). Flip: where net GEX changes sign. Most GEX: ${gex.top.map((t) => `${String(t.strike)} ${t.gex_cr.toFixed(1)}`).join(", ")}`}
+            title={`Gamma exposure of the ${gexExp} expiry: ₹ crore of delta per 1 % move, calls + and puts − (dealers long calls, short puts — a modelling convention, not an observed position). Positive (red ▼): dealer hedging works against moves, so price tends to stall or pin (volatility down). Negative (green ▲): their hedging adds to moves, so price tends to move fast (volatility up). The arrow is about speed, not direction. Flip: where net GEX changes sign. Most GEX: ${gex.top.map((t) => `${String(t.strike)} ${t.gex_cr.toFixed(1)}`).join(", ")}`}
           >
-            GEX {gexExp.slice(5)}:{" "}
+            {gex.regime === "NEGATIVE" ? "▲" : "▼"} GEX {gexExp.slice(5)}:{" "}
             {gex.net_cr === null ? "—" : `₹${gex.net_cr.toFixed(1)} Cr/1%`}{" "}
             {gex.regime === "NEGATIVE"
               ? "(negative: moves amplified)"

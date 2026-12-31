@@ -78,3 +78,17 @@ def test_chain_gex_signs_walls_and_flip() -> None:
         want += gm.gamma * (k["ce_oi"] - k["pe_oi"]) * spot * spot * 0.01
     assert abs(g["net"] - want) / abs(want) < 1e-6
     assert chain_gex([], spot, exp, at) is None
+
+
+def test_level_gex_sums_the_strikes_in_the_zone() -> None:
+    from engine.plumbing.swing_view import level_gex
+
+    gex = {"step": 50.0, "per": [[25900.0, -3.0], [25950.0, -1.0], [26000.0, 4.0], [26100.0, 2.5]]}
+    zones = [{"price": 25950.0, "low": 25920.0, "high": 25960.0}, {"price": 26090.0, "low": 26080.0, "high": 26095.0},
+             {"price": 27000.0, "low": 26990.0, "high": 27010.0}]  # fmt: skip
+    level_gex(zones, gex)
+    assert zones[0]["gex_cr"] == -4.0  # 25900 and 25950 (zone ± half a step): negative, moves amplified
+    assert zones[1]["gex_cr"] == 2.5
+    assert zones[2]["gex_cr"] is None  # no strike within a step
+    level_gex(zones, None)
+    assert zones[0]["gex_cr"] is None
