@@ -15,8 +15,9 @@ keeps a 1-minute research mode) — (stage 2, TRIGGER):
   opening range (09:15–09:29), per-minute delta and CVD from the future's classified prints;
 * buyer / seller traps on 1-minute and 5-minute bars from the future's footprint (engine/ob/traps.py — the detector
   behind the chart's 15-minute T, used here internally only);
-* the regime: CHOP (≥ CHOP_CROSSES crosses), TREND_UP / TREND_DOWN (|slope| ≥ SLOPE_TREND, ≤ 2 crosses, outside the
-  opening range, price on the slope's side of VWAP) or RANGE.
+* the regime: CHOP (≥ CHOP_CROSSES crosses in CROSS_WIN_MIN), TREND_UP / TREND_DOWN (≤ TREND_MAX_CROSSES crosses,
+  outside the opening range, and either the VWAP sloping that way ≥ SLOPE_TREND or price held on that side of VWAP
+  ≥ HELD_SIGMA σ away for HELD_MIN) or RANGE.
 
 Playbooks (priority D > B > A > C; entries 09:30–15:00, one open signal a stock, COOLDOWN_MIN after an exit):
 
@@ -24,8 +25,9 @@ Playbooks (priority D > B > A > C; entries 09:30–15:00, one open signal a stoc
   close back on the far side of VWAP → BUY (SELL); stop beyond the trap bar's extreme.
 * **B reclaim** — three closes on one side of VWAP, then a close across it beyond the deadband with delta and the
   5-minute CVD in the same direction; not in CHOP; not against the CE / PE premium bias.
-* **A trend pullback** — TREND in the direction, price has been ≥ 1σ from VWAP today, the bar dips into VWAP…+1σ
-  (holding above −0.25σ) and closes up with positive delta, the pullback's |delta| smaller than the impulse's.
+* **A trend pullback** — TREND in the direction, price has been ≥ 1σ from VWAP today, the candle reaches back to
+  within PULLBACK_BAND σ of VWAP (VWAP or the 1σ band) without closing beyond VWAP, and closes in the trend's
+  direction with delta, the pullback's |delta| smaller than the impulse's.
 * **C band fade** — RANGE with positive GEX, price beyond −2σ (+2σ) in the last 3 bars, a close back inside with
   delta, and a seller (buyer) trap or a CVD divergence; target VWAP. Graded separately.
 
@@ -70,6 +72,9 @@ CROSS_WIN_MIN = 75  # VWAP crosses counted over this rolling window (not since t
 TF_MIN = 15  # the signal's candle (owner 2027-01-01 01:38: generated and shown on the 15-minute chart)
 CHOP_CROSSES = 3  # crosses in CROSS_WIN_MIN (15-minute closes; 1-minute bars use 5)
 TREND_MAX_CROSSES = 1  # (1-minute bars use 2)
+HELD_MIN = 45  # minutes on one side of VWAP for a held trend
+HELD_SIGMA = 1.0  # …at least this many σ from VWAP
+PULLBACK_BAND = 1.25  # a trend pullback reaches back to within this many σ of VWAP (the 1σ band, with a margin)
 TRAP_NEAR_ATR = 0.25
 TRAP_FRESH_MIN = 30
 STOP_PAD_ATR = 0.02
@@ -219,11 +224,22 @@ class VwapSignal:
             return "CHOP"
         orr = self._or
         outside = orr is not None and (b["c"] > orr[0] or b["c"] < orr[1])
-        if abs(b["slope"]) >= SLOPE_TREND and self._crosses <= (TREND_MAX_CROSSES if self.tf >= 5 else 2) and outside:
-            if b["slope"] > 0 and b["c"] > b["vwap"]:
-                return "TREND_UP"
-            if b["slope"] < 0 and b["c"] < b["vwap"]:
-                return "TREND_DOWN"
+        if self._crosses > (TREND_MAX_CROSSES if self.tf >= 5 else 2) or not outside:
+            return "RANGE"
+        # a trend: the VWAP sloping that way, or price held on one side of VWAP at least HELD_SIGMA away for
+        # HELD_MIN (the session VWAP flattens as the day goes on, so slope alone loses a trend by midday — owner
+        # 2027-01-01: HDFCBANK 30 Dec, below VWAP from 09:45 to the close with no cross, read as RANGE)
+        held = self.bars[-self._k(HELD_MIN, 2) :]
+        for side, name in ((1, "TREND_UP"), (-1, "TREND_DOWN")):
+            if (b["c"] - b["vwap"]) * side <= 0:
+                continue
+            sloped = b["slope"] * side >= SLOPE_TREND
+            away = (
+                all((x["c"] - x["vwap"]) * side > 0 for x in held)
+                and (b["c"] - b["vwap"]) * side >= HELD_SIGMA * b["sigma"]
+            )
+            if sloped or away:
+                return name
         return "RANGE"
 
     def _update_traps(self, t: dt.datetime) -> list[_Trap]:
@@ -352,10 +368,12 @@ class VwapSignal:
                 continue
             ext = max(x["h"] for x in self.bars) if side > 0 else min(x["l"] for x in self.bars)
             impulse = (ext - vw) * side >= sg
+            # the pullback reaches back to VWAP or the 1σ band (institutions add at VWAP, or at the first band in a
+            # strong trend) without closing beyond VWAP
             dip = (
-                b["l"] <= vw + sg and b["l"] >= vw - 0.25 * sg
+                b["l"] <= vw + PULLBACK_BAND * sg and c >= vw - 0.25 * sg
                 if side > 0
-                else b["h"] >= vw - sg and b["h"] <= vw + 0.25 * sg
+                else b["h"] >= vw - PULLBACK_BAND * sg and c <= vw + 0.25 * sg
             )
             turn = (c > b["o"] and b["delta"] > 0) if side > 0 else (c < b["o"] and b["delta"] < 0)
             k = max(range(n), key=lambda i: self.bars[i]["h"] * side if side > 0 else -self.bars[i]["l"])

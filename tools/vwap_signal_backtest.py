@@ -72,11 +72,13 @@ def chain_ctx(snaps: list[Any], day: dt.date) -> list[tuple[dt.datetime, dict[st
     from engine.plumbing.swing_view import chain_gex  # noqa: PLC0415
 
     by_ts: dict[dt.datetime, list[dict[str, Any]]] = {}
-    for ts, exp, spot, strikes in snaps:
-        by_ts.setdefault(ts, []).append({"expiry": exp, "spot": float(spot) if spot is not None else None,
+    for ts, exp, spot, strikes in snaps:  # one poll round per 5-minute window (the expiries come ~0.2 s apart)
+        win = ts.replace(minute=ts.minute - ts.minute % 5, second=0, microsecond=0)
+        by_ts.setdefault(win, []).append({"expiry": exp, "spot": float(spot) if spot is not None else None,
                                          "strikes": list(strikes or [])})  # fmt: skip
     out = []
     for ts in sorted(by_ts):
+        ts_avail = ts + dt.timedelta(minutes=5)  # a window's snapshot counts once the window has passed
         group = sorted((s for s in by_ts[ts] if s["expiry"] and s["expiry"] >= day), key=lambda s: s["expiry"])
         if not group:
             continue
@@ -84,7 +86,7 @@ def chain_ctx(snaps: list[Any], day: dt.date) -> list[tuple[dt.datetime, dict[st
         fill_greeks(near["strikes"], near["spot"], near["expiry"], ts)
         g = chain_gex(near["strikes"], near["spot"], near["expiry"], ts)
         b = premium_bias(group, day)
-        out.append((ts, g, (b or {}).get("strong")))
+        out.append((ts_avail, g, (b or {}).get("strong")))
     return out
 
 
