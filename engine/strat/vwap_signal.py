@@ -28,7 +28,8 @@ Playbooks (priority D > B > A > C; entries 09:30–15:00, one open signal a stoc
 * **C band fade** — RANGE with positive GEX, price beyond −2σ (+2σ) in the last 3 bars, a close back inside with
   delta, and a seller (buyer) trap or a CVD divergence; target VWAP. Graded separately.
 
-A fresh opposite trap within TRAP_NEAR_ATR ahead of price vetoes an entry. The confirmation score (−1…1) weighs
+No entry in CHOP (any playbook). A fresh opposite trap within TRAP_NEAR_ATR ahead of price vetoes an entry. The
+confirmation score (−1…1) weighs
 order flow 0.25, traps 0.15, location 0.15, options bias 0.15, GEX 0.15, regime 0.15 — priors, to be graded on live
 data (owner rule 2026-12-18), not tuned. A signal needs score ≥ MIN_SCORE.
 
@@ -295,8 +296,8 @@ class VwapSignal:
 
     def _entry(self, b: dict[str, Any], ctx: Ctx, atr: float, new: Sequence[_Trap]) -> dict[str, Any] | None:
         n = len(self.bars)
-        if n < 6 or b["delta"] is None:
-            return None
+        if n < 6 or b["delta"] is None or b["regime"] in ("CHOP", "OPENING"):
+            return None  # CHOP is no-trade for every playbook (design §3.1)
         c, vw, sg, dead = b["c"], b["vwap"], b["sigma"], DEADBAND_ATR * atr
         prev = self.bars[-4:-1]
         cvd5 = b["cvd"] - self.bars[-6]["cvd"]
