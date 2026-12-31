@@ -708,16 +708,6 @@ def _swing_refresher() -> None:
 
     threading.Thread(target=sr_loop, args=(state_dir(), names, _swing_stop), name="swing-sr-letters",
                      daemon=True).start()  # fmt: skip
-    from engine.plumbing import swing_view as _sv  # noqa: PLC0415
-    from engine.plumbing.swing_signals import signal_loop  # noqa: PLC0415
-
-    def levels_of(n: str) -> Any:  # the minute refresh's levels (with their GEX), never recomputed here
-        hit = _sv._levels_cache.get(n)
-        return hit[1] if hit else None
-
-    tier_a = [n for n in names if _swing_tier(n) == "A"]  # the VWAP signal: the TBT list (owner 2027-01-01)
-    threading.Thread(target=signal_loop, args=(state_dir(), tier_a, _swing_stop, levels_of), name="swing-signals",
-                     daemon=True).start()  # fmt: skip
 
 
 def _swing_names() -> list[str]:
@@ -800,27 +790,6 @@ def api_swing_chart(request: Request, u: str = Query(...), tf: str = Query(defau
     now = dt.datetime.now(IST)
     with psycopg.connect(_dsn(), autocommit=True) as conn:
         return _jr(chart_with_levels(conn, state_dir(), name, tf, fetch=_swing_fetch(now), now=now))
-
-
-@app.get("/api/swing/signals")
-def api_swing_signals(request: Request, u: str = Query(...), day: str | None = Query(default=None)) -> Response:
-    """One TBT stock's VWAP Confluence events for a session (today by default; engine/plumbing/swing_signals.py),
-    from the background thread's saved file — nothing is computed per request."""
-    if not _authed(request):
-        return _unauth()
-    from engine.plumbing.paths import state_dir  # noqa: PLC0415
-    from engine.plumbing.swing_signals import read_signals  # noqa: PLC0415
-
-    name = _swing_name(u)
-    if name is None:
-        return JSONResponse({"error": "unknown stock"}, status_code=400)
-    try:
-        d = dt.date.fromisoformat(day) if day else dt.datetime.now(IST).date()
-    except ValueError:
-        return JSONResponse({"error": "bad day"}, status_code=400)
-    got = read_signals(state_dir(), d).get(name) or {}
-    return _jr({"underlying": name, "day": d.isoformat(), "tier": _swing_tier(name), "events": got.get("events") or [],
-                "state": got.get("state"), "early": got.get("early")})  # fmt: skip
 
 
 @app.get("/api/swing/quote")

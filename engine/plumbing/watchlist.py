@@ -74,8 +74,6 @@ def master_name(name: str) -> str:
 
 
 QUOTE_WRITE_SEC = 1.0
-BARS_WRITE_SEC = 3.0
-IST_TZ = dt.timezone(dt.timedelta(hours=5, minutes=30))
 QUOTE_FIELDS = (("ltp", "ltp"), ("open", "open_price"), ("high", "high_price"), ("low", "low_price"),
                 ("prev_close", "prev_close_price"), ("ch", "ch"), ("chp", "chp"), ("vol", "vol_traded_today"),
                 ("ltt", "last_traded_time"), ("atp", "avg_trade_price"))  # fmt: skip  # atp: the day's VWAP
@@ -86,22 +84,10 @@ class QuoteBoard:
     each stock's cash line and future, written to ``path`` (state/swing/quotes.json) at most every
     QUOTE_WRITE_SEC, atomically, with the lot size the option picks need."""
 
-    def __init__(self, items: Sequence[WatchItem], path: Path, bar_names: Sequence[str] = ()) -> None:
-        """``bar_names``: the stocks whose chart line (the cash line; an index entry's future) is also kept as live
-        1-minute bars (state/swing/bars_live.json) for the VWAP signal (owner 2027-01-01)."""
+    def __init__(self, items: Sequence[WatchItem], path: Path) -> None:
         self.path = path
         self.by_ticker: dict[str, tuple[str, str]] = {}
         self.data: dict[str, dict[str, Any]] = {}
-        self.bar_sym: dict[str, str] = {}
-        for i in items:
-            if i.name in set(bar_names):
-                sym = i.fut if is_index(i.name) else i.eq
-                if sym:
-                    self.bar_sym[sym] = i.name
-        self.bars: dict[str, dict[int, list[float]]] = {}  # name → minute epoch → [o, h, l, c, v, atp]
-        self._cum: dict[str, float] = {}  # name → the day's cumulative volume at the last tick
-        self._bars_day: str | None = None
-        self._bars_last = 0.0
         for i in items:
             self.data[i.name] = {"lot": i.lot, "tick": i.tick}
             if is_index(i.name):
@@ -125,50 +111,10 @@ class QuoteBoard:
                 q[out] = msg[key]
         now = time.time() if now is None else now
         q["ts"] = now
-        bname = self.bar_sym.get(str(msg.get("symbol")))
-        if bname is not None:
-            self._bar(bname, msg, now)
         if is_index(name):
             self._index_from_future(self.data[name])
         if now - self._last >= QUOTE_WRITE_SEC:
             self.write(now)
-
-    def _bar(self, name: str, msg: Mapping[str, Any], now: float) -> None:
-        """The chart line's live minute: OHLC from each tick, volume from the day's cumulative volume, the exchange's
-        average traded price (the session VWAP) at the minute's last tick."""
-        ltt = msg.get("last_traded_time")
-        ts = float(ltt) if isinstance(ltt, int | float) and abs(float(ltt) - now) < 3600 else now
-        day = dt.datetime.fromtimestamp(ts, IST_TZ).date().isoformat()
-        if day != self._bars_day:
-            self._bars_day, self.bars, self._cum = day, {}, {}
-        m = int(ts) // 60 * 60
-        px = float(msg["ltp"])
-        cum = msg.get("vol_traded_today")
-        dv = 0.0
-        if isinstance(cum, int | float):
-            prev = self._cum.get(name)
-            dv = max(0.0, float(cum) - prev) if prev is not None else 0.0
-            self._cum[name] = float(cum)
-        b = self.bars.setdefault(name, {}).get(m)
-        atp = msg.get("avg_trade_price")
-        if b is None:
-            self.bars[name][m] = [px, px, px, px, dv, float(atp) if atp else 0.0]
-        else:
-            b[1], b[2], b[3] = max(b[1], px), min(b[2], px), px
-            b[4] += dv
-            if atp:
-                b[5] = float(atp)
-        if now - self._bars_last >= BARS_WRITE_SEC:
-            self._bars_last = now
-            try:
-                stocks = {n: [[k, *v] for k, v in sorted(d.items())] for n, d in self.bars.items()}
-                body = {"day": self._bars_day, "ts": now, "stocks": stocks}
-                p = self.path.parent / "bars_live.json"
-                tmp = p.with_suffix(".tmp")
-                tmp.write_text(json.dumps(body, separators=(",", ":")))
-                os.replace(tmp, p)
-            except OSError as exc:
-                log.warning("live bars not written: %s", exc)
 
     @staticmethod
     def _index_from_future(d: dict[str, Any]) -> None:
