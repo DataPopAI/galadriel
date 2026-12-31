@@ -24,8 +24,9 @@ Playbooks (priority D > E > B > A > C; entries 09:30–15:00, one open signal a 
 * **D trap reversal** — a newly confirmed seller (buyer) trap whose low (high) is within TRAP_NEAR_ATR of VWAP and a
   close back on the far side of VWAP → BUY (SELL); stop beyond the trap bar's extreme.
 * **E opening-range breakout through VWAP** (owner 2027-01-01 01:52: HDFCBANK 30 Dec should have signalled at the
-  10:00 candle) — the close outside the opening range and BREAK_MIN_CLOSES…BREAK_MAX_CLOSES consecutive closes
-  beyond VWAP, with this candle's delta and the last two candles' delta in the direction; stop beyond the extreme of
+  10:00 candle) — the close outside the opening range (or ≥ BREAK_SIGMA from VWAP) and
+  BREAK_MIN_CLOSES…BREAK_MAX_CLOSES consecutive closes beyond VWAP, with this candle's delta in the direction and the
+  last two candles' delta ≥ BREAK_DELTA_SHARE of their volume; stop beyond the extreme of
   those two candles. Catches the start of a trend, which A (needs a trend) and B (needs closes on the other side
   first) cannot.
 * **B reclaim** — three closes on one side of VWAP, then a close across it beyond the deadband with delta and the
@@ -82,6 +83,8 @@ HELD_SIGMA = 1.0  # …at least this many σ from VWAP
 PULLBACK_BAND = 1.25  # a trend pullback reaches back to within this many σ of VWAP (the 1σ band, with a margin)
 BREAK_MIN_CLOSES = 2  # E: closes beyond VWAP (and outside the opening range) that make a breakout…
 BREAK_MAX_CLOSES = 3  # …and the last close still counted as the start of the move, not a late chase
+BREAK_SIGMA = 1.0  # E: or this many σ beyond VWAP when the opening range has not broken
+BREAK_DELTA_SHARE = 0.15  # E: the two candles' delta at least this share of their classified volume (aggression)
 TRAP_NEAR_ATR = 0.25
 TRAP_FRESH_MIN = 30
 STOP_PAD_ATR = 0.02
@@ -355,7 +358,10 @@ class VwapSignal:
         for side in (1, -1):  # E: the opening range breaks through VWAP with order flow — the start of a trend
             if orr is None:
                 break
-            beyond_or = c > orr[0] if side > 0 else c < orr[1]
+            # outside the opening range, or ≥ BREAK_SIGMA from VWAP (an opening flush can set the range's low / high
+            # beyond where the trend starts — HDFCBANK 30 Dec: range low 849.10 from the 09:15 flush, the 10:00 close
+            # 849.30 at −2.1σ under a falling VWAP with 30 % of its volume sold aggressively)
+            beyond_or = (c > orr[0] if side > 0 else c < orr[1]) or (c - vw) * side >= BREAK_SIGMA * sg
             run = 0  # consecutive closes on this side of VWAP, this candle included
             for x in reversed(self.bars):
                 if (x["c"] - x["vwap"]) * side > dead:
@@ -364,7 +370,15 @@ class VwapSignal:
                     break
             pair = self.bars[-2:]
             d2 = sum(x["delta"] or 0 for x in pair)
-            if beyond_or and BREAK_MIN_CLOSES <= run <= BREAK_MAX_CLOSES and b["delta"] * side > 0 and d2 * side > 0:
+            fv2 = sum(x["fv"] or 0 for x in pair)
+            aggressive = fv2 > 0 and d2 * side / fv2 >= BREAK_DELTA_SHARE
+            if (
+                beyond_or
+                and aggressive
+                and BREAK_MIN_CLOSES <= run <= BREAK_MAX_CLOSES
+                and b["delta"] * side > 0
+                and d2 * side > 0
+            ):
                 ext = max(x["h"] for x in pair) if side < 0 else min(x["l"] for x in pair)
                 stop = ext - side * STOP_PAD_ATR * atr
                 txt = (f"{'above' if side > 0 else 'below'} the opening range "
