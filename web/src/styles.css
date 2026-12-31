@@ -3846,3 +3846,59 @@ text.sc-trap.prov {
   font-size: 0.82em;
   line-height: 1.4;
 }
+
+/* VWAP Confluence signal markers (owner 2027-01-01): BUY = buy a CE (green ▲), SELL = buy a PE (red ▼) */
+.sc-sig polygon {
+  stroke: none;
+}
+.sc-sig.buy polygon,
+.sc-sig.buy text {
+  fill: #2e9e5b;
+}
+.sc-sig.sell polygon,
+.sc-sig.sell text {
+  fill: #d9534f;
+}
+.sc-sig text {
+  font-size: 10px;
+  font-weight: 700;
+}
+.sc-sig-ev {
+  font-size: 10px;
+  font-weight: 700;
+  fill: var(--muted, #8a8f98);
+}
+.sc-sig-ev.confirm {
+  fill: #2e9e5b;
+}
+.sc-sig-ev.warn {
+  fill: #e0a400;
+}
+.sc-sig-ev.exit {
+  fill: #5b8def;
+}
+.sc-sig-lines line {
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+.sc-sig-lines line.stop {
+  stroke: #d9534f;
+}
+.sc-sig-lines line.target {
+  stroke: #2e9e5b;
+}
+.sc-sig-lines text {
+  font-size: 10px;
+  fill: var(--muted, #8a8f98);
+}
+.sc-sig-early {
+  font-size: 10px;
+  font-style: italic;
+  opacity: 0.75;
+}
+.sc-sig-early.buy {
+  fill: #2e9e5b;
+}
+.sc-sig-early.sell {
+  fill: #d9534f;
+}

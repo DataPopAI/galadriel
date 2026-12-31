@@ -7,6 +7,7 @@ import {
   type SwingChartBody,
   type SwingLevel,
   type SwingQuoteBody,
+  type SwingSignalsBody,
   type SwingTf,
 } from "./useSwing";
 
@@ -216,7 +217,7 @@ function withLive(
   q: SwingQuoteBody | null,
   tf: SwingTf,
 ): readonly SwingBar[] {
-  const lq = q?.EQ;
+  const lq = q?.chart ?? q?.EQ;
   const last = bars.at(-1);
   if (!lq || !last || !(lq.ltp > 0)) return bars;
   const at = (lq.ltt ?? lq.ts) * 1000;
@@ -272,6 +273,152 @@ function gexText(v: number | null | undefined): string {
     : `\nGEX ${v.toFixed(1)} Cr per 1% — negative: moves tend to speed up through here`;
 }
 
+const SIG_KEY = "galadriel.swing.signal";
+
+function readSig(): boolean {
+  try {
+    return window.localStorage.getItem(SIG_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function rememberSig(on: boolean): void {
+  try {
+    window.localStorage.setItem(SIG_KEY, on ? "on" : "off");
+  } catch {
+    // private window: the choice lasts for the page only
+  }
+}
+
+/** The bar holding a minute: the last bar starting at or before it. */
+function barOf(times: readonly number[], t: string): number {
+  const ms = Date.parse(t);
+  let lo = 0;
+  let hi = times.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((times[mid] ?? 0) <= ms) {
+      ans = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return ans;
+}
+
+const SIG_WORD: Record<string, string> = {
+  A: "pullback",
+  B: "VWAP reclaim",
+  C: "band fade",
+  D: "trap reversal",
+};
+
+/** VWAP Confluence markers (owner 2027-01-01): ▲ BUY CE below the candle, ▼ BUY PE above it; ✓ confirmed,
+ *  × cancelled, ! exit warning, ✕ exit; the open signal's stop and target as dashed lines; EARLY? on the forming
+ *  candle (provisional, never stored). */
+function renderSignals(
+  sig: SwingSignalsBody,
+  times: readonly number[],
+  x: (i: number) => number,
+  y: (p: number) => number,
+  bars: readonly SwingBar[],
+  a0: number,
+  a1: number,
+  plotW: number,
+): React.JSX.Element {
+  const out: React.JSX.Element[] = [];
+  sig.events.forEach((e, k) => {
+    const i = barOf(times, e.t);
+    if (i < a0 - 1 || i > a1 + 1 || i < 0) return;
+    const b = bars[i];
+    if (!b) return;
+    const buy = e.side === "BUY";
+    const cx = x(i);
+    const tip = `${e.t.slice(11, 16)} ${e.kind} ${e.side} (buy ${e.option})${e.playbook ? ` · ${SIG_WORD[e.playbook] ?? e.playbook}` : ""} @ ${e.price.toFixed(2)}${e.stop !== null ? ` · stop ${e.stop.toFixed(2)}` : ""}${e.target !== null ? ` · target ${e.target.toFixed(2)}` : ""}${e.grade ? ` · grade ${e.grade}` : ""}${e.exit ? ` · ${e.exit} ${e.pts !== undefined ? `${e.pts >= 0 ? "+" : ""}${e.pts.toFixed(2)} pts` : ""}` : ""}\n${e.reasons.join("\n")}`;
+    const yb = buy ? y(b.l) + 14 : y(b.h) - 14;
+    if (e.kind === "SIGNAL") {
+      const pts = buy
+        ? `${String(cx)},${String(yb - 8)} ${String(cx - 6)},${String(yb + 3)} ${String(cx + 6)},${String(yb + 3)}`
+        : `${String(cx)},${String(yb + 8)} ${String(cx - 6)},${String(yb - 3)} ${String(cx + 6)},${String(yb - 3)}`;
+      out.push(
+        <g key={`s${String(k)}`} className={`sc-sig ${buy ? "buy" : "sell"}`}>
+          <polygon points={pts} />
+          <text x={cx} y={buy ? yb + 15 : yb - 9} textAnchor="middle">
+            {buy ? "BUY CE" : "BUY PE"} · {e.playbook}
+          </text>
+          <title>{tip}</title>
+        </g>,
+      );
+    } else {
+      const mark =
+        e.kind === "CONFIRM"
+          ? `✓${e.grade ?? ""}`
+          : e.kind === "CANCEL"
+            ? "×"
+            : e.kind === "WARN"
+              ? "!"
+              : `✕ ${e.exit ?? ""}`;
+      out.push(
+        <text
+          key={`s${String(k)}`}
+          className={`sc-sig-ev ${e.kind.toLowerCase()}`}
+          x={cx + 8}
+          y={buy ? y(b.l) + 26 : y(b.h) - 22}
+        >
+          {mark}
+          <title>{tip}</title>
+        </text>,
+      );
+    }
+  });
+  const a = sig.state?.active;
+  if (a) {
+    out.push(
+      <g key="sig-active" className="sc-sig-lines">
+        <line
+          className="stop"
+          x1={0}
+          x2={plotW}
+          y1={y(a.stop)}
+          y2={y(a.stop)}
+        />
+        <line
+          className="target"
+          x1={0}
+          x2={plotW}
+          y1={y(a.target)}
+          y2={y(a.target)}
+        />
+        <text x={plotW - 4} y={y(a.stop) - 3} textAnchor="end">
+          stop {a.stop.toFixed(2)}
+        </text>
+        <text x={plotW - 4} y={y(a.target) - 3} textAnchor="end">
+          target {a.target.toFixed(2)}
+        </text>
+      </g>,
+    );
+  }
+  const early = sig.early;
+  const lb = bars.at(-1);
+  if (early && lb) {
+    const i = bars.length - 1;
+    out.push(
+      <text
+        key="sig-early"
+        className={`sc-sig-early ${early.side === "BUY" ? "buy" : "sell"}`}
+        x={x(i)}
+        y={early.side === "BUY" ? y(lb.l) + 30 : y(lb.h) - 26}
+        textAnchor="middle"
+      >
+        EARLY {early.side === "BUY" ? "CE" : "PE"}?
+        <title>{`Provisional, on the candle still forming (not stored): ${early.reasons.join("; ")}`}</title>
+      </text>,
+    );
+  }
+  return <g className="sc-signals">{out}</g>;
+}
+
 export function SwingChart({ name }: { name: string }): React.JSX.Element {
   // owner 2026-12-28: the timeframe stays as chosen whichever ticker is picked (the chart remounts per ticker)
   const [tf, setTfState] = useState<SwingTf>(readTf);
@@ -292,7 +439,24 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
     () => withLive(body?.bars ?? [], quote, tf),
     [body, quote, tf],
   );
-  const liveLtp: number | null = quote?.EQ?.ltp ?? null;
+  const lineQ = quote?.chart ?? quote?.EQ ?? null;
+  const liveLtp: number | null = lineQ?.ltp ?? null;
+  // the VWAP Confluence signal (owner 2027-01-01): computed in the background for the TBT list; this only shows it
+  const [showSig, setShowSigState] = useState<boolean>(readSig);
+  const setShowSig = (f: (v: boolean) => boolean): void => {
+    setShowSigState((v) => {
+      const nv = f(v);
+      rememberSig(nv);
+      return nv;
+    });
+  };
+  const intraday = tf !== "1d" && tf !== "1w";
+  const [sig] = useSwingPoll<SwingSignalsBody>(
+    showSig && intraday
+      ? `/api/swing/signals?u=${encodeURIComponent(name)}`
+      : null,
+    10_000,
+  );
   const levels: readonly SwingLevel[] = useMemo(
     () => body?.levels ?? [],
     [body],
@@ -923,6 +1087,12 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       "expected range of each session from its open and the previous close's ATM IV (intraday charts)",
     ],
     ["Levels table", showTable, setShowTable, "the levels with their evidence"],
+    [
+      "Signal",
+      showSig,
+      setShowSig,
+      "VWAP Confluence BUY / SELL signals (intraday charts, TBT list): BUY = buy a CE, SELL = buy a PE. It keeps running in the background; this only shows or hides it. Display only — never an order.",
+    ],
   ];
 
   return (
@@ -1057,18 +1227,18 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                   ) : null}
                 </span>
               ) : null}
-              {quote?.EQ ? (
+              {lineQ ? (
                 <span
                   className="sc-live"
-                  title={`data socket, ${fmt(quote.EQ.age, 1)} s old`}
+                  title={`data socket, ${fmt(lineQ.age, 1)} s old${body?.contract ? ` · ${body.contract}` : ""}`}
                 >
                   {" "}
-                  ● LIVE {fmt(quote.EQ.ltp)}
-                  {quote.EQ.chp !== undefined ? (
-                    <i className={quote.EQ.chp >= 0 ? "up" : "down"}>
+                  ● LIVE {fmt(lineQ.ltp)}
+                  {lineQ.chp !== undefined ? (
+                    <i className={lineQ.chp >= 0 ? "up" : "down"}>
                       {" "}
-                      {quote.EQ.chp >= 0 ? "+" : ""}
-                      {fmt(quote.EQ.chp)}%
+                      {lineQ.chp >= 0 ? "+" : ""}
+                      {fmt(lineQ.chp)}%
                     </i>
                   ) : null}
                 </span>
@@ -1282,6 +1452,9 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
                         </text>
                       ) : null,
                     )
+                  : null}
+                {showSig && intraday && sig
+                  ? renderSignals(sig, times, x, y, bars, a0, a1, plotW)
                   : null}
                 {showVwap ? (
                   // one line through every session (owner 2026-12-28): broken only where no minute was recorded

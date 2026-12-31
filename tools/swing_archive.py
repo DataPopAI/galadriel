@@ -46,6 +46,16 @@ INDEX_VOLUME_SQL = (
 )
 
 
+def stored_symbol(conn: Any, name: str, tf: str) -> str | None:
+    """The contract of an index entry's latest stored future bar (NIFTYFUT: the current month's, owner 2027-01-01)."""
+    r = conn.execute(
+        "SELECT symbol FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'FUT' AND tf = %s "
+        "ORDER BY ts DESC LIMIT 1",
+        (name, tf),
+    ).fetchone()
+    return str(r[0]) if r else None
+
+
 def index_volume(conn: Any, name: str) -> int:
     """An index's stored candles get the future's volume at the same minute / day (rows updated)."""
     with conn.transaction(), conn.cursor() as cur:
@@ -154,6 +164,8 @@ def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date, pace
             for tf, res, back in (("1m", "1", MIN_BACKFILL_DAYS), ("1d", "D", DAILY_BACKFILL_DAYS)):
                 last = ss.last_candle(conn, name, kind, tf)
                 start = day - dt.timedelta(days=back) if last is None else last.date()
+                if kind == "FUT" and is_index(name) and stored_symbol(conn, name, tf) not in (None, str(sym)):
+                    start = day - dt.timedelta(days=back)  # the month rolled: the new contract's whole history
                 if kind == "FUT" and tf == "1m" and w.get("expiry"):
                     start = max(start, day - dt.timedelta(days=MIN_BACKFILL_DAYS))
                 n0 = client.requests

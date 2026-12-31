@@ -92,3 +92,19 @@ def test_level_gex_sums_the_strikes_in_the_zone() -> None:
     assert zones[2]["gex_cr"] is None  # no strike within a step
     level_gex(zones, None)
     assert zones[0]["gex_cr"] is None
+
+
+def test_nifty_chart_draws_the_current_month_future(tmp_path: Path) -> None:
+    from engine.plumbing.swing_view import chart_line, line_quote, shift_chain
+
+    (tmp_path / "swing").mkdir()
+    (tmp_path / "swing" / "quotes.json").write_text(json.dumps(
+        {"ts": 1, "stocks": {"NIFTYFUT": {"fut_symbol": "NSE:NIFTY27JANFUT"}}}))  # fmt: skip
+    assert chart_line(None, tmp_path, "NIFTYFUT") == ("FUT", "NSE:NIFTY27JANFUT")
+    assert chart_line(None, tmp_path, "SBIN") == ("EQ", "NSE:SBIN-EQ")
+    entry = {"EQ": {"ltp": 26000.0}, "FUT": {"ltp": 26110.0}}
+    assert line_quote(entry, "NIFTYFUT")["ltp"] == 26110.0
+    assert line_quote(entry, "SBIN")["ltp"] == 26000.0
+    moved = shift_chain({"spot": 26000.0, "strikes": [{"strike": 26000.0, "ce_oi": 5}]}, 110.0)
+    assert moved["spot"] == 26110.0
+    assert moved["strikes"][0] == {"strike": 26110.0, "ce_oi": 5}

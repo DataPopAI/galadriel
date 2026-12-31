@@ -259,7 +259,9 @@ class RecorderService:
         ]
         log.info("TBT depth: %s", " | ".join(",".join(g) for g in groups))
 
-        quotes = QuoteBoard([*watch, *extra], state_dir() / "swing" / "quotes.json")
+        quotes = QuoteBoard(
+            [*watch, *extra], state_dir() / "swing" / "quotes.json", bar_names=[i.name for i in watch]
+        )  # the VWAP signal's live minutes: Tier A
         flow = LiveFlow([*watch, *extra], state_dir() / "swing" / "flow_live.json", hours.open, hours.close)
 
         def data_sink(local_ns: int, exch_ns: int, msg: Any) -> None:

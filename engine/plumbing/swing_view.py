@@ -66,12 +66,13 @@ def aggregate(rows: Iterable[Bar], tf: str) -> list[dict[str, Any]]:
     return out
 
 
-def stored(conn: Any, name: str, kind: str, tf: str, since: dt.datetime) -> list[Bar]:
+def stored(conn: Any, name: str, kind: str, tf: str, since: dt.datetime, *, symbol: str | None = None) -> list[Bar]:
+    """``symbol``: only that contract's bars (NIFTYFUT: the current month's future, owner 2027-01-01)."""
     base = "1d" if tf in ("1d", "1w") else "1m"
     rows = conn.execute(
         "SELECT ts, open, high, low, close, volume FROM galadriel.swing_candles WHERE underlying = %s AND kind = %s "
-        "AND tf = %s AND ts >= %s ORDER BY ts",
-        (name, kind, base, since),
+        "AND tf = %s AND ts >= %s AND (%s::text IS NULL OR symbol = %s) ORDER BY ts",
+        (name, kind, base, since, symbol, symbol),
     ).fetchall()
     return [(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5] or 0)) for r in rows]
 
@@ -101,12 +102,13 @@ def today_minutes(symbol: str, fetch: Callable[[str, dt.date], Any] | None, now:
 def chart(
     conn: Any, name: str, tf: str, symbol: str | None, *, kind: str = "EQ",
     fetch: Callable[[str, dt.date], Any] | None = None, now: dt.datetime | None = None,
-    vol_symbol: str | None = None,
+    vol_symbol: str | None = None, only_symbol: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """``vol_symbol``: an index's future — today's minutes take their volume from it (an index trades none)."""
+    """``vol_symbol``: today's minutes take their volume from it (an index trades none); ``only_symbol``: the stored
+    bars of that contract only (NIFTYFUT's current-month future)."""
     now = now or dt.datetime.now(IST)
     since = now - dt.timedelta(days=LOOKBACK_DAYS[tf])
-    rows = stored(conn, name, kind, tf, since)
+    rows = stored(conn, name, kind, tf, since, symbol=only_symbol)
     live = today_minutes(symbol, fetch, now) if symbol and now.weekday() < 5 else []
     if live and vol_symbol:
         fv = {b[0]: b[5] for b in today_minutes(vol_symbol, fetch, now)}
@@ -338,15 +340,38 @@ def expected_ranges(
     return {"today": cur, "days": out, "calibration": "Nifty ATM-IV table (8 years); not yet calibrated on stocks"}
 
 
+def chart_line(conn: Any, state: Path, name: str) -> tuple[str, str | None]:
+    """The instrument a watchlist chart draws: the cash line for a stock; for an index entry the **current month's
+    future** (owner 2027-01-01: NIFTY FUT JAN, then FEB, …) — the recorder's contract of the day (it rolls to the next
+    month once the current one has expired), else the latest stored one."""
+    if not is_index(name):
+        return "EQ", cash_symbol(name)
+    try:
+        st = (json.loads((state / "swing" / "quotes.json").read_text()).get("stocks") or {}).get(name) or {}
+        if st.get("fut_symbol"):
+            return "FUT", str(st["fut_symbol"])
+    except (OSError, ValueError):
+        pass
+    r = conn.execute(
+        "SELECT symbol FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'FUT' ORDER BY ts DESC LIMIT 1",
+        (name,),
+    ).fetchone()
+    return "FUT", (str(r[0]) if r else None)
+
+
+def line_quote(entry: Mapping[str, Any] | None, name: str) -> dict[str, Any]:
+    """The live quote of the chart's instrument (quotes.json entry): the future for an index entry, else the cash."""
+    q = (entry or {}).get("FUT" if is_index(name) else "EQ")
+    return dict(q) if isinstance(q, Mapping) else {}
+
+
 def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> dict[str, Any]:
-    vol_sym = None
-    if is_index(name):  # an index's chart volume (and so its VWAP) is its future's
-        try:
-            st = (json.loads((state / "swing" / "quotes.json").read_text()).get("stocks") or {}).get(name) or {}
-            vol_sym = st.get("fut_symbol")
-        except (OSError, ValueError):
-            vol_sym = None
-    body = chart(conn, name, tf, cash_symbol(name), vol_symbol=vol_sym, **kw)
+    kind, sym = chart_line(conn, state, name)
+    if kind == "FUT":
+        body = chart(conn, name, tf, sym, kind="FUT", only_symbol=sym, **kw)
+        body["contract"] = sym
+    else:
+        body = chart(conn, name, tf, sym, **kw)
     now = kw.get("now") or dt.datetime.now(IST)
     bars = body["bars"]
     try:  # order flow per bar (owner 2026-12-25)
@@ -406,9 +431,12 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     if om is None or om[0] != now.date():
         om = (now.date(), OptionLevels(wall_range=SWING_WALL_RANGE))
         _option_maps[name] = om
+    kind, sym = chart_line(conn, state, name)
+    only = sym if kind == "FUT" else None
+    d_rows = stored(conn, name, kind, "1d", now - dt.timedelta(days=400), symbol=only)
     daily = [{"date": t.astimezone(IST).date().isoformat(), "o": o, "h": h, "l": lo, "c": c, "v": v}
-             for t, o, h, lo, c, v in stored(conn, name, "EQ", "1d", now - dt.timedelta(days=400))]  # fmt: skip
-    minutes = stored(conn, name, "EQ", "1m", now - dt.timedelta(days=90))
+             for t, o, h, lo, c, v in d_rows]  # fmt: skip
+    minutes = stored(conn, name, kind, "1m", now - dt.timedelta(days=90), symbol=only)
     obs = conn.execute(
         "SELECT session_date, summary FROM galadriel.swing_ob_daily WHERE underlying = %s ORDER BY session_date DESC "
         "LIMIT 20",
@@ -421,6 +449,9 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     ).fetchall()
     opt = options(conn, state, name)
     comb = opt.get("combined") or {}
+    basis = index_basis(conn, state, name, sym) if kind == "FUT" else 0.0
+    if basis:  # the chain is in index points: the levels are drawn on the future, so its strikes move by the basis
+        comb = shift_chain(comb, basis)
     ctx = {
         "daily": daily,
         "today": now.date(),
@@ -435,19 +466,56 @@ def levels(conn: Any, state: Path, name: str) -> dict[str, Any]:
     out = swing_levels(ctx)
     exps = opt.get("expiries") or []
     try:  # each level's GEX from the nearest expiry (owner 2027-01-01)
-        level_gex(out.get("levels") or [], exps[0].get("gex") if exps else None)
+        g0 = exps[0].get("gex") if exps else None
+        if g0 and basis:
+            g0 = {
+                **g0,
+                "per": [[k + basis, v] for k, v in g0.get("per") or []],
+                **{k: (g0[k] + basis if g0.get(k) is not None else None) for k in ("flip", "call_wall", "put_wall")},
+            }
+        level_gex(out.get("levels") or [], g0)
         out["gex_expiry"] = str(exps[0].get("expiry"))[:10] if exps else None
+        out["gex"] = None if not g0 else {k: g0.get(k) for k in ("regime", "net_cr", "flip", "call_wall", "put_wall")}
     except Exception as exc:  # the levels show without it
         logging.getLogger("galadriel.swing").warning("level gex %s: %r", name, exc)
     # which order-book evidence the confirmation had: TBT (50-level depth) or L1 (Tier B: data socket only)
     out["data_tier"] = "TBT" if any((r[1] or {}).get("data_tier") != "L1" for r in obs if r[1]) else "L1"
     out["computed_at"] = now.isoformat(timespec="seconds")  # when these levels were computed (the table shows it)
     out["chain_source"] = opt.get("source")  # LIVE: from the live chains; STORED: the last stored snapshot
+    out["instrument"], out["contract"], out["basis"] = kind, sym, round(basis, 2)
     _levels_cache[name] = (time.time(), out)
     return out
 
 
 QUOTE_MAX_AGE_SEC = 30.0
+
+
+def index_basis(conn: Any, state: Path, name: str, fut_symbol: str | None) -> float:
+    """Future − index for an index entry: from the live quotes when fresh, else the last stored minute of both."""
+    try:
+        q = json.loads((state / "swing" / "quotes.json").read_text())
+        st = (q.get("stocks") or {}).get(name) or {}
+        f, e = st.get("FUT") or {}, st.get("EQ") or {}
+        if f.get("ltp") and e.get("ltp") and time.time() - min(float(f.get("ts") or 0), float(e.get("ts") or 0)) < 120:
+            return float(f["ltp"]) - float(e["ltp"])
+    except (OSError, ValueError):
+        pass
+    r = conn.execute(
+        "SELECT f.close - e.close FROM galadriel.swing_candles f JOIN galadriel.swing_candles e ON e.underlying = "
+        "f.underlying AND e.kind = 'EQ' AND e.tf = '1m' AND e.ts = f.ts WHERE f.underlying = %s AND f.kind = 'FUT' "
+        "AND f.tf = '1m' AND (%s::text IS NULL OR f.symbol = %s) ORDER BY f.ts DESC LIMIT 1",
+        (name, fut_symbol, fut_symbol),
+    ).fetchone()
+    return float(r[0]) if r and r[0] is not None else 0.0
+
+
+def shift_chain(comb: Mapping[str, Any], basis: float) -> dict[str, Any]:
+    """The combined chain with its strikes and spot moved by ``basis`` points (index → future terms)."""
+    out = dict(comb)
+    out["strikes"] = [{**k, "strike": float(k["strike"]) + basis} for k in comb.get("strikes") or []]
+    if comb.get("spot") is not None:
+        out["spot"] = float(comb["spot"]) + basis
+    return out
 
 
 def quote(state: Path, name: str, now: float | None = None) -> dict[str, Any]:
@@ -466,6 +534,7 @@ def quote(state: Path, name: str, now: float | None = None) -> dict[str, Any]:
             isinstance(q, dict) and isinstance(q.get("ts"), int | float) and now - float(q["ts"]) <= QUOTE_MAX_AGE_SEC
         )
         out[kind] = {**q, "age": round(now - float(q["ts"]), 1)} if fresh and isinstance(q, dict) else None
+    out["chart"] = out["FUT"] if is_index(name) else out["EQ"]  # the chart's instrument (NIFTYFUT: the future)
     return out
 
 
@@ -511,13 +580,13 @@ def watchlist(conn: Any, names: Sequence[str], state: Path | None = None) -> lis
             (n,),
         ).fetchone()
         px = conn.execute(
-            "SELECT close FROM galadriel.swing_candles WHERE underlying = %s AND kind = 'EQ' AND tf = '1d' "
+            "SELECT close FROM galadriel.swing_candles WHERE underlying = %s AND kind = %s AND tf = '1d' "
             "ORDER BY ts DESC LIMIT 2",
-            (n,),
+            (n, "FUT" if is_index(n) else "EQ"),
         ).fetchall()
         last = float(px[0][0]) if px else None
         prev = float(px[1][0]) if len(px) > 1 else None
-        eq = (live.get(n) or {}).get("EQ") or {}
+        eq = line_quote(live.get(n), n)
         if eq.get("ltp"):  # in the session: the live price against the previous close
             prev = float(eq["prev_close"]) if eq.get("prev_close") else last
             last = float(eq["ltp"])
@@ -812,7 +881,7 @@ def sr_loop(state: Path, names: Sequence[str], stop: Any, every: float = 3.0) ->
                 stocks = (q.get("stocks") or {}) if fresh else {}
                 for n in names:
                     hit = _levels_cache.get(n)
-                    eq = (stocks.get(n) or {}).get("EQ") or {}
+                    eq = line_quote(stocks.get(n), n)
                     if hit is None or not eq.get("ltp"):
                         continue
                     lv = hit[1]
@@ -921,7 +990,8 @@ def _load_sticky(state: Path, today: dt.date) -> None:
 OR_PER_RUN = 12  # history calls a minute for the opening ranges, paced 1 a second (market-hours rule)
 
 
-def _opening_ranges(names: Sequence[str], fetch: Callable[[str, dt.date], Any] | None, now: dt.datetime) -> None:
+def _opening_ranges(names: Sequence[str], fetch: Callable[[str, dt.date], Any] | None, now: dt.datetime,
+                    syms: Mapping[str, str] | None = None) -> None:  # fmt: skip
     """Each stock's first-15-minute high / low (09:15–09:29 candles from the history API), once a day after 09:30,
     a few stocks a minute at 1 request a second."""
     if fetch is None or now.time() < dt.time(9, 31):
@@ -935,7 +1005,7 @@ def _opening_ranges(names: Sequence[str], fetch: Callable[[str, dt.date], Any] |
             continue
         done += 1
         try:
-            resp = fetch(cash_symbol(n), today)
+            resp = fetch((syms or {}).get(n) or cash_symbol(n), today)
             hi = lo = None
             for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
                 t = dt.datetime.fromtimestamp(int(c[0]), tz=IST).time()
@@ -966,15 +1036,17 @@ def shortlist_all(
     if time.time() - float(q.get("ts") or 0) > QUOTE_MAX_AGE_SEC:
         return {}
     bias = read_bias(state)
-    _opening_ranges(names, fetch, now)
+    syms = {n: (str((((q.get("stocks") or {}).get(n) or {}).get("fut_symbol")) or cash_symbol(n))
+                if is_index(n) else cash_symbol(n)) for n in names}  # fmt: skip
+    _opening_ranges(names, fetch, now, syms)
     _load_sticky(state, today)
     fvw = futures_vwap(state, today)
-    eqs = {n: ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {} for n in names}
+    eqs = {n: line_quote((q.get("stocks") or {}).get(n), n) for n in names}
     chgs = sorted(float(e["chp"]) for e in eqs.values() if e.get("chp") is not None)
     market = chgs[len(chgs) // 2] if chgs else None
     out: dict[str, Any] = {}
     for n in names:
-        eq = ((q.get("stocks") or {}).get(n) or {}).get("EQ") or {}
+        eq = line_quote((q.get("stocks") or {}).get(n), n)
         st = _day_stats.get(n)
         if st is None or st[0] != today:
             d = conn.execute(
@@ -995,7 +1067,7 @@ def shortlist_all(
         orr = _or.get(n)
         orr = orr if orr and orr[0] == today else None
         fut = ((q.get("stocks") or {}).get(n) or {}).get("FUT") or {}
-        if eq.get("atp") is None and n in fvw and fut.get("ltp") and eq.get("ltp"):
+        if not is_index(n) and eq.get("atp") is None and n in fvw and fut.get("ltp") and eq.get("ltp"):
             # the day's VWAP for the cash line: the future's VWAP from its prints, less the futures premium
             eq = {**eq, "atp": round(fvw[n] - (float(fut["ltp"]) - float(eq["ltp"])), 2)}
         p = pick(eq, atr=st[1], avg_vol=st[2], grade=st[3], bias=(bias.get(n) or {}).get("strong"),

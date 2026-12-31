@@ -116,6 +116,8 @@ export interface SwingLevel {
 }
 
 export interface SwingChartBody {
+  /** NIFTYFUT: the current month's future the chart draws (owner 2027-01-01) */
+  readonly contract?: string;
   readonly underlying: string;
   readonly tf: SwingTf;
   readonly bars: readonly SwingBar[];
@@ -310,6 +312,57 @@ export interface SwingQuoteBody {
   readonly lot: number | null;
   readonly EQ: LiveQuote | null;
   readonly FUT: LiveQuote | null;
+  /** the chart's instrument: the cash line, or for NIFTYFUT its current-month future (owner 2027-01-01) */
+  readonly chart?: LiveQuote | null;
+}
+
+/** One VWAP Confluence event (engine/strat/vwap_signal.py, owner 2027-01-01). BUY = buy a CE, SELL = buy a PE. */
+export interface SwingSignalEvent {
+  readonly t: string;
+  readonly kind: "SIGNAL" | "CONFIRM" | "CANCEL" | "WARN" | "EXIT";
+  readonly side: "BUY" | "SELL";
+  readonly option: "CE" | "PE";
+  readonly playbook: "A" | "B" | "C" | "D" | null;
+  readonly price: number;
+  readonly entry: number | null;
+  readonly stop: number | null;
+  readonly target: number | null;
+  readonly vwap: number;
+  readonly regime: string;
+  readonly reasons: readonly string[];
+  readonly score?: number;
+  readonly grade?: "A" | "B";
+  readonly exit?: string;
+  readonly pts?: number;
+  readonly r?: number | null;
+}
+
+export interface SwingSignalsBody {
+  readonly underlying: string;
+  readonly day: string;
+  readonly tier: "A" | "B";
+  readonly events: readonly SwingSignalEvent[];
+  readonly state: {
+    readonly vwap: number | null;
+    readonly sigma: number | null;
+    readonly regime: string | null;
+    readonly active: {
+      readonly t: string;
+      readonly side: "BUY" | "SELL";
+      readonly playbook: string;
+      readonly entry: number;
+      readonly stop: number;
+      readonly target: number;
+      readonly state: string;
+      readonly warns: readonly string[];
+    } | null;
+  } | null;
+  readonly early: {
+    readonly side: "BUY" | "SELL";
+    readonly playbook: string;
+    readonly price: number;
+    readonly reasons: readonly string[];
+  } | null;
 }
 
 /** Swing option picks (engine/opt/swing_picks.py): which call or put to buy, from levels + chain + greeks. */
