@@ -206,7 +206,21 @@ export interface ChainSummary {
   readonly pe_oi: number;
 }
 
+/** One expiry's gamma exposure (engine/plumbing/swing_view.chain_gex): ₹ crore of delta per 1 % move, calls +
+ *  and puts − (a modelling convention, flagged UNVALIDATED_CONVENTION). */
+export interface ChainGex {
+  readonly net_cr: number | null;
+  readonly regime: "POSITIVE" | "NEGATIVE" | null;
+  readonly flip: number | null;
+  readonly call_wall: number | null;
+  readonly put_wall: number | null;
+  readonly convention: string;
+  readonly flags: readonly string[];
+  readonly top: readonly { readonly strike: number; readonly gex_cr: number }[];
+}
+
 export interface ExpiryChain {
+  readonly gex?: ChainGex | null;
   readonly expiry: string;
   readonly spot: number | null;
   readonly ts: string | null;

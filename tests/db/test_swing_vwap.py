@@ -72,3 +72,23 @@ def test_daily_vwap_is_each_sessions_vwap(db: psycopg.Connection) -> None:
     v = db.execute("SELECT sum((high + low + close) / 3 * volume) / sum(volume) FROM galadriel.swing_candles "
                    "WHERE underlying = 'X' AND tf = '1m' AND ts::date = '2026-12-24'").fetchone()  # fmt: skip
     assert got["2026-12-24"] == round(float(v[0]), 2)
+
+
+def test_index_candles_take_the_future_volume(db: psycopg.Connection) -> None:
+    """NIFTYFUT (owner 2027-01-01): the index's stored candles get its future's volume, so its VWAP draws."""
+    from tools.swing_archive import index_volume
+
+    t = dt.datetime.combine(DAYS[0], dt.time(9, 15), IST)
+    rows = [("NIFTYFUT", "EQ", "1m", t + dt.timedelta(minutes=k), "NSE:NIFTY50-INDEX", 26000, 26010, 25990, 26005, 0)
+            for k in range(3)] + [("NIFTYFUT", "FUT", "1m", t + dt.timedelta(minutes=k), "NSE:NIFTY27JANFUT", 26100,
+                                   26110, 26090, 26105, 5000 + k) for k in range(2)]  # fmt: skip
+    with db.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO galadriel.swing_candles (underlying, kind, tf, ts, symbol, open, high, low, close, volume)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            rows,
+        )
+    assert index_volume(db, "NIFTYFUT") == 2
+    assert index_volume(db, "NIFTYFUT") == 0  # idempotent
+    body = chart(db, "NIFTYFUT", "5m", None, now=dt.datetime.combine(DAYS[0], dt.time(15, 40), IST))
+    assert body["bars"][0]["vwap"] is not None

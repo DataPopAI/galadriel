@@ -3818,3 +3818,15 @@ text.sc-trap.prov {
   border-radius: 2px;
   font-size: 10px;
 }
+
+/* GEX line in the swing options header (owner 2027-01-01) */
+.so-gex {
+  flex-basis: 100%;
+  font-size: 0.85em;
+}
+.so-gex.pos {
+  color: var(--good, #2e9e5b);
+}
+.so-gex.neg {
+  color: var(--bad, #d9534f);
+}

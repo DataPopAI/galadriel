@@ -34,9 +34,23 @@ from engine.plumbing import swing_store as ss
 from engine.plumbing.clock import ist_now
 from engine.plumbing.paths import recordings_dir
 from engine.plumbing.recorder import Kind, read_stream
+from engine.plumbing.watchlist import is_index
 from shared.config import startup
 
 MIN_BACKFILL_DAYS, DAILY_BACKFILL_DAYS = 90, 400
+
+INDEX_VOLUME_SQL = (
+    "UPDATE galadriel.swing_candles e SET volume = f.volume FROM galadriel.swing_candles f "
+    "WHERE e.underlying = %s AND e.kind = 'EQ' AND f.underlying = e.underlying AND f.kind = 'FUT' "
+    "AND f.tf = e.tf AND f.ts = e.ts AND coalesce(e.volume, 0) = 0 AND coalesce(f.volume, 0) > 0"
+)
+
+
+def index_volume(conn: Any, name: str) -> int:
+    """An index's stored candles get the future's volume at the same minute / day (rows updated)."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(INDEX_VOLUME_SQL, (name,))
+        return int(cur.rowcount or 0)
 
 
 def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
@@ -69,7 +83,9 @@ def _watch(session: Path | None, cfg: Any) -> list[dict[str, Any]]:
         return [{**i.meta(), "tier": "A" if i.name in a_names else "B"}
                 for i in resolve(SymbolMaster(insts), _names(cfg), ist_now().date())]  # fmt: skip
     except Exception:  # offline: cash lines only
-        return [{"name": n, "fut": None, "eq": f"NSE:{n}-EQ"} for n in _names(cfg)]
+        from engine.plumbing.watchlist import cash_symbol  # noqa: PLC0415
+
+        return [{"name": n, "fut": None, "eq": cash_symbol(n)} for n in _names(cfg)]
 
 
 def _names(cfg: Any) -> list[str]:
@@ -152,6 +168,8 @@ def history(conn: Any, cfg: Any, watch: list[dict[str, Any]], day: dt.date, pace
                 with conn.transaction(), conn.cursor() as cur:
                     cur.executemany(ss.CANDLE_SQL, rows)
                 got[f"{kind}_{tf}"] = len(rows)
+        if is_index(name):  # an index trades no volume: its candles take its future's (VWAP, profiles, RVOL)
+            got["index_volume"] = index_volume(conn, name)
         out[name] = got
     out["requests"] = client.requests
     return out

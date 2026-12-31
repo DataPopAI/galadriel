@@ -15,6 +15,7 @@ ATM IV of the stock's options (``swing_chain``), bands from the session's open. 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.plumbing.clock import IST
+from engine.plumbing.watchlist import cash_symbol, is_index
 
 TF_MIN = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}  # 5m and 15m: owner 2026-12-25
 TFS = ("5m", "15m", "30m", "1h", "4h", "1d", "1w")
@@ -99,11 +101,16 @@ def today_minutes(symbol: str, fetch: Callable[[str, dt.date], Any] | None, now:
 def chart(
     conn: Any, name: str, tf: str, symbol: str | None, *, kind: str = "EQ",
     fetch: Callable[[str, dt.date], Any] | None = None, now: dt.datetime | None = None,
+    vol_symbol: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
+    """``vol_symbol``: an index's future — today's minutes take their volume from it (an index trades none)."""
     now = now or dt.datetime.now(IST)
     since = now - dt.timedelta(days=LOOKBACK_DAYS[tf])
     rows = stored(conn, name, kind, tf, since)
     live = today_minutes(symbol, fetch, now) if symbol and now.weekday() < 5 else []
+    if live and vol_symbol:
+        fv = {b[0]: b[5] for b in today_minutes(vol_symbol, fetch, now)}
+        live = [(t, o, h, lo, c, fv.get(t, v)) for t, o, h, lo, c, v in live]
     if live:
         if tf in TF_MIN:
             last = rows[-1][0] if rows else None
@@ -332,7 +339,14 @@ def expected_ranges(
 
 
 def chart_with_levels(conn: Any, state: Path, name: str, tf: str, **kw: Any) -> dict[str, Any]:
-    body = chart(conn, name, tf, f"NSE:{name}-EQ", **kw)
+    vol_sym = None
+    if is_index(name):  # an index's chart volume (and so its VWAP) is its future's
+        try:
+            st = (json.loads((state / "swing" / "quotes.json").read_text()).get("stocks") or {}).get(name) or {}
+            vol_sym = st.get("fut_symbol")
+        except (OSError, ValueError):
+            vol_sym = None
+    body = chart(conn, name, tf, cash_symbol(name), vol_symbol=vol_sym, **kw)
     now = kw.get("now") or dt.datetime.now(IST)
     bars = body["bars"]
     try:  # order flow per bar (owner 2026-12-25)
@@ -618,9 +632,64 @@ def options(conn: Any, state: Path, name: str) -> dict[str, Any]:
         at = dt.datetime.fromisoformat(sn["ts"]) if sn.get("ts") else now
         if exp_d is not None and fill_greeks(sn.get("strikes") or [], sn.get("spot"), exp_d, at):
             sn["summary"] = {**(sn.get("summary") or {}), **chain_summary(sn["strikes"], sn.get("spot"))}
+        try:
+            sn["gex"] = chain_gex(sn.get("strikes") or [], sn.get("spot"), exp_d, at)
+        except Exception:  # the chain still shows without it
+            sn["gex"] = None
     comb = combine_chains(snaps, today) if snaps else None
     return {"underlying": name, "expiries": snaps, "combined": comb,
             "source": snaps[0]["source"] if snaps else None}  # fmt: skip
+
+
+GEX_SCAN_FRAC = 0.05  # the flip scan: ± this share of the spot
+GEX_TOP = 5
+
+
+def chain_gex(
+    strikes: Sequence[Mapping[str, Any]], spot: Any, expiry: dt.date | None, at: dt.datetime
+) -> dict[str, Any] | None:
+    """One expiry's gamma exposure (engine/opt/gex.py, owner 2027-01-01): rupees of delta per 1 % move of the
+    underlying, γ recomputed at the spot (Black-76) × OI (Fyers OI is in units, so no lot multiplier) × spot² × 0.01,
+    calls + and puts − (the GEX_SIGN_CONVENTION, dealers long calls and short puts — a modelling convention, not an
+    observed position: flagged UNVALIDATED_CONVENTION). Net GEX, the flip (the price where net GEX changes sign,
+    within ± GEX_SCAN_FRAC), the call wall (the biggest + GEX above), the put wall (the biggest − GEX below) and the
+    strikes with the most GEX either way."""
+    from engine.core import black76_greeks  # noqa: PLC0415
+    from engine.opt.gex import Strike, gex_reading  # noqa: PLC0415
+    from engine.plumbing.swing_store import EXPIRY_CLOSE  # noqa: PLC0415
+
+    if not strikes or spot is None or expiry is None or float(spot) <= 0:
+        return None
+    px = float(spot)
+    t = (dt.datetime.combine(expiry, EXPIRY_CLOSE, IST) - at.astimezone(IST)).total_seconds() / (365.0 * 86400)
+    if t <= 0:
+        return None
+    legs: list[Any] = []
+    for k in strikes:
+        for side, kind in (("ce", "CE"), ("pe", "PE")):
+            oi, iv = float(k.get(f"{side}_oi") or 0), float(k.get(f"{side}_iv") or 0)
+            if oi > 0 and iv > 0:
+                legs.append(Strike(float(k["strike"]), kind, oi, iv / 100 if iv > 3 else iv, None))
+    if not legs:
+        return None
+    ks = sorted({x.strike for x in legs})
+    step = min((b - a for a, b in itertools.pairwise(ks) if b > a), default=px * 0.01)
+    conv = "DEALER_LONG_CALLS_SHORT_PUTS"
+    r = gex_reading(legs, px, t, 1.0, step, px * GEX_SCAN_FRAC, conv, False, None, 300.0)
+    per: dict[float, float] = {}
+    for x in legs:
+        g = black76_greeks(x.kind, px, x.strike, t, x.iv)
+        if g is not None:
+            per[x.strike] = per.get(x.strike, 0.0) + g.gamma * x.oi * px * px * 0.01 * (1 if x.kind == "CE" else -1)
+    net = r.net.get(conv)
+    top = sorted(per.items(), key=lambda kv: -abs(kv[1]))[:GEX_TOP]
+    return {
+        "net": None if net is None else round(net), "net_cr": None if net is None else round(net / 1e7, 2),
+        "regime": None if net is None else "POSITIVE" if net > 0 else "NEGATIVE",
+        "flip": None if r.flip.get(conv) is None else round(float(r.flip[conv]), 2),  # type: ignore[arg-type]
+        "call_wall": r.call_wall, "put_wall": r.put_wall, "convention": conv, "flags": list(r.flags),
+        "top": [{"strike": k, "gex_cr": round(v / 1e7, 2)} for k, v in top],
+    }  # fmt: skip
 
 
 def orderbook(conn: Any, name: str) -> dict[str, Any]:
@@ -838,7 +907,7 @@ def _opening_ranges(names: Sequence[str], fetch: Callable[[str, dt.date], Any] |
             continue
         done += 1
         try:
-            resp = fetch(f"NSE:{n}-EQ", today)
+            resp = fetch(cash_symbol(n), today)
             hi = lo = None
             for c in (resp or {}).get("candles") or [] if isinstance(resp, Mapping) else []:
                 t = dt.datetime.fromtimestamp(int(c[0]), tz=IST).time()

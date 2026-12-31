@@ -14,6 +14,7 @@ depth connections they share with the Nifty future, and the stock option-chain p
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -49,6 +50,29 @@ class WatchItem:
                 "expiry": None if self.expiry is None else self.expiry.isoformat()}  # fmt: skip
 
 
+# Index entries of the swing watchlist (owner 2027-01-01: NIFTYFUT replaces JIOFIN in the TBT list): the watchlist
+# name → (the symbol master's underlying for the near future, the cash line). An index trades no volume of its own,
+# so its live volume and VWAP are its future's (the VWAP shifted by the basis); its candles get the future's volume
+# in the post-session store (tools/swing_archive.py).
+INDEX_NAMES: dict[str, tuple[str, str]] = {"NIFTYFUT": ("NIFTY", "NSE:NIFTY50-INDEX")}
+
+
+def is_index(name: str) -> bool:
+    return str(name).upper() in INDEX_NAMES
+
+
+def cash_symbol(name: str) -> str:
+    """The watchlist name's cash line: ``NSE:<SYM>-EQ`` for a stock, the index for an index entry."""
+    n = str(name).upper()
+    return INDEX_NAMES[n][1] if n in INDEX_NAMES else f"NSE:{n}-EQ"
+
+
+def master_name(name: str) -> str:
+    """The symbol master's underlying for the watchlist name (NIFTYFUT → NIFTY)."""
+    n = str(name).upper()
+    return INDEX_NAMES[n][0] if n in INDEX_NAMES else n
+
+
 QUOTE_WRITE_SEC = 1.0
 QUOTE_FIELDS = (("ltp", "ltp"), ("open", "open_price"), ("high", "high_price"), ("low", "low_price"),
                 ("prev_close", "prev_close_price"), ("ch", "ch"), ("chp", "chp"), ("vol", "vol_traded_today"),
@@ -66,6 +90,8 @@ class QuoteBoard:
         self.data: dict[str, dict[str, Any]] = {}
         for i in items:
             self.data[i.name] = {"lot": i.lot, "tick": i.tick}
+            if is_index(i.name):
+                self.data[i.name]["fut_symbol"] = i.fut
             self.by_ticker[i.fut] = (i.name, "FUT")
             if i.eq:
                 self.by_ticker[i.eq] = (i.name, "EQ")
@@ -85,8 +111,21 @@ class QuoteBoard:
                 q[out] = msg[key]
         now = time.time() if now is None else now
         q["ts"] = now
+        if is_index(name):
+            self._index_from_future(self.data[name])
         if now - self._last >= QUOTE_WRITE_SEC:
             self.write(now)
+
+    @staticmethod
+    def _index_from_future(d: dict[str, Any]) -> None:
+        """An index line carries no volume or VWAP: its future's volume, and the future's VWAP less the basis."""
+        eq, fut = d.get("EQ"), d.get("FUT")
+        if not isinstance(eq, dict) or not isinstance(fut, dict):
+            return
+        if fut.get("vol") is not None:
+            eq["vol"] = fut["vol"]
+        if fut.get("atp") and fut.get("ltp") and eq.get("ltp"):
+            eq["atp"] = round(float(fut["atp"]) - (float(fut["ltp"]) - float(eq["ltp"])), 2)
 
     def write(self, now: float) -> None:
         with self._lock:
@@ -217,11 +256,14 @@ def resolve(master: SymbolMaster, names: Sequence[str], today: dt.date) -> list[
     out: list[WatchItem] = []
     for name in dict.fromkeys(str(n).strip().upper() for n in names if str(n).strip()):
         try:
-            fut = master.near_future(name, today)
+            fut = master.near_future(master_name(name), today)
         except SymbolError as exc:
             log.error("watchlist %s skipped: %s", name, exc)
             continue
-        eq = f"NSE:{name}-EQ"
+        eq = cash_symbol(name)
+        if is_index(name):  # the master's own index row (its ticker is read, not built)
+            with contextlib.suppress(SymbolError):
+                eq = master.index(master_name(name)).ticker
         out.append(WatchItem(name, fut.ticker, eq if eq in master.by_ticker else None, fut.lot_size, fut.tick_size,
                              fut.expiry))  # fmt: skip
     return out
@@ -231,8 +273,8 @@ def tbt_groups(nifty_fut: str, items: Sequence[WatchItem]) -> list[list[str]]:
     """The TBT symbols per connection, 5 a connection, at most 3: the watchlist futures first (owner 2026-12-21
     14:34: 15 stocks fill Prime's 15 slots), the Nifty future only while a slot is free."""
     cap = TBT_PER_CONN * TBT_CONNS
-    stocks = [i.fut for i in items]
-    syms = [*stocks, nifty_fut] if len(stocks) < cap else stocks
+    stocks = list(dict.fromkeys(i.fut for i in items))
+    syms = [*stocks, nifty_fut] if len(stocks) < cap and nifty_fut not in stocks else stocks
     if len(syms) > cap:
         log.error("TBT: %d symbols, Prime allows %d — dropped %s", len(syms), cap, syms[cap:])
         syms = syms[:cap]

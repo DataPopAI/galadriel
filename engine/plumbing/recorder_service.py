@@ -207,8 +207,8 @@ class RecorderService:
         ]
         self.watch_extra = extra = resolve_watchlist(master, extra_names, today)
         log.info("watchlist tier B: %d stocks (%s)", len(extra), ", ".join(i.name for i in extra))
-        data_symbols = [fut.ticker, spot.ticker, vix.ticker, *options,
-                        *(x for i in (*watch, *extra) for x in (i.fut, i.eq) if x)]  # fmt: skip
+        data_symbols = list(dict.fromkeys([fut.ticker, spot.ticker, vix.ticker, *options,
+                                           *(x for i in (*watch, *extra) for x in (i.fut, i.eq) if x)]))  # fmt: skip
 
         recorder = Recorder(recordings_dir(), today.isoformat())
         meta: dict[str, Any] = {

@@ -272,6 +272,10 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
   const ch = (v: number | undefined): string =>
     v === undefined ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
   const ts = sel?.ts ?? exps[0]?.ts ?? null;
+  // GEX: the selected expiry's, or on the combined tab the nearest expiry's (owner 2027-01-01)
+  const gexSrc = sel ?? exps[0] ?? null;
+  const gex = gexSrc?.gex ?? null;
+  const gexExp = gexSrc?.expiry ?? "";
   const wt = (exp: string): string => {
     const w = b?.combined?.weights[exp];
     return w === undefined ? "" : ` ·${(w * 100).toFixed(0)}%`;
@@ -323,11 +327,25 @@ export function SwingOptions({ name }: { name: string }): React.JSX.Element {
             : ` · ATM IV ${fmt(sel.summary?.atm_iv ?? null)} · max pain ${fmt(sel.summary?.max_pain ?? null, 0)}`}{" "}
           · biggest call OI {topCe ?? "—"} · biggest put OI {topPe ?? "—"}
         </span>
+        {gex ? (
+          <span
+            className={`so-gex ${gex.regime === "NEGATIVE" ? "neg" : "pos"}`}
+            title={`Gamma exposure of the ${gexExp} expiry: ₹ crore of delta per 1 % move, calls + and puts − (dealers long calls, short puts — a modelling convention, not an observed position). Positive: hedging tends to damp moves (range); negative: hedging tends to amplify them (trend). Flip: where net GEX changes sign. Most GEX: ${gex.top.map((t) => `${String(t.strike)} ${t.gex_cr.toFixed(1)}`).join(", ")}`}
+          >
+            GEX {gexExp.slice(5)}:{" "}
+            {gex.net_cr === null ? "—" : `₹${gex.net_cr.toFixed(1)} Cr/1%`}{" "}
+            {gex.regime === "NEGATIVE"
+              ? "(negative: moves amplified)"
+              : "(positive: moves damped)"}{" "}
+            · flip {fmt(gex.flip, 0)} · call wall {fmt(gex.call_wall, 0)} · put
+            wall {fmt(gex.put_wall, 0)}
+          </span>
+        ) : null}
       </div>
       {err ? <div className="so-msg">options: {err}</div> : null}
       {b && exps.length === 0 ? (
         <div className="so-msg">
-          No option chain yet for {name}: the recorder polls its three monthly
+          No option chain yet for {name}: the recorder polls its three nearest
           expiries from the next session.
         </div>
       ) : null}
