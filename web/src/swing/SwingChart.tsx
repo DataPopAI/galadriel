@@ -335,7 +335,7 @@ function renderSignals(
     if (!b) return;
     const buy = e.side === "BUY";
     const cx = x(i);
-    const tip = `${e.t.slice(11, 16)} ${e.kind} ${e.side} (buy ${e.option})${e.playbook ? ` · ${SIG_WORD[e.playbook] ?? e.playbook}` : ""} @ ${e.price.toFixed(2)}${e.stop !== null ? ` · stop ${e.stop.toFixed(2)}` : ""}${e.target !== null ? ` · target ${e.target.toFixed(2)}` : ""}${e.grade ? ` · grade ${e.grade}` : ""}${e.exit ? ` · ${e.exit} ${e.pts !== undefined ? `${e.pts >= 0 ? "+" : ""}${e.pts.toFixed(2)} pts` : ""}` : ""}\n${e.reasons.join("\n")}`;
+    const tip = `${(e.at ?? e.t).slice(11, 16)} ${e.kind} ${e.side} (buy ${e.option})${e.playbook ? ` · ${SIG_WORD[e.playbook] ?? e.playbook}` : ""} @ ${e.price.toFixed(2)}${e.stop !== null ? ` · stop ${e.stop.toFixed(2)}` : ""}${e.target !== null ? ` · target ${e.target.toFixed(2)}` : ""}${e.grade ? ` · grade ${e.grade}` : ""}${e.exit ? ` · ${e.exit} ${e.pts !== undefined ? `${e.pts >= 0 ? "+" : ""}${e.pts.toFixed(2)} pts` : ""}` : ""}\n${e.reasons.join("\n")}`;
     const yb = buy ? y(b.l) + 14 : y(b.h) - 14;
     if (e.kind === "SIGNAL") {
       const pts = buy
@@ -450,7 +450,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       return nv;
     });
   };
-  const intraday = tf !== "1d" && tf !== "1w";
+  const intraday = tf === "15m"; // generated and shown on the 15-minute chart (owner 2027-01-01 01:38)
   const [sig] = useSwingPoll<SwingSignalsBody>(
     showSig && intraday
       ? `/api/swing/signals?u=${encodeURIComponent(name)}`
@@ -1091,7 +1091,7 @@ export function SwingChart({ name }: { name: string }): React.JSX.Element {
       "Signal",
       showSig,
       setShowSig,
-      "VWAP Confluence BUY / SELL signals (intraday charts, TBT list): BUY = buy a CE, SELL = buy a PE. It keeps running in the background; this only shows or hides it. Display only — never an order.",
+      "VWAP Confluence BUY / SELL signals on 15-minute candles (shown on the 15-minute chart, TBT list): BUY = buy a CE, SELL = buy a PE. It keeps running in the background; this only shows or hides it. Display only — never an order.",
     ],
   ];
 

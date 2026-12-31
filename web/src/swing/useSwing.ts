@@ -319,6 +319,8 @@ export interface SwingQuoteBody {
 /** One VWAP Confluence event (engine/strat/vwap_signal.py, owner 2027-01-01). BUY = buy a CE, SELL = buy a PE. */
 export interface SwingSignalEvent {
   readonly t: string;
+  /** the candle's close, when the event was known */
+  readonly at?: string;
   readonly kind: "SIGNAL" | "CONFIRM" | "CANCEL" | "WARN" | "EXIT";
   readonly side: "BUY" | "SELL";
   readonly option: "CE" | "PE";
