@@ -165,3 +165,25 @@ def test_candles_join_minutes_on_the_0915_grid() -> None:
     assert (c[0]["o"], c[0]["h"], c[0]["l"], c[0]["c"], c[0]["v"], c[0]["n"]) == (100, 115, 99, 114.5, 150.0, 15)
     assert (c[0]["buy"], c[0]["sell"], len(c[0]["cells"])) == (90.0, 60.0, 15)
     assert c[1]["n"] == 5
+
+
+def test_opening_range_break_through_vwap_signals_at_the_second_close() -> None:
+    """Owner 2027-01-01 01:52 (HDFCBANK 30 Dec): two closes below VWAP and the opening range with selling → SELL
+    (buy PE) at the second close (the 10:00 candle), not hours later."""
+    eng = VwapSignal("X", 15)
+    rows = [  # 15-minute candles: t, o, h, l, c, delta
+        (_t(9, 15), 1001.0, 1002.0, 999.5, 1000.6, -20_000.0),
+        (_t(9, 30), 1000.6, 1001.8, 1000.2, 1001.4, 60_000.0),
+        (_t(9, 45), 1001.4, 1001.5, 998.6, 999.0, -120_000.0),
+        (_t(10, 0), 999.0, 999.4, 997.2, 997.8, -130_000.0),
+    ]
+    out = []
+    for t, o, h, lo, c, d in rows:
+        bar = {"t": t, "o": o, "h": h, "l": lo, "c": c, "v": 500_000.0}
+        out += eng.feed(bar, 250_000 + d / 2, 250_000 - d / 2, None,
+                        Ctx(atr=16.0, gex={"regime": "POSITIVE"}, bias="PE"))  # fmt: skip
+    sig = [e for e in out if e["kind"] == "SIGNAL"]
+    assert len(sig) == 1
+    assert (sig[0]["side"], sig[0]["option"], sig[0]["playbook"]) == ("SELL", "PE", "E")
+    assert sig[0]["t"].startswith("2027-01-04T10:00")
+    assert sig[0]["stop"] > 999.4  # beyond the two candles' high

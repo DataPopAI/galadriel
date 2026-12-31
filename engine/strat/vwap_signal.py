@@ -19,10 +19,15 @@ keeps a 1-minute research mode) — (stage 2, TRIGGER):
   outside the opening range, and either the VWAP sloping that way ≥ SLOPE_TREND or price held on that side of VWAP
   ≥ HELD_SIGMA σ away for HELD_MIN) or RANGE.
 
-Playbooks (priority D > B > A > C; entries 09:30–15:00, one open signal a stock, COOLDOWN_MIN after an exit):
+Playbooks (priority D > E > B > A > C; entries 09:30–15:00, one open signal a stock, COOLDOWN_MIN after an exit):
 
 * **D trap reversal** — a newly confirmed seller (buyer) trap whose low (high) is within TRAP_NEAR_ATR of VWAP and a
   close back on the far side of VWAP → BUY (SELL); stop beyond the trap bar's extreme.
+* **E opening-range breakout through VWAP** (owner 2027-01-01 01:52: HDFCBANK 30 Dec should have signalled at the
+  10:00 candle) — the close outside the opening range and BREAK_MIN_CLOSES…BREAK_MAX_CLOSES consecutive closes
+  beyond VWAP, with this candle's delta and the last two candles' delta in the direction; stop beyond the extreme of
+  those two candles. Catches the start of a trend, which A (needs a trend) and B (needs closes on the other side
+  first) cannot.
 * **B reclaim** — three closes on one side of VWAP, then a close across it beyond the deadband with delta and the
   5-minute CVD in the same direction; not in CHOP; not against the CE / PE premium bias.
 * **A trend pullback** — TREND in the direction, price has been ≥ 1σ from VWAP today, the candle reaches back to
@@ -75,6 +80,8 @@ TREND_MAX_CROSSES = 1  # (1-minute bars use 2)
 HELD_MIN = 45  # minutes on one side of VWAP for a held trend
 HELD_SIGMA = 1.0  # …at least this many σ from VWAP
 PULLBACK_BAND = 1.25  # a trend pullback reaches back to within this many σ of VWAP (the 1σ band, with a margin)
+BREAK_MIN_CLOSES = 2  # E: closes beyond VWAP (and outside the opening range) that make a breakout…
+BREAK_MAX_CLOSES = 3  # …and the last close still counted as the start of the move, not a late chase
 TRAP_NEAR_ATR = 0.25
 TRAP_FRESH_MIN = 30
 STOP_PAD_ATR = 0.02
@@ -344,6 +351,28 @@ class VwapSignal:
                 if tr.kind == "BUYER" and c < vw - dead:
                     cand.append(("D", -1, tr.hi + STOP_PAD_ATR * atr,
                                  [f"buyer trap ({tr.tf}) at VWAP {vw:.2f}, close back below"], True))  # fmt: skip
+        orr = self._or
+        for side in (1, -1):  # E: the opening range breaks through VWAP with order flow — the start of a trend
+            if orr is None:
+                break
+            beyond_or = c > orr[0] if side > 0 else c < orr[1]
+            run = 0  # consecutive closes on this side of VWAP, this candle included
+            for x in reversed(self.bars):
+                if (x["c"] - x["vwap"]) * side > dead:
+                    run += 1
+                else:
+                    break
+            pair = self.bars[-2:]
+            d2 = sum(x["delta"] or 0 for x in pair)
+            if beyond_or and BREAK_MIN_CLOSES <= run <= BREAK_MAX_CLOSES and b["delta"] * side > 0 and d2 * side > 0:
+                ext = max(x["h"] for x in pair) if side < 0 else min(x["l"] for x in pair)
+                stop = ext - side * STOP_PAD_ATR * atr
+                txt = (f"{'above' if side > 0 else 'below'} the opening range "
+                       f"({orr[0] if side > 0 else orr[1]:.2f}) and VWAP {vw:.2f} for {run} closes, "
+                       f"order flow Δ {d2:+,.0f}")  # fmt: skip
+                cand.append(
+                    ("E", side, stop, [txt], any(tr.kind == ("SELLER" if side > 0 else "BUYER") for tr in self.traps))
+                )
         if b["regime"] != "CHOP":  # B: reclaim / rejection
             if (
                 all(x["c"] < x["vwap"] for x in prev)
@@ -404,7 +433,7 @@ class VwapSignal:
                 cand.append(("C", 1, lo3 - STOP_PAD_ATR * atr, [f"faded −2σ ({vw - 2 * sg:.2f}) back inside"], st))
             if hi3 >= vw + 2 * sg and c < vw + 2 * sg and b["delta"] < 0 and (bt or div_dn):
                 cand.append(("C", -1, hi3 + STOP_PAD_ATR * atr, [f"faded +2σ ({vw + 2 * sg:.2f}) back inside"], bt))
-        for pb, side, stop, why, trap_ok in sorted(cand, key=lambda x: "DBAC".index(x[0])):
+        for pb, side, stop, why, trap_ok in sorted(cand, key=lambda x: "DEBAC".index(x[0])):
             veto = [tr for tr in self.traps if tr.kind == ("BUYER" if side > 0 else "SELLER")
                     and 0 <= ((tr.hi if side > 0 else tr.lo) - c) * side <= TRAP_NEAR_ATR * atr]  # fmt: skip
             if veto or (stop - c) * side >= 0:

@@ -90,6 +90,27 @@ def chain_ctx(snaps: list[Any], day: dt.date) -> list[tuple[dt.datetime, dict[st
     return out
 
 
+def day_summary(mins: list[dict[str, Any]], cands: list[dict[str, Any]], atr: float | None) -> dict[str, Any]:
+    """What the day did, from price and VWAP alone (owner 2027-01-01 01:52: judge the day from the market, never from
+    whether a signal fired): open / high / low / close, the move in % and daily ATRs, the share of candle closes
+    below / above VWAP after the opening range, and a plain day type."""
+    if not mins:
+        return {}
+    o, c = mins[0]["o"], mins[-1]["c"]
+    hi, lo = max(m["h"] for m in mins), min(m["l"] for m in mins)
+    after = [x for x in cands if x["t"].time() >= dt.time(9, 30)]
+    below = sum(1 for x in after if x["c"] < x["vwap"]) / len(after) if after else 0.0
+    move_atr = (c - o) / atr if atr else None
+    kind = "MIXED / RANGE"
+    if move_atr is not None and move_atr <= -0.6 and below >= 0.7:
+        kind = "DOWNTREND"
+    elif move_atr is not None and move_atr >= 0.6 and below <= 0.3:
+        kind = "UPTREND"
+    return {"open": o, "high": hi, "low": lo, "close": c, "move_pct": round((c / o - 1) * 100, 2),
+            "move_atr": None if move_atr is None else round(move_atr, 2), "closes_below_vwap": round(below, 2),
+            "type": kind}  # fmt: skip
+
+
 def run(conn: Any, name: str, day: dt.date, tf: int = 15) -> dict[str, Any]:
     from engine.plumbing.swing_view import level_gex  # noqa: PLC0415
 
@@ -127,11 +148,12 @@ def run(conn: Any, name: str, day: dt.date, tf: int = 15) -> dict[str, Any]:
                       "regime": b["regime"], "delta": b["delta"], "gex": (gsum or {}).get("regime"),
                       "bias": bias})  # fmt: skip
     trades = grade(eng.events, bars_out, atr)
+    day_px = day_summary(mins, eng.bars, atr)
     done = [t for t in trades if t.get("exit") and t["exit"] != "CANCELLED"]
     return {
         "name": name, "day": day.isoformat(), "bars": len(d["bars"]), "flow_minutes": len(d["flow"]),
         "chain_snapshots": len(cctx), "levels_from": led[0].isoformat() if led else None, "atr": atr,
-        "tf": tf, "events": eng.events, "trades": trades, "trace": trace,
+        "price": day_px, "tf": tf, "events": eng.events, "trades": trades, "trace": trace,
         "summary": {"signals": len(trades), "cancelled": sum(1 for t in trades if t.get("exit") == "CANCELLED"),
                     "closed": len(done), "wins": sum(1 for t in done if (t.get("pts") or 0) > 0),
                     "total_pts": round(sum(t.get("pts") or 0 for t in done), 2)},
@@ -161,6 +183,11 @@ def main() -> int:
         return 1
     print(f"{rep['name']} {rep['day']}: {rep['bars']} minutes, {rep['flow_minutes']} flow minutes, "
           f"{rep['chain_snapshots']} chain snapshots, levels from {rep['levels_from']}, ATR {rep['atr']}")  # fmt: skip
+    px = rep.get("price") or {}
+    if px:
+        print(f"price: {px['type']} — open {px['open']:.2f} high {px['high']:.2f} low {px['low']:.2f} close "
+              f"{px['close']:.2f} ({px['move_pct']:+.2f} %, {px['move_atr']} ATR); closes below VWAP "
+              f"{px['closes_below_vwap'] * 100:.0f} %")  # fmt: skip
     if a.trace:
         for x in rep["trace"]:
             print(f"{x['t']} c {x['c']:.2f} vwap {x['vwap']:.2f} σ {x['sigma']} slope {x['slope']:+.3f} "
