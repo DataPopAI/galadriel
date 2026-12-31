@@ -6,7 +6,8 @@ The same class runs live (gateway, one per stock, fed each closed minute) and in
 (tools/vwap_signal_backtest.py, fed the stored minutes of a past session), so a replayed day gives exactly what the
 live engine would have shown with the same inputs.
 
-Per closed 1-minute bar (stage 2, TRIGGER):
+Per closed candle — **15 minutes** live (owner 2027-01-01 01:38: generated and shown on the 15-minute chart; ``tf=1``
+keeps a 1-minute research mode) — (stage 2, TRIGGER):
 
 * the session VWAP (the exchange's average traded price when given, else Σ typical price × volume / Σ volume from
   09:15) and its volume-weighted σ, bands ±1σ / ±2σ;
@@ -63,9 +64,12 @@ OPEN, OR_END, ENTRY_FROM, ENTRY_TO, EOD = (
 )
 DEADBAND_ATR = 0.03  # a close must clear VWAP by this many daily ATRs to count as across it
 SLOPE_TREND = 0.04  # VWAP change over 15 minutes, in daily ATRs, for a trend
-SLOPE_WIN = 15
-CHOP_CROSSES = 5
-TREND_MAX_CROSSES = 2
+SLOPE_WIN_MIN = 30  # VWAP slope measured over this many minutes, expressed per 15 minutes
+CROSS_WIN_MIN = 75  # VWAP crosses counted over this rolling window (not since the open: a trend after a choppy
+#                    open is still a trend — owner 2027-01-01, HDFCBANK 30 Dec)
+TF_MIN = 15  # the signal's candle (owner 2027-01-01 01:38: generated and shown on the 15-minute chart)
+CHOP_CROSSES = 3  # crosses in CROSS_WIN_MIN (15-minute closes; 1-minute bars use 5)
+TREND_MAX_CROSSES = 1  # (1-minute bars use 2)
 TRAP_NEAR_ATR = 0.25
 TRAP_FRESH_MIN = 30
 STOP_PAD_ATR = 0.02
@@ -98,6 +102,7 @@ class _Trap:
 @dataclass
 class VwapSignal:
     name: str
+    tf: int = TF_MIN  # minutes per candle: 15 live (owner 2027-01-01), 1 for the minute-level research mode
     bars: list[dict[str, Any]] = field(default_factory=list)  # closed 1-minute bars with their computed fields
     events: list[dict[str, Any]] = field(default_factory=list)
     active: dict[str, Any] | None = None
@@ -110,6 +115,7 @@ class VwapSignal:
     _cvd: float = 0.0
     _or: tuple[float, float] | None = None
     _crosses: int = 0
+    _cross_t: list[dt.datetime] = field(default_factory=list)
     _side: int = 0
     _cool: dt.datetime | None = None
     _fp1: list[dict[float, list[float]] | None] = field(default_factory=list)
@@ -126,7 +132,7 @@ class VwapSignal:
         aggressive volume in the minute (None: not recorded); ``cells`` its footprint. Returns the new events."""
         t = bar["t"].astimezone(IST)
         if self._day != t.date():  # a new session starts from nothing
-            fresh = VwapSignal(self.name)
+            fresh = VwapSignal(self.name, self.tf)
             self.__dict__.update(fresh.__dict__)
             self._day = t.date()
         if self.bars and t <= self.bars[-1]["t"]:
@@ -154,7 +160,9 @@ class VwapSignal:
         dead = DEADBAND_ATR * atr
         side = 1 if c > vwap + dead else -1 if c < vwap - dead else 0
         if tt >= OR_END and side and self._side and side != self._side:
-            self._crosses += 1
+            self._cross_t.append(t)
+        self._cross_t = [x for x in self._cross_t if t - x < dt.timedelta(minutes=CROSS_WIN_MIN)]
+        self._crosses = len(self._cross_t)
         if side:
             self._side = side
         fv = None if buy is None or sell is None else float(buy) + float(sell)
@@ -162,7 +170,9 @@ class VwapSignal:
              "cvd": self._cvd, "fv": fv}  # fmt: skip
         self.bars.append(b)
         self._fp1.append(footprint([cells]) if cells else None)
-        b["slope"] = (vwap - self.bars[-SLOPE_WIN - 1]["vwap"]) / atr if len(self.bars) > SLOPE_WIN else 0.0
+        win = self._k(SLOPE_WIN_MIN)
+        b["slope"] = ((vwap - self.bars[-win - 1]["vwap"]) / atr * 15 / (win * self.tf)
+                      if len(self.bars) > win else 0.0)  # fmt: skip
         b["regime"] = self._regime(b, atr)
         new_traps = self._update_traps(t)
         out: list[dict[str, Any]] = []
@@ -185,8 +195,9 @@ class VwapSignal:
         vwap = float(bar["atp"]) if bar.get("atp") else last["vwap"]
         c, dead = float(bar["c"]), DEADBAND_ATR * atr
         delta = None if buy is None or sell is None else float(buy) - float(sell)
-        prev = self.bars[-3:]
-        if len(prev) < 3 or delta is None or last["regime"] == "CHOP":
+        np_ = 3 if self.tf == 1 else 2
+        prev = self.bars[-np_:]
+        if len(prev) < np_ or delta is None or last["regime"] == "CHOP":
             return None
         if all(x["c"] < x["vwap"] for x in prev) and c > vwap + dead and delta > 0 and ctx.bias != "PE":
             return {"kind": "EARLY", "side": "BUY", "playbook": "B", "price": c,
@@ -196,15 +207,19 @@ class VwapSignal:
                     "reasons": [f"forming minute crossing below VWAP {vwap:.2f}, selling Δ {delta:+.0f}"]}  # fmt: skip
         return None
 
+    def _k(self, minutes: int, lo: int = 1) -> int:
+        """A span of ``minutes`` in candles of this engine (at least ``lo``)."""
+        return max(lo, round(minutes / self.tf))
+
     # ------------------------------------------------------------------ pieces
     def _regime(self, b: Mapping[str, Any], atr: float) -> str:
         if b["t"].time() < OR_END:
             return "OPENING"
-        if self._crosses >= CHOP_CROSSES:
+        if self._crosses >= (CHOP_CROSSES if self.tf >= 5 else 5):
             return "CHOP"
         orr = self._or
         outside = orr is not None and (b["c"] > orr[0] or b["c"] < orr[1])
-        if abs(b["slope"]) >= SLOPE_TREND and self._crosses <= TREND_MAX_CROSSES and outside:
+        if abs(b["slope"]) >= SLOPE_TREND and self._crosses <= (TREND_MAX_CROSSES if self.tf >= 5 else 2) and outside:
             if b["slope"] > 0 and b["c"] > b["vwap"]:
                 return "TREND_UP"
             if b["slope"] < 0 and b["c"] < b["vwap"]:
@@ -216,8 +231,8 @@ class VwapSignal:
         new: list[_Trap] = []
         one = [{"t": x["t"].isoformat(), "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"]} for x in self.bars]
         mark_traps(one, self._fp1, -1)
-        new += self._collect(one, "1m")
-        if (t.minute + 1) % 5 == 0:  # a 5-minute bar completed with this minute
+        new += self._collect(one, f"{self.tf}m")
+        if self.tf == 1 and (t.minute + 1) % 5 == 0:  # 1-minute mode: a 5-minute bar completed with this minute
             start = t.replace(minute=t.minute - t.minute % 5)
             grp = [x for x in self.bars[-5:] if x["t"] >= start]
             fps = self._fp1[-len(grp) :]
@@ -233,7 +248,8 @@ class VwapSignal:
             five = [dict(x) for x in self._b5]
             mark_traps(five, self._fp5, -1)
             new += self._collect(five, "5m")
-        self.traps = [x for x in self.traps if t - x.t <= dt.timedelta(minutes=TRAP_FRESH_MIN)] + new
+        fresh_min = max(TRAP_FRESH_MIN, 3 * self.tf)
+        self.traps = [x for x in self.traps if t - x.t <= dt.timedelta(minutes=fresh_min)] + new
         return new
 
     def _collect(self, bars: Sequence[Mapping[str, Any]], tf: str) -> list[_Trap]:
@@ -248,13 +264,13 @@ class VwapSignal:
 
     def _score(self, side: int, b: Mapping[str, Any], ctx: Ctx, atr: float, *, trap_ok: bool, fade: bool) -> tuple[
             float, dict[str, float], list[str]]:  # fmt: skip
-        last = self.bars[-5:]
+        last = self.bars[-self._k(5, 2) :]
         dl = [x["delta"] for x in last if x["delta"] is not None]
         fv = sum(x["fv"] or 0 for x in last)
         why: list[str] = []
         e: dict[str, float] = {}
         e["flow"] = math.tanh(side * sum(dl) / (0.15 * fv)) if dl and fv > 0 else 0.0
-        why.append(f"5-min delta {sum(dl):+,.0f}" if dl else "no order flow recorded")
+        why.append(f"recent delta {sum(dl):+,.0f}" if dl else "no order flow recorded")
         e["trap"] = 1.0 if trap_ok else 0.0
         c = b["c"]
         sup = [
@@ -296,11 +312,13 @@ class VwapSignal:
 
     def _entry(self, b: dict[str, Any], ctx: Ctx, atr: float, new: Sequence[_Trap]) -> dict[str, Any] | None:
         n = len(self.bars)
-        if n < 6 or b["delta"] is None or b["regime"] in ("CHOP", "OPENING"):
+        if n < self._k(6, 3) or b["delta"] is None or b["regime"] in ("CHOP", "OPENING"):
             return None  # CHOP is no-trade for every playbook (design §3.1)
         c, vw, sg, dead = b["c"], b["vwap"], b["sigma"], DEADBAND_ATR * atr
-        prev = self.bars[-4:-1]
-        cvd5 = b["cvd"] - self.bars[-6]["cvd"]
+        np_ = 3 if self.tf == 1 else 2  # closes on the old side before a reclaim
+        prev = self.bars[-np_ - 1 : -1]
+        k5 = self._k(5, 2)
+        cvd5 = b["cvd"] - self.bars[-self._k(5) - 1]["cvd"]
         cand: list[tuple[str, int, float, list[str], bool]] = []  # playbook, side, stop, reasons, trap confirms
         for tr in new:  # D: a trap at VWAP, then a close on the far side
             if abs((tr.lo if tr.kind == "SELLER" else tr.hi) - vw) <= TRAP_NEAR_ATR * atr:
@@ -318,7 +336,7 @@ class VwapSignal:
                 and cvd5 > 0
                 and ctx.bias != "PE"
             ):
-                cand.append(("B", 1, min(x["l"] for x in self.bars[-5:]) - STOP_PAD_ATR * atr,
+                cand.append(("B", 1, min(x["l"] for x in self.bars[-k5:]) - STOP_PAD_ATR * atr,
                              [f"reclaimed VWAP {vw:.2f} with buying, CVD rising"], False))  # fmt: skip
             if (
                 all(x["c"] > x["vwap"] for x in prev)
@@ -327,7 +345,7 @@ class VwapSignal:
                 and cvd5 < 0
                 and ctx.bias != "CE"
             ):
-                cand.append(("B", -1, max(x["h"] for x in self.bars[-5:]) + STOP_PAD_ATR * atr,
+                cand.append(("B", -1, max(x["h"] for x in self.bars[-k5:]) + STOP_PAD_ATR * atr,
                              [f"lost VWAP {vw:.2f} with selling, CVD falling"], False))  # fmt: skip
         for side, rg in ((1, "TREND_UP"), (-1, "TREND_DOWN")):  # A: pullback in a trend
             if b["regime"] != rg:
@@ -342,24 +360,25 @@ class VwapSignal:
             turn = (c > b["o"] and b["delta"] > 0) if side > 0 else (c < b["o"] and b["delta"] < 0)
             k = max(range(n), key=lambda i: self.bars[i]["h"] * side if side > 0 else -self.bars[i]["l"])
             imp = [abs(x["delta"] or 0) for x in self.bars[max(0, k - 4) : k + 1]]
-            pull = [abs(x["delta"] or 0) for x in self.bars[-5:]]
+            pull = [abs(x["delta"] or 0) for x in self.bars[-k5:]]
             lighter = sum(pull) / len(pull) < (sum(imp) / len(imp) if imp else math.inf)
             if impulse and dip and turn and lighter:
-                stop = (min(x["l"] for x in self.bars[-5:]) - STOP_PAD_ATR * atr if side > 0
-                        else max(x["h"] for x in self.bars[-5:]) + STOP_PAD_ATR * atr)  # fmt: skip
+                stop = (min(x["l"] for x in self.bars[-k5:]) - STOP_PAD_ATR * atr if side > 0
+                        else max(x["h"] for x in self.bars[-k5:]) + STOP_PAD_ATR * atr)  # fmt: skip
                 cand.append(("A", side, stop, [f"trend pullback into VWAP…1σ ({vw:.2f}…{vw + side * sg:.2f})"],
                              any(tr.kind == ("SELLER" if side > 0 else "BUYER") for tr in self.traps)))  # fmt: skip
         if b["regime"] == "RANGE" and str((ctx.gex or {}).get("regime")) == "POSITIVE":  # C: band fade
-            lo3, hi3 = min(x["l"] for x in self.bars[-3:]), max(x["h"] for x in self.bars[-3:])
+            k3, k10 = self._k(3, 2), self._k(10, 4)
+            lo3, hi3 = min(x["l"] for x in self.bars[-k3:]), max(x["h"] for x in self.bars[-k3:])
             div_up = (
                 n > 11
-                and b["l"] < min(x["l"] for x in self.bars[-11:-1])
-                and b["cvd"] > min(x["cvd"] for x in self.bars[-11:-1])
+                and b["l"] < min(x["l"] for x in self.bars[-k10 - 1 : -1])
+                and b["cvd"] > min(x["cvd"] for x in self.bars[-k10 - 1 : -1])
             )
             div_dn = (
                 n > 11
-                and b["h"] > max(x["h"] for x in self.bars[-11:-1])
-                and b["cvd"] < max(x["cvd"] for x in self.bars[-11:-1])
+                and b["h"] > max(x["h"] for x in self.bars[-k10 - 1 : -1])
+                and b["cvd"] < max(x["cvd"] for x in self.bars[-k10 - 1 : -1])
             )
             st = any(tr.kind == "SELLER" for tr in self.traps)
             bt = any(tr.kind == "BUYER" for tr in self.traps)
@@ -394,17 +413,18 @@ class VwapSignal:
         assert a is not None
         side, out = a["side"], []
         vw, sg, c, dead = b["vwap"], b["sigma"], b["c"], DEADBAND_ATR * atr
-        if a["state"] == "EARLY" and (b["t"].minute + 1) % 5 == 0 and b["t"] > a["t"]:
-            grp = [x for x in self.bars if x["t"] > b["t"] - dt.timedelta(minutes=5)]
+        due = (b["t"].minute + 1) % 5 == 0 if self.tf == 1 else True  # 1-minute mode: the next 5-minute close
+        if a["state"] == "EARLY" and due and b["t"] > a["t"]:
+            grp = [x for x in self.bars if x["t"] > b["t"] - dt.timedelta(minutes=max(5, self.tf))]
             d5 = sum(x["delta"] or 0 for x in grp)
             held = (c - vw) * side > 0 if a["playbook"] != "C" else (c - (vw - side * 2 * sg)) * side > 0
             if held and d5 * side > 0:
                 a["state"] = "CONFIRMED"
-                held_txt = f"5-min close held {'above' if side > 0 else 'below'} with Δ {d5:+,.0f}"
+                held_txt = f"next close held {'above' if side > 0 else 'below'} with Δ {d5:+,.0f}"
                 out.append(self._ev(b, "CONFIRM", [held_txt],
                                     grade="A" if a["score"] >= GRADE_A else "B"))  # fmt: skip
             else:
-                out.append(self._ev(b, "CANCEL", [f"5-min close did not hold (Δ {d5:+,.0f})"]))
+                out.append(self._ev(b, "CANCEL", [f"next close did not hold (Δ {d5:+,.0f})"]))
                 self.active, self._cool = None, b["t"] + dt.timedelta(minutes=COOLDOWN_MIN)
                 return out
         if (b["l"] <= a["stop"]) if side > 0 else (b["h"] >= a["stop"]):
@@ -439,7 +459,7 @@ class VwapSignal:
             if (a["entry"] - a["stop"]) * side > 0:
                 a["stop"] = a["entry"]
             out.append(self._ev(b, "WARN", [*fresh, "stop moved to the entry"]))
-        if b["t"].time() >= EOD:
+        if (b["t"] + dt.timedelta(minutes=self.tf)).time() >= EOD:
             return out + self._exit(b, "EOD", c, ["end of the session"])
         return out
 
@@ -455,7 +475,8 @@ class VwapSignal:
 
     def _ev(self, b: Mapping[str, Any], kind: str, reasons: list[str], **kw: Any) -> dict[str, Any]:
         a = self.active or {}
-        return {"t": b["t"].isoformat(), "kind": kind, "side": "BUY" if a.get("side", 0) > 0 else "SELL",
+        at = (b["t"] + dt.timedelta(minutes=self.tf)).isoformat()  # the candle's close: when the event was known
+        return {"t": b["t"].isoformat(), "at": at, "kind": kind, "side": "BUY" if a.get("side", 0) > 0 else "SELL",
                 "option": "CE" if a.get("side", 0) > 0 else "PE", "playbook": a.get("playbook"),
                 "price": round(b["c"], 2), "entry": round(a["entry"], 2) if a.get("entry") else None,
                 "stop": round(a["stop"], 2) if a.get("stop") else None,
@@ -474,6 +495,36 @@ class VwapSignal:
                                               "playbook": a["playbook"], "entry": a["entry"], "stop": a["stop"],
                                               "target": a["target"], "state": a["state"], "warns": a["warns"]},
         }  # fmt: skip
+
+
+def bucket_start(t: dt.datetime, tf: int) -> dt.datetime:
+    """The start of the ``tf``-minute candle holding ``t``, aligned on 09:15 IST (as the charts draw them)."""
+    t = t.astimezone(IST)
+    m = t.hour * 60 + t.minute - (OPEN.hour * 60 + OPEN.minute)
+    return dt.datetime.combine(t.date(), OPEN, IST) + dt.timedelta(minutes=m // tf * tf)
+
+
+def candles(minutes: Sequence[Mapping[str, Any]], tf: int) -> list[dict[str, Any]]:
+    """1-minute rows {t, o, h, l, c, v, atp?, buy?, sell?, cells?} → ``tf``-minute candles with the same keys: flow
+    summed (None when no minute of the candle had any), footprint cells joined, ``atp`` the last minute's, ``n``
+    the minutes it holds."""
+    out: dict[dt.datetime, dict[str, Any]] = {}
+    for r in sorted(minutes, key=lambda x: x["t"]):
+        k = bucket_start(r["t"], tf)
+        c = out.get(k)
+        if c is None:
+            c = out[k] = {"t": k, "o": r["o"], "h": r["h"], "l": r["l"], "c": r["c"], "v": 0.0, "atp": None,
+                          "buy": None, "sell": None, "cells": [], "n": 0}  # fmt: skip
+        c["h"], c["l"], c["c"] = max(c["h"], r["h"]), min(c["l"], r["l"]), r["c"]
+        c["v"] += float(r.get("v") or 0)
+        c["n"] += 1
+        if r.get("atp"):
+            c["atp"] = r["atp"]
+        for key in ("buy", "sell"):
+            if r.get(key) is not None:
+                c[key] = (c[key] or 0.0) + float(r[key])
+        c["cells"] += list(r.get("cells") or [])
+    return [out[k] for k in sorted(out)]
 
 
 def grade(

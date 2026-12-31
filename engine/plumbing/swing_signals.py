@@ -1,12 +1,12 @@
-"""The VWAP Confluence signal, live, for the TBT watchlist (owner 2027-01-01 01:14; engine/strat/vwap_signal.py).
+"""The VWAP Confluence signal, live, for the TBT watchlist (owner 2027-01-01; engine/strat/vwap_signal.py).
 
-A gateway background thread: every few seconds in the session it feeds each Tier A stock's newly closed minutes to its
-engine — the chart line's live minute bars from the recorder (state/swing/bars_live.json), the future's classified
-flow per minute (state/swing/flow_live.json) and footprint (state/swing/flow_cells_<day>.jsonl), and the slower
-context (the minute refresh's levels with their GEX, the CE / PE premium bias). The events are saved to
-state/swing/signals_<day>.json, so they survive a restart and the chart can show them whether or not anyone is
-watching (the chart's Signal button only shows or hides them). Display only: nothing reaches the Risk desk or
-Execution.
+A gateway background thread: every few seconds in the session it feeds each Tier A stock's newly closed 15-minute
+candles (owner 2027-01-01 01:38) to its engine. The candles are built from the chart line's live minute bars
+(state/swing/bars_live.json, written by the recorder), the future's classified flow per minute
+(state/swing/flow_live.json) and footprint (state/swing/flow_cells_<day>.jsonl); the slower context is the minute
+refresh's levels with their GEX and the CE / PE premium bias. The events are saved to state/swing/signals_<day>.json,
+so they survive a restart and show whether or not anyone is watching (the chart's Signal button only shows or hides
+them). Display only: nothing reaches the Risk desk or Execution.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.plumbing.clock import IST
-from engine.strat.vwap_signal import Ctx, VwapSignal
+from engine.strat.vwap_signal import TF_MIN, Ctx, VwapSignal, candles
 
 log = logging.getLogger("galadriel.swing")
 CLOSE_GRACE_SEC = 8.0  # a minute is fed this long after it ends, so its flow and footprint have arrived
@@ -90,33 +90,32 @@ def step(state: Path, names: Sequence[str], now: dt.datetime, levels_of: Callabl
     bias_all = read_bias(state)
     saved = read_signals(state, day)
     out: dict[str, Any] = {}
-    cutoff = now.timestamp() - 60 - CLOSE_GRACE_SEC
     for n in names:
         try:
             eng = _engines.get(n)
             rows = (bars.get("stocks") or {}).get(n) or []
             fl = {int(m[0]): m for m in (((flows.get("stocks") or {}).get(n) or {}).get("m") or [])
                   if flows.get("day") == day.isoformat()}  # fmt: skip
+            cl = cells.get(n, {})
+            mins = [_minute(r, fl.get(int(r[0])), cl.get(int(r[0]))) for r in rows]
+            cands = candles(mins, TF_MIN)  # the signal's 15-minute candles (owner 2027-01-01 01:38)
+            closed = [c for c in cands if c["t"].timestamp() + TF_MIN * 60 + CLOSE_GRACE_SEC <= now.timestamp()]
             ctx = ctx_for(n, levels_of(n), bias_all.get(n))
             if eng is None or eng._day != day:
-                eng = _engines[n] = VwapSignal(n)
+                eng = _engines[n] = VwapSignal(n, TF_MIN)
                 prev = saved.get(n) or {}
                 done_to = prev.get("fed_to")
-                if prev.get("events"):  # a restart: rebuild the state silently up to where it stopped
-                    for r in rows:
-                        if done_to is not None and int(r[0]) <= int(done_to):
-                            _feed(eng, r, fl, cells.get(n, {}), ctx, emit=False)
+                if prev.get("events") and done_to is not None:  # a restart: rebuild the state silently
+                    for c in closed:
+                        if c["t"].timestamp() <= float(done_to):
+                            _feed(eng, c, ctx, emit=False)
                     eng.events = list(prev["events"])
-            for r in rows:
-                if int(r[0]) <= cutoff and (not eng.bars or int(r[0]) > int(eng.bars[-1]["t"].timestamp())):
-                    _feed(eng, r, fl, cells.get(n, {}), ctx, emit=True)
-            forming = [r for r in rows if int(r[0]) > cutoff]
-            early = None
-            if forming:
-                r = forming[-1]
-                f = fl.get(int(r[0]))
-                early = eng.peek(_bar(r), f[2] if f else None, f[3] if f else None, ctx)
-            out[n] = {"events": eng.events, "state": eng.state(), "early": early,
+            for c in closed:
+                if not eng.bars or c["t"] > eng.bars[-1]["t"]:
+                    _feed(eng, c, ctx, emit=True)
+            forming = [c for c in cands if c not in closed]
+            early = eng.peek(forming[-1], forming[-1]["buy"], forming[-1]["sell"], ctx) if forming else None
+            out[n] = {"events": eng.events, "state": eng.state(), "early": early, "tf": TF_MIN,
                       "fed_to": int(eng.bars[-1]["t"].timestamp()) if eng.bars else None}  # fmt: skip
         except Exception:  # one stock's failure never stops the others
             log.warning("vwap signal %s failed", n, exc_info=True)
@@ -134,15 +133,15 @@ def step(state: Path, names: Sequence[str], now: dt.datetime, levels_of: Callabl
     return body
 
 
-def _bar(r: Sequence[Any]) -> dict[str, Any]:
+def _minute(r: Sequence[Any], f: Sequence[Any] | None, cells: Any) -> dict[str, Any]:
+    """A bars_live row [m, o, h, l, c, v, atp] with the future's flow [m, vol, buy, sell, uncl] and footprint."""
     return {"t": dt.datetime.fromtimestamp(int(r[0]), tz=IST), "o": r[1], "h": r[2], "l": r[3], "c": r[4],
-            "v": r[5], "atp": (r[6] or None) if len(r) > 6 else None}  # fmt: skip
+            "v": r[5], "atp": (r[6] or None) if len(r) > 6 else None, "buy": f[2] if f else None,
+            "sell": f[3] if f else None, "cells": cells or []}  # fmt: skip
 
 
-def _feed(eng: VwapSignal, r: Sequence[Any], fl: Mapping[int, Sequence[Any]], cells: Mapping[int, Any], ctx: Ctx,
-          *, emit: bool) -> None:  # fmt: skip
-    f = fl.get(int(r[0]))
-    eng.feed(_bar(r), f[2] if f else None, f[3] if f else None, cells.get(int(r[0])), ctx, emit=emit)
+def _feed(eng: VwapSignal, c: Mapping[str, Any], ctx: Ctx, *, emit: bool) -> None:
+    eng.feed(c, c.get("buy"), c.get("sell"), c.get("cells") or None, ctx, emit=emit)
 
 
 def signal_loop(state: Path, names: Sequence[str], stop: Any,

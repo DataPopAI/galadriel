@@ -39,7 +39,7 @@ def _reclaim_day() -> tuple[list[float], list[float]]:
 
 
 def test_reclaim_signals_buy_ce_then_confirms() -> None:
-    eng = VwapSignal("X")
+    eng = VwapSignal("X", 1)
     ctx = Ctx(atr=20.0, levels=[{"role": "RESISTANCE", "price": 1012.0, "low": 1011.0, "high": 1013.0,
                                  "gex_cr": -2.0}], gex={"regime": "NEGATIVE"}, bias="CE")  # fmt: skip
     path, deltas = _reclaim_day()
@@ -57,7 +57,7 @@ def test_reclaim_signals_buy_ce_then_confirms() -> None:
 
 
 def test_premium_bias_against_the_side_blocks_the_reclaim() -> None:
-    eng = VwapSignal("X")
+    eng = VwapSignal("X", 1)
     path, deltas = _reclaim_day()
     for bar, buy, sell in _session(path, deltas):
         eng.feed(bar, buy, sell, None, Ctx(atr=20.0, bias="PE"))
@@ -65,7 +65,7 @@ def test_premium_bias_against_the_side_blocks_the_reclaim() -> None:
 
 
 def test_stop_exit_and_grading() -> None:
-    eng = VwapSignal("X")
+    eng = VwapSignal("X", 1)
     ctx = Ctx(atr=20.0, bias="CE", gex={"regime": "NEGATIVE"})
     path, deltas = _reclaim_day()
     path = [*path[:33], 990.0, 989.0]  # straight after the signal, price collapses through the stop
@@ -83,7 +83,7 @@ def test_stop_exit_and_grading() -> None:
 
 
 def test_no_entries_before_0930_and_each_minute_once() -> None:
-    eng = VwapSignal("X")
+    eng = VwapSignal("X", 1)
     path, deltas = _reclaim_day()
     sess = _session(path, deltas)
     for bar, buy, sell in sess[:15]:
@@ -93,7 +93,7 @@ def test_no_entries_before_0930_and_each_minute_once() -> None:
 
 
 def test_peek_flags_a_forming_reclaim() -> None:
-    eng = VwapSignal("X")
+    eng = VwapSignal("X", 1)
     path, deltas = _reclaim_day()
     sess = _session(path, deltas)
     for bar, buy, sell in sess[:32]:
@@ -123,7 +123,7 @@ def test_quoteboard_keeps_live_minute_bars(tmp_path: Any) -> None:
     assert row[6] == 100.2
 
 
-def test_live_step_feeds_closed_minutes_and_saves(tmp_path: Any) -> None:
+def test_live_step_feeds_closed_15_minute_candles_and_saves(tmp_path: Any) -> None:
     import json
 
     from engine.plumbing import swing_signals as ss
@@ -140,13 +140,28 @@ def test_live_step_feeds_closed_minutes_and_saves(tmp_path: Any) -> None:
     (tmp_path / "swing" / "flow_live.json").write_text(json.dumps({"day": day, "stocks": {"X": {"m": mins}}}))
     ss._engines.clear()
     levels = {"atr": 20.0, "levels": [], "gex": {"regime": "NEGATIVE"}}
-    now = _t(10, 2)
-    body = ss.step(tmp_path, ["X"], now, lambda n: levels)
-    got = body["stocks"]["X"]
-    assert any(e["kind"] == "SIGNAL" for e in got["events"])
-    assert got["fed_to"] == int(_t(10, 0).timestamp())
+    now = _t(10, 2)  # 09:15, 09:30 and 09:45 candles closed; 10:00 forming
+    got = ss.step(tmp_path, ["X"], now, lambda n: levels)["stocks"]["X"]
+    assert got["tf"] == 15
+    assert got["fed_to"] == int(_t(9, 45).timestamp())
+    eng = ss._engines["X"]
+    assert [b["t"] for b in eng.bars] == [_t(9, 15), _t(9, 30), _t(9, 45)]
+    assert eng.bars[-1]["delta"] == sum(deltas[30:45])  # the candle's flow is its minutes' flow
     saved = ss.read_signals(tmp_path, DAY)["X"]
-    assert saved["events"] == got["events"]
+    assert saved["fed_to"] == got["fed_to"]
     ss._engines.clear()  # a restart rebuilds silently and keeps the saved events
     again = ss.step(tmp_path, ["X"], now, lambda n: levels)["stocks"]["X"]
     assert again["events"] == got["events"]
+    assert len(ss._engines["X"].bars) == 3
+
+
+def test_candles_join_minutes_on_the_0915_grid() -> None:
+    from engine.strat.vwap_signal import candles
+
+    mins = [{"t": _t(9, 15 + k), "o": 100 + k, "h": 101 + k, "l": 99 + k, "c": 100.5 + k, "v": 10, "buy": 6,
+             "sell": 4, "cells": [[100 + k, 4, 6, 0]]} for k in range(20)]  # fmt: skip
+    c = candles(mins, 15)
+    assert [x["t"] for x in c] == [_t(9, 15), _t(9, 30)]
+    assert (c[0]["o"], c[0]["h"], c[0]["l"], c[0]["c"], c[0]["v"], c[0]["n"]) == (100, 115, 99, 114.5, 150.0, 15)
+    assert (c[0]["buy"], c[0]["sell"], len(c[0]["cells"])) == (90.0, 60.0, 15)
+    assert c[1]["n"] == 5
